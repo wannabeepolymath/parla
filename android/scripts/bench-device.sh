@@ -6,7 +6,8 @@
 #
 # usage: bench-device.sh clips-dir model.bin [model.bin ...]
 #   clips-dir: WAVs (16 kHz mono s16le) with optional same-name .txt expected text (scripts/bench-clips.sh output)
-# env: THREADS="4 6 8"  CTX="0"  (0 = full 30 s window, auto = bridge_policy audio_ctx_for, or a number)
+# env: THREADS="4 6 8"  CTX="0 app"  (0 = full 30 s window with the stage split; app = the shipped lifecycle:
+#      resident weights, fresh state per call, bridge_policy window_for, no stage split; auto = audio_ctx_for; or N)
 #      TRIM="0"  (1 = bridge_policy speech_span)  RUNS=3 (resident; min is reported)  COLD=1 (one cold load row)
 #      CLIPS="w-*.wav p*.wav long*.wav"  COOL=15 (seconds between configs, against thermal carry-over)
 #      ANDROID_SERIAL (adb's own)  KEEP=0 (1 keeps /data/local/tmp/parla-bench)
@@ -17,15 +18,15 @@ clips=$(cd "$1" && pwd); shift
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 ndk=$sdk/ndk/27.1.12297006; cmake=$sdk/cmake/3.22.1/bin/cmake
 out=$here/app/build/device-bench; dev=/data/local/tmp/parla-bench
-THREADS=${THREADS:-"4 6 8"}; CTX=${CTX:-0}; TRIM=${TRIM:-0}; RUNS=${RUNS:-3}; COLD=${COLD:-1}
+THREADS=${THREADS:-"4 6 8"}; CTX=${CTX:-"0 app"}; TRIM=${TRIM:-0}; RUNS=${RUNS:-3}; COLD=${COLD:-1}
 CLIPS=${CLIPS:-"w-*.wav p*.wav long*.wav"}; COOL=${COOL:-15}
 
-if [ ! -x "$out/build/parla-bench" ]; then
+if [ ! -f "$out/build/CMakeCache.txt" ]; then
   "$cmake" -S "$here/native" -B "$out/build" -G Ninja -DCMAKE_MAKE_PROGRAM="$sdk/cmake/3.22.1/bin/ninja" \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 \
     -DANDROID_STL=c++_shared -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DCMAKE_BUILD_TYPE=Release -DPARLA_BENCH=ON >/dev/null
-  "$cmake" --build "$out/build" -j 8 >/dev/null
 fi
+"$cmake" --build "$out/build" -j 8 >/dev/null  # incremental: always the current sources
 
 adb shell "mkdir -p $dev/models $dev/clips"
 adb push --sync "$out/build/parla-bench" "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" $(find "$out/build" -name 'libggml*.so' -o -name libwhisper.so) "$dev/" >/dev/null
@@ -48,7 +49,9 @@ for model in "$@"; do
   }
   [ "$COLD" = 1 ] && run cold -c -r 1 -t 6
   for t in $THREADS; do for c in $CTX; do for tr in $TRIM; do
-    flags="-t $t -r $RUNS"; [ "$c" != 0 ] && flags="$flags -a $c"; [ "$tr" = 1 ] && flags="$flags -T"
+    flags="-t $t -r $RUNS"
+    case $c in 0) ;; app) flags="$flags -S -P" ;; *) flags="$flags -a $c" ;; esac
+    [ "$tr" = 1 ] && [ "$c" != app ] && flags="$flags -T"
     run "t$t-ctx$c-trim$tr" $flags
   done; done; done
 done
