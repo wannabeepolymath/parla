@@ -115,7 +115,34 @@ final class NoteLibraryTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: current), second, locked.lastPathComponent)
             XCTAssertEqual(try Data(contentsOf: previous), first, locked.lastPathComponent)
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.next.json").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.old.json").path))
         }
+    }
+
+    func testInterruptedKindSwitchIsSettledBeforeNotesAreUsed() throws {
+        let item = record()
+        try library.create(item)
+        let folder = directory.appendingPathComponent("notes/\(item.id.uuidString)")
+        func file(_ name: String) -> URL { folder.appendingPathComponent(name) }
+        func put(_ text: String, _ name: String) throws { try Data(text.utf8).write(to: file(name)) }
+        // Committed, backup rename and rollback both failed: the old notes live only in notes.old.json.
+        try put("new", "notes.json"); try put("old", "notes.old.json"); try put("older", "notes.previous.json")
+        XCTAssertEqual(try library.readNotes(item.id), Data("new".utf8))
+        XCTAssertEqual(try Data(contentsOf: file("notes.previous.json")), Data("old".utf8))
+        // A later kind switch keeps that backup chain instead of overwriting it.
+        try put("pending", "notes.old.json")
+        try library.writeNotes(item.id, Data("newest".utf8), keepPrevious: true)
+        XCTAssertEqual(try library.readNotes(item.id), Data("newest".utf8))
+        XCTAssertEqual(try Data(contentsOf: file("notes.previous.json")), Data("new".utf8))
+        // Staged next with no notes.json: it is the only copy and becomes notes.json.
+        try FileManager.default.removeItem(at: file("notes.json"))
+        try put("staged", "notes.next.json")
+        XCTAssertEqual(try library.readNotes(item.id), Data("staged".utf8))
+        // Stopped before the commit: the staged file and the extra link are dropped, current stays.
+        try put("uncommitted", "notes.next.json"); try put("staged", "notes.old.json")
+        XCTAssertEqual(try library.readNotes(item.id), Data("staged".utf8))
+        XCTAssertEqual(try Data(contentsOf: file("notes.previous.json")), Data("new".utf8))
+        for name in ["notes.next.json", "notes.old.json"] { XCTAssertFalse(FileManager.default.fileExists(atPath: file(name).path), name) }
     }
 
     func testRecordMatchesFixture() throws {

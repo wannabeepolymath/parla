@@ -105,28 +105,49 @@ public struct NoteLibrary: Sendable {
 
     public func readTranscript(_ id: UUID) throws -> Data? { try readFile(id, "transcript.json", cap: Self.transcriptBytes) }
     public func writeTranscript(_ id: UUID, _ data: Data) throws { try writeFile(id, "transcript.json", data, cap: Self.transcriptBytes) }
-    public func readNotes(_ id: UUID) throws -> Data? { try readFile(id, "notes.json", cap: Self.notesBytes) }
+    public func readNotes(_ id: UUID) throws -> Data? {
+        try settleNotes(existingFolder(id))
+        return try readFile(id, "notes.json", cap: Self.notesBytes)
+    }
 
     /// `keepPrevious` is true only on a kind switch: the old file becomes `notes.previous.json`.
+    /// Steps: stage `notes.next.json`, hard-link the current file as `notes.old.json`, rename next over current
+    /// (the commit), rename old over previous. Every crash or failure state is told apart by which files exist
+    /// (see `settleNotes`), and `notes.json` is never missing.
     public func writeNotes(_ id: UUID, _ data: Data, keepPrevious: Bool) throws {
         guard data.count <= Self.notesBytes else { throw Failure.tooLarge }
         let folder = try existingFolder(id)
+        try settleNotes(folder)
         let current = folder.appendingPathComponent("notes.json")
         guard keepPrevious, FileManager.default.fileExists(atPath: current.path) else { return try data.write(to: current, options: .atomic) }
-        // Both old files stay intact until the swap commits; if the backup rename then fails, swap back.
-        let next = folder.appendingPathComponent("notes.next.json"), previous = folder.appendingPathComponent("notes.previous.json")
+        let next = folder.appendingPathComponent("notes.next.json"), old = folder.appendingPathComponent("notes.old.json")
+        let previous = folder.appendingPathComponent("notes.previous.json")
         try data.write(to: next, options: .atomic)
-        guard renamex_np(next.path, current.path, UInt32(RENAME_SWAP)) == 0 else {
+        guard link(current.path, old.path) == 0, rename(next.path, current.path) == 0 else {
             let error = Self.posixError()
+            try? FileManager.default.removeItem(at: old)
             try? FileManager.default.removeItem(at: next)
             throw error
         }
-        guard rename(next.path, previous.path) == 0 else {
+        guard rename(old.path, previous.path) == 0 else {
             let error = Self.posixError()
-            // Only delete `next` once it holds the new data again; otherwise it is the old notes.json.
-            if renamex_np(next.path, current.path, UInt32(RENAME_SWAP)) == 0 { try? FileManager.default.removeItem(at: next) }
+            _ = rename(old.path, current.path) // roll back; if this fails too, settleNotes finishes the switch later
             throw error
         }
+    }
+
+    /// Finishes or undoes an interrupted `writeNotes(keepPrevious: true)`.
+    private func settleNotes(_ folder: URL) throws {
+        let fm = FileManager.default
+        let current = folder.appendingPathComponent("notes.json"), next = folder.appendingPathComponent("notes.next.json")
+        let old = folder.appendingPathComponent("notes.old.json"), previous = folder.appendingPathComponent("notes.previous.json")
+        if fm.fileExists(atPath: old.path) {
+            if fm.fileExists(atPath: next.path) { try fm.removeItem(at: old) } // stopped before the commit: old is a second link to current
+            else if rename(old.path, previous.path) != 0 { throw Self.posixError() } // committed: finish the backup
+        }
+        guard fm.fileExists(atPath: next.path) else { return }
+        if fm.fileExists(atPath: current.path) { try fm.removeItem(at: next) } // never committed
+        else if rename(next.path, current.path) != 0 { throw Self.posixError() }
     }
 
     private static func posixError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -134,6 +155,7 @@ public struct NoteLibrary: Sendable {
     /// Swaps `notes.json` and `notes.previous.json`; false when there is no previous file.
     public func restorePreviousNotes(_ id: UUID) throws -> Bool {
         let folder = try existingFolder(id)
+        try settleNotes(folder)
         let current = folder.appendingPathComponent("notes.json"), previous = folder.appendingPathComponent("notes.previous.json")
         guard FileManager.default.fileExists(atPath: previous.path) else { return false }
         guard FileManager.default.fileExists(atPath: current.path) else {
