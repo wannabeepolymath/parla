@@ -1,0 +1,134 @@
+import XCTest
+@testable import ParlaCore
+
+final class NoteLibraryTests: XCTestCase {
+    private var directory: URL!
+    private var library: NoteLibrary!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("parla-notes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try recordTestFixture(directory, "created")
+        library = NoteLibrary(root: directory, legacyRecordingRoot: nil)
+    }
+    override func tearDownWithError() throws {
+        try FileManager.default.removeItem(at: directory)
+        try recordTestFixture(directory, "removed")
+    }
+
+    private func record(created: Int64 = 1, legacy: Bool = false) -> NoteRecord {
+        NoteRecord(id: UUID(), created: created, sources: [.init(label: "You", kind: "microphone")],
+                   status: .recording, route: "onDevice", audioKept: true, legacyRecording: legacy)
+    }
+
+    func testCreateThenListReturnsNewestFirst() throws {
+        let records = [record(created: 10), record(created: 20), record(created: 30)]
+        for item in records { try library.create(item) }
+        let listed = try library.list()
+        XCTAssertEqual(listed.notes.map(\.id), records.reversed().map(\.id))
+        XCTAssertEqual(listed.unreadable, 0)
+        let folder = directory.appendingPathComponent("notes/\(records[0].id.uuidString)")
+        let mode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o700)
+    }
+
+    func testCreateTwiceThrowsExists() throws {
+        let item = record()
+        try library.create(item)
+        XCTAssertThrowsError(try library.create(item)) { XCTAssertEqual($0 as? NoteLibrary.Failure, .exists) }
+    }
+
+    func testUpdatePersistsAndKeepsIdentity() throws {
+        let item = record(created: 42)
+        try library.create(item)
+        let updated = try library.update(item.id) { note in
+            note.title = "Standup"
+            note = NoteRecord(id: UUID(), created: 99, sources: [], status: .ready, route: "off",
+                              audioKept: false, title: "Standup", schema: 7)
+        }
+        XCTAssertEqual(updated.title, "Standup")
+        let reloaded = try NoteLibrary(root: directory, legacyRecordingRoot: nil).load(item.id)
+        XCTAssertEqual(reloaded, updated)
+        XCTAssertEqual(reloaded.id, item.id)
+        XCTAssertEqual(reloaded.created, 42)
+        XCTAssertEqual(reloaded.schema, 1)
+    }
+
+    func testOversizedTranscriptIsRefusedAndOldFileKept() throws {
+        let item = record()
+        try library.create(item)
+        let small = Data(repeating: 1, count: 10)
+        try library.writeTranscript(item.id, small)
+        XCTAssertThrowsError(try library.writeTranscript(item.id, Data(count: NoteLibrary.transcriptBytes + 1))) {
+            XCTAssertEqual($0 as? NoteLibrary.Failure, .tooLarge)
+        }
+        XCTAssertEqual(try library.readTranscript(item.id), small)
+    }
+
+    func testUnreadableFolderIsCountedNotThrown() throws {
+        let good = record()
+        try library.create(good)
+        let bad = directory.appendingPathComponent("notes/\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: bad, withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: bad.appendingPathComponent("note.json"))
+        let listed = try library.list()
+        XCTAssertEqual(listed.notes.map(\.id), [good.id])
+        XCTAssertEqual(listed.unreadable, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bad.path))
+    }
+
+    func testWriteNotesKeepsPreviousOnlyWhenAskedAndRestoreSwaps() throws {
+        let item = record()
+        try library.create(item)
+        let previous = directory.appendingPathComponent("notes/\(item.id.uuidString)/notes.previous.json")
+        let first = Data("first".utf8), second = Data("second".utf8), third = Data("third".utf8)
+        XCTAssertFalse(try library.restorePreviousNotes(item.id))
+        try library.writeNotes(item.id, first, keepPrevious: false)
+        try library.writeNotes(item.id, second, keepPrevious: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+        try library.writeNotes(item.id, third, keepPrevious: true)
+        XCTAssertEqual(try library.readNotes(item.id), third)
+        XCTAssertEqual(try Data(contentsOf: previous), second)
+        XCTAssertTrue(try library.restorePreviousNotes(item.id))
+        XCTAssertEqual(try library.readNotes(item.id), second)
+        XCTAssertEqual(try Data(contentsOf: previous), third)
+        XCTAssertThrowsError(try library.writeNotes(item.id, Data(count: NoteLibrary.notesBytes + 1), keepPrevious: true)) {
+            XCTAssertEqual($0 as? NoteLibrary.Failure, .tooLarge)
+        }
+        XCTAssertEqual(try library.readNotes(item.id), second)
+        XCTAssertEqual(try Data(contentsOf: previous), third)
+    }
+
+    func testRecordMatchesFixture() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("fixtures/notes-v1.json"))
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(fixture["version"] as? Int, 1)
+        let expected = try XCTUnwrap(fixture["record"] as? NSDictionary)
+        let decoded = try JSONDecoder().decode(NoteRecord.self, from: JSONSerialization.data(withJSONObject: expected))
+        let reencoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? NSDictionary)
+        XCTAssertEqual(reencoded, expected)
+    }
+
+    func testRecordingRootUsesLegacyRootWhenFlagged() throws {
+        let legacyRoot = directory.appendingPathComponent("meeting-session")
+        let library = NoteLibrary(root: directory, legacyRecordingRoot: legacyRoot)
+        let fresh = record(), legacy = record(legacy: true)
+        try library.create(fresh)
+        try library.create(legacy)
+        XCTAssertEqual(try library.recordingRoot(fresh.id).path, directory.appendingPathComponent("notes/\(fresh.id.uuidString)/recording").path)
+        XCTAssertEqual(try library.recordingRoot(legacy.id), legacyRoot)
+    }
+
+    func testRemoveDeletesFolder() throws {
+        let item = record()
+        try library.create(item)
+        try library.remove(item.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("notes/\(item.id.uuidString)").path))
+        XCTAssertEqual(try library.list().notes, [])
+    }
+
+    func testRemoveMissingThrowsMissing() {
+        XCTAssertThrowsError(try library.remove(UUID())) { XCTAssertEqual($0 as? NoteLibrary.Failure, .missing) }
+    }
+}

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "record": {
+    "id": "6F9619FF-8B86-4011-B42D-00C04FC964FF",
+    "created": 1764403200000000000,
+    "title": "Weekly planning",
+    "titleEdited": false,
+    "durationMs": 1834000,
+    "sources": [
+      {"label": "You", "kind": "microphone"},
+      {"label": "Zoom", "kind": "application"}
+    ],
+    "kind": "meeting",
+    "kindChosen": "meeting",
+    "status": "failed",
+    "failure": "Couldn't write notes. Try again.",
+    "failedStep": "notes",
+    "route": "provider",
+    "continues": "1B4E28BA-2FA1-41D2-883F-0016D3CCA427",
+    "checked": ["s1-i2"],
+    "audioKept": false,
+    "audioExpires": 1765008000000000000,
+    "legacyRecording": false,
+    "schema": 1
+  }
+}
