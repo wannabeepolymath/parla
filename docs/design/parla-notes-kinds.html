@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parla note kinds</title>
+<style>
+  .mk {
+    --p-ground: #f3f3f1; --p-surface: #e7e7e4; --p-ink: #1a1a1a; --p-soft: #5d5d5a;
+    --p-live: #ee6a6a; --p-ok: #6fcf8f; --p-warn: #e8b34b; --p-line: rgba(26, 26, 26, .12);
+    --sf: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    --said: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    font-family: var(--sf); color: var(--foreground, #1a1a1a); line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mk *, .mk *::before, .mk *::after { box-sizing: border-box; }
+  .ico { width: 1em; height: 1em; fill: currentColor; flex: none; }
+  .num { font-variant-numeric: tabular-nums; }
+  .lede { font-size: 13px; color: var(--muted-foreground, #5d5d5a); margin: 0 0 10px; max-width: 64ch; }
+
+  .kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+  .kinds button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 16px; cursor: pointer;
+    background: transparent; color: var(--foreground, #1a1a1a); border: 1px solid var(--border, rgba(128, 128, 128, .4)); }
+  .kinds button[aria-pressed="true"] { background: var(--foreground, #1a1a1a); color: var(--background, #fff); border-color: transparent; font-weight: 600; }
+  .kinds button:focus-visible { outline: 2px solid var(--ring, #888); outline-offset: 2px; }
+
+  .stage { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 20px; align-items: start; }
+  @media (max-width: 680px) { .stage { grid-template-columns: 1fr; justify-items: center; } .stage > .mac { justify-self: stretch; } }
+  .cap { font-size: 12.5px; color: var(--muted-foreground, #5d5d5a); margin: 10px 4px 0; }
+
+  .phone { width: min(100%, 320px); background: #0c0c0c; border-radius: 48px; padding: 9px; box-shadow: 0 14px 30px rgba(0, 0, 0, .22), inset 0 0 0 1.5px #3a3a3a; }
+  .screen { height: 640px; border-radius: 39px; overflow: hidden; position: relative; background: var(--p-ground); color: var(--p-ink); display: flex; flex-direction: column; }
+  .status { height: 46px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 6px 26px 0; font-size: 14px; font-weight: 600; }
+  .batt { width: 23px; height: 11px; border-radius: 3.5px; border: 1px solid currentColor; padding: 1px; }
+  .batt::after { content: ""; display: block; width: 78%; height: 100%; border-radius: 1.5px; background: currentColor; }
+  .island { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); height: 27px; width: 88px; border-radius: 14px; background: #000; }
+  .home { position: absolute; bottom: 7px; left: 50%; transform: translateX(-50%); width: 110px; height: 4.5px; border-radius: 3px; background: var(--p-ink); opacity: .85; }
+  .nav { display: flex; justify-content: space-between; font-size: 15px; padding: 2px 16px 0; color: var(--p-soft); flex: none; }
+  .body { padding: 4px 18px 26px; overflow-y: auto; flex: 1; scrollbar-width: none; }
+  .body::-webkit-scrollbar { display: none; }
+
+  .mac { background: var(--p-ground); color: var(--p-ink); border: 1px solid rgba(0, 0, 0, .22); border-radius: 12px; overflow: hidden; box-shadow: 0 14px 30px rgba(0, 0, 0, .18); height: 658px; display: flex; flex-direction: column; }
+  .mac .bar { height: 34px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 12px; background: var(--p-surface); border-bottom: 1px solid var(--p-line); font-size: 12.5px; color: var(--p-soft); }
+  .mac .bar i { width: 11px; height: 11px; border-radius: 50%; background: #c9c9c5; }
+  .mac .bar span { margin-left: auto; }
+  .mac .body { padding: 18px 24px 24px; }
+
+  .title { font-size: 22px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; margin: 8px 0 4px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12.5px; color: var(--p-soft); margin-bottom: 10px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .screen, .mac { color-scheme: light; }
+  #phone .seg { display: flex; width: 100%; margin: 4px 0 0; }
+  #phone .seg span { flex: 1; text-align: center; }
+  .kindmenu { font-size: 12.5px; font-weight: 600; background: var(--p-ink); color: #fff; border-radius: 12px; padding: 3px 10px; white-space: nowrap; }
+  .auto { font-size: 12px; color: var(--p-soft); white-space: nowrap; }
+  .seg { display: inline-flex; background: rgba(26, 26, 26, .07); border-radius: 9px; padding: 2px; font-size: 12.5px; margin-left: auto; }
+  .seg span { padding: 4px 12px; border-radius: 7px; color: var(--p-soft); }
+  .seg .on { background: #fff; color: var(--p-ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+
+  .note h3 { font-size: 12.5px; font-weight: 600; color: var(--p-soft); margin: 16px 0 0; }
+  .note .it { display: flex; align-items: baseline; gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--p-line); font-size: 14.5px; line-height: 1.35; }
+  .note .it > .grow { flex: 1; min-width: 0; }
+  .note .t { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--p-soft); border: 1px solid var(--p-line); border-radius: 11px; padding: 2px 8px 2px 7px; white-space: nowrap; }
+  .note .t .ico { font-size: 8px; }
+  .note .prose { font-size: 15.5px; line-height: 1.5; border-bottom: 0; padding: 6px 0 2px; }
+  .note .prose + .prose { padding-top: 2px; }
+  .note .b { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--p-ink); transform: translateY(-3px); }
+  .note input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--p-ink); align-self: center; }
+  .note .done { color: var(--p-soft); text-decoration: line-through; }
+  .note .who { display: block; font-size: 12px; color: var(--p-soft); font-style: normal; }
+  .note .said { font-family: var(--said); font-size: 15.5px; line-height: 1.45; }
+  .note .sp { display: block; font-size: 11.5px; font-weight: 600; color: var(--p-soft); }
+  .note .unsaid { color: var(--p-soft); }
+</style>
+</head>
+<body>
+<div class="mk">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 10 10"><path d="M2 .8v8.4L9.2 5z"/></symbol>
+  </svg>
+
+  <p class="lede">Parla picks the kind of note from what was said. The same note can be switched to another kind afterwards. Choose one to see its sections on the phone and the Mac.</p>
+  <div class="kinds" id="kinds" role="group" aria-label="Kind of note"></div>
+
+  <div class="stage">
+    <div>
+      <div class="phone"><div class="screen">
+        <div class="island"></div>
+        <div class="status"><span>9:41</span><span class="batt"></span></div>
+        <div class="nav"><span>‹ Notes</span><span>Share</span></div>
+        <div class="body" id="phone"></div>
+        <div class="home"></div>
+      </div></div>
+      <p class="cap">iPhone. One microphone, so no speaker labels.</p>
+    </div>
+    <div>
+      <div class="mac">
+        <div class="bar"><i></i><i></i><i></i><span>Copy</span><span style="margin-left:14px">Export</span></div>
+        <div class="body" id="mac"></div>
+      </div>
+      <p class="cap">Mac. Every line keeps its time; clicking it opens the words behind it.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  // type: prose | point | task | quote | question.  u = "not said" tail, w = owner and due, d = ticked
+  var KINDS = [
+    { id: 'Meeting', title: 'Pricing call with Asha', meta: ['Today, 3:10 PM', '42 min'], s: [
+      ['', 'prose', [['Agreed to move the launch to Friday if legal signs off, and to raise the monthly price.', '2:10']]],
+      ['Decisions', 'point', [['Launch moves to Friday, only if legal approves', '12:04'], ['Annual stays at $96. Monthly goes to $12', '18:27']]],
+      ['Action items', 'task', [['Send the revised quote', '31:40', { w: 'You, by Wednesday' }], ['Check with legal', '12:20', { w: 'Others, by Thursday' }]]],
+      ['Risks', 'point', [['Legal may not finish the review by Thursday', '13:02']]],
+      ['Open questions', 'question', [['Who owns the migration?', '36:15', { u: 'Not said.' }]]] ] },
+    { id: 'One-on-one', title: 'One-on-one with Meera', meta: ['Today, 11:00 AM', '28 min'], s: [
+      ['', 'prose', [['Meera is on track with onboarding, but design reviews are slowing her down.', '1:32']]],
+      ['Updates', 'point', [['The onboarding flow has been in testing since Monday', '3:05'], ['Two of five interviews are done', '6:48']]],
+      ['Feedback', 'point', [['Design reviews take three days. She wants a fixed weekly slot', '11:20']]],
+      ['Action items', 'task', [['Book a weekly design review slot', '12:02', { w: 'You' }], ['Share the interview notes', '7:15', { w: 'Others, by Friday' }]]],
+      ['For next time', 'point', [['Come back to the promotion timeline', '24:40']]] ] },
+    { id: 'Client call', title: 'Discovery call, Northwind', meta: ['Yesterday, 4:00 PM', '35 min'], s: [
+      ['', 'prose', [['Northwind wants shared vocabulary for a 40-person support team and needs a quote this month.', '2:44']]],
+      ['What they need', 'point', [['Shared vocabulary across 40 seats', '5:10'], ['It has to work inside their ticketing tool', '8:36']]],
+      ['Budget and timeline', 'point', [['Budget approved up to $6,000 a year', '14:02'], ['They decide by the 15th', '15:21']]],
+      ['Concerns', 'point', [['Audio must not leave their laptops', '19:47']]],
+      ['We promised', 'task', [['Send the security summary', '21:03', { w: 'by Monday' }]]],
+      ['They promised', 'task', [['Introduce us to their IT lead', '27:30']]],
+      ['Next step', 'point', [['Demo for the support leads next Thursday', '31:12']]] ] },
+    { id: 'Interview', title: 'User interview, Kabir', meta: ['Tuesday, 2:30 PM', '31 min'], s: [
+      ['', 'prose', [['Kabir dictates mostly in chat apps. He dropped his last tool after it lost a long recording.', '1:50']]],
+      ['Background', 'point', [['Product manager, about twelve calls a week', '3:12']]],
+      ['In their words', 'quote', [['I just want to know it’s actually saving.', '9:41', { p: 'Others' }], ['If I have to pick a template, I’ve already lost interest.', '17:03', { p: 'Others' }]]],
+      ['Problems they described', 'point', [['Lost a 50-minute recording when the app crashed', '8:58']]],
+      ['Follow-up questions', 'question', [['Would he pay for sharing with his team?', '28:14', { u: 'Not said.' }]]] ] },
+    { id: 'Lecture', title: 'Distributed systems, week 9', meta: ['Yesterday, 2:00 PM', '1 h 12 min'], s: [
+      ['', 'prose', [['Consensus when machines fail: why two-phase commit can get stuck, and how Raft avoids it.', '3:20']]],
+      ['Key ideas', 'point', [['Two-phase commit blocks if the coordinator fails after prepare', '14:06'], ['Raft elects one leader per term. Only the leader appends', '31:52']]],
+      ['Definitions', 'point', [['Quorum: more than half of the nodes', '22:15']]],
+      ['Examples', 'point', [['Five nodes keep working with two failures', '24:01']]],
+      ['Unclear or missed', 'question', [['The log-matching proof was hard to hear', '48:10']]] ] },
+    { id: 'Appointment', title: 'Dr. Rao, follow-up', meta: ['Monday, 5:30 PM', '14 min'], s: [
+      ['', 'prose', [['Blood pressure is improving. The dose stays the same for six weeks, then a re-check.', '1:05']]],
+      ['What was said', 'point', [['Readings at home are more reliable than in the clinic', '4:22']]],
+      ['What to do', 'task', [['Measure every morning before coffee', '5:40'], ['Book a re-check in six weeks', '11:18']]],
+      ['Medicines, doses and numbers', 'point', [['Amlodipine 5 mg, once a day, unchanged', '6:31'], ['Today’s reading: 132 over 84', '2:47']]],
+      ['To ask next time', 'question', [['Is the evening walk enough exercise?', '12:50']]] ] },
+    { id: 'Brainstorm', title: 'Naming the notes feature', meta: ['Today, 9:15 AM', '19 min'], s: [
+      ['', 'prose', [['Leaning towards plain names. “Notes” beat every clever option.', '16:40']]],
+      ['Ideas', 'point', [['Just call it Notes', '2:18'], ['Recall', '4:05'], ['Margin', '7:33']]],
+      ['Concerns', 'point', [['“Recall” is already used by another product', '5:12']]],
+      ['To try', 'task', [['Test “Notes” against “Recall” with five people', '17:26']]] ] },
+    { id: 'Journal', title: 'Evening journal', meta: ['Today, 9:40 PM', '6 min'], s: [
+      ['', 'prose', [['Long day, but the pricing call went better than I expected.', '0:12'], ['Still uneasy about the legal deadline.', '2:31']]],
+      ['On my mind', 'point', [['Whether Friday is realistic', '2:48'], ['I haven’t called home this week', '4:19']]],
+      ['To do', 'task', [['Call Ma tomorrow', '4:36']]] ] },
+    { id: 'Quick thought', title: 'Onboarding in one tap', meta: ['Today, 1:02 PM', '38 sec'], s: [
+      ['', 'prose', [['What if onboarding was a single test dictation, and every setting waited until the person had seen it work once?', '0:03']]],
+      ['To do', 'task', [['Sketch the one-tap onboarding', '0:29']]] ] },
+    { id: 'To-do list', title: 'Before the trip', meta: ['Today, 8:05 AM', '52 sec'], s: [
+      ['Tasks', 'task', [['Renew the travel insurance', '0:04'], ['Print the visa letter', '0:11'], ['Charge the recorder', '0:19', { d: 1 }], ['Tell the landlord we’re away until the 9th', '0:31']]] ] }
+  ];
+  var esc = function (s) { return s.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); };
+  var chip = function (t) { return '<span class="t num"><svg class="ico"><use href="#i-play"/></svg>' + t + '</span>'; };
+  function item(type, it, speakers) {
+    var text = esc(it[0]), o = it[2] || {};
+    if (type === 'prose') return '<div class="it prose"><span class="grow">' + text + '</span>' + chip(it[1]) + '</div>';
+    if (type === 'task') return '<label class="it"><input type="checkbox"' + (o.d ? ' checked' : '') + '><span class="grow' + (o.d ? ' done' : '') + '">' + text + (o.w ? '<em class="who">' + esc(o.w) + '</em>' : '') + '</span>' + chip(it[1]) + '</label>';
+    if (type === 'quote') return '<div class="it"><span class="grow">' + (speakers && o.p ? '<span class="sp">' + o.p + '</span>' : '') + '<span class="said">“' + text + '”</span></span>' + chip(it[1]) + '</div>';
+    return '<div class="it"><span class="b"></span><span class="grow">' + text + (o.u ? ' <span class="unsaid">' + o.u + '</span>' : '') + '</span>' + chip(it[1]) + '</div>';
+  }
+  function note(k, where) {
+    var mac = where === 'mac';
+    var h = '<h1 class="title">' + esc(k.title) + '</h1><div class="meta">' + k.meta.concat(mac ? ['Stayed on this Mac'] : ['Stayed on this iPhone']).map(function (m) { return '<span>' + m + '</span>'; }).join('') + '</div>' +
+      '<div class="row"><span class="kindmenu">' + k.id + ' ▾</span><span class="auto">picked automatically</span><span class="seg"><span class="on">Notes</span><span>Transcript</span></span></div><div class="note">';
+    k.s.forEach(function (s) {
+      var who = function (it) { // the phone has one track: drop "You" / "Others" from the owner text
+        if (mac || !it[2] || !it[2].w) return it;
+        var w = it[2].w.replace(/^(You|Others)(, )?/, ''); w = w.charAt(0).toUpperCase() + w.slice(1);
+        return [it[0], it[1], { w: w, d: it[2].d }];
+      };
+      h += (s[0] ? '<h3>' + s[0] + '</h3>' : '') + s[2].map(function (it) { return item(s[1], who(it), mac); }).join('');
+    });
+    return h + '</div>';
+  }
+  var bar = document.getElementById('kinds');
+  function show(i) {
+    document.getElementById('phone').innerHTML = note(KINDS[i], 'phone');
+    document.getElementById('mac').innerHTML = note(KINDS[i], 'mac');
+    Array.prototype.forEach.call(bar.children, function (b, j) { b.setAttribute('aria-pressed', j === i); });
+    document.getElementById('phone').scrollTop = 0; document.getElementById('mac').scrollTop = 0;
+  }
+  KINDS.forEach(function (k, i) {
+    var b = document.createElement('button'); b.type = 'button'; b.textContent = k.id; b.onclick = function () { show(i); }; bar.appendChild(b);
+  });
+  show(0);
+</script>
+</body>
+</html>
