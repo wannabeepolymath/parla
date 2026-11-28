@@ -99,6 +99,25 @@ final class NoteLibraryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: previous), third)
     }
 
+    func testFailedNotesReplacementKeepsBothOldFiles() throws {
+        let item = record()
+        try library.create(item)
+        let folder = directory.appendingPathComponent("notes/\(item.id.uuidString)")
+        let current = folder.appendingPathComponent("notes.json"), previous = folder.appendingPathComponent("notes.previous.json")
+        let first = Data("first".utf8), second = Data("second".utf8)
+        try library.writeNotes(item.id, first, keepPrevious: false)
+        try library.writeNotes(item.id, second, keepPrevious: true)
+        // An immutable file cannot be renamed over: first the swap into notes.json fails, then the backup rename.
+        for locked in [current, previous] {
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: locked.path)
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: locked.path) }
+            XCTAssertThrowsError(try library.writeNotes(item.id, Data("third".utf8), keepPrevious: true), locked.lastPathComponent)
+            XCTAssertEqual(try Data(contentsOf: current), second, locked.lastPathComponent)
+            XCTAssertEqual(try Data(contentsOf: previous), first, locked.lastPathComponent)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.next.json").path))
+        }
+    }
+
     func testRecordMatchesFixture() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("fixtures/notes-v1.json"))

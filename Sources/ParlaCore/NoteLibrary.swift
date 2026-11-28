@@ -64,16 +64,22 @@ public struct NoteLibrary: Sendable {
     // ponytail: a directory scan is fine to about a thousand notes; add an index when listing is measurably slow.
     public func list() throws -> (notes: [NoteRecord], unreadable: Int) {
         guard FileManager.default.fileExists(atPath: notes.path) else { return ([], 0) }
-        let names = try FileManager.default.contentsOfDirectory(atPath: notes.path).filter { !$0.hasPrefix(".") }
+        // Dot entries (.DS_Store and the like, which macOS creates) are skipped on purpose, not counted unreadable.
+        let folders = try FileManager.default.contentsOfDirectory(at: notes, includingPropertiesForKeys: nil)
+            .filter { !$0.lastPathComponent.hasPrefix(".") }
         var found: [NoteRecord] = [], unreadable = 0
-        for name in names {
-            if let id = UUID(uuidString: name), let record = try? load(id) { found.append(record) } else { unreadable += 1 }
+        for folder in folders {
+            if let id = UUID(uuidString: folder.lastPathComponent), let record = try? load(id, from: folder) {
+                found.append(record)
+            } else { unreadable += 1 }
         }
         return (found.sorted { ($0.created, $0.id.uuidString) > ($1.created, $1.id.uuidString) }, unreadable)
     }
 
-    public func load(_ id: UUID) throws -> NoteRecord {
-        guard let data = try read(folder(id).appendingPathComponent("note.json"), cap: Self.recordBytes) else { throw Failure.missing }
+    public func load(_ id: UUID) throws -> NoteRecord { try load(id, from: folder(id)) }
+
+    private func load(_ id: UUID, from folder: URL) throws -> NoteRecord {
+        guard let data = try read(folder.appendingPathComponent("note.json"), cap: Self.recordBytes) else { throw Failure.missing }
         guard let record = try? JSONDecoder().decode(NoteRecord.self, from: data), record.id == id else { throw Failure.unreadable }
         return record
     }
@@ -104,9 +110,26 @@ public struct NoteLibrary: Sendable {
     /// `keepPrevious` is true only on a kind switch: the old file becomes `notes.previous.json`.
     public func writeNotes(_ id: UUID, _ data: Data, keepPrevious: Bool) throws {
         guard data.count <= Self.notesBytes else { throw Failure.tooLarge }
-        if keepPrevious, let old = try readNotes(id) { try writeFile(id, "notes.previous.json", old, cap: Self.notesBytes) }
-        try writeFile(id, "notes.json", data, cap: Self.notesBytes)
+        let folder = try existingFolder(id)
+        let current = folder.appendingPathComponent("notes.json")
+        guard keepPrevious, FileManager.default.fileExists(atPath: current.path) else { return try data.write(to: current, options: .atomic) }
+        // Both old files stay intact until the swap commits; if the backup rename then fails, swap back.
+        let next = folder.appendingPathComponent("notes.next.json"), previous = folder.appendingPathComponent("notes.previous.json")
+        try data.write(to: next, options: .atomic)
+        guard renamex_np(next.path, current.path, UInt32(RENAME_SWAP)) == 0 else {
+            let error = Self.posixError()
+            try? FileManager.default.removeItem(at: next)
+            throw error
+        }
+        guard rename(next.path, previous.path) == 0 else {
+            let error = Self.posixError()
+            // Only delete `next` once it holds the new data again; otherwise it is the old notes.json.
+            if renamex_np(next.path, current.path, UInt32(RENAME_SWAP)) == 0 { try? FileManager.default.removeItem(at: next) }
+            throw error
+        }
     }
+
+    private static func posixError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
     /// Swaps `notes.json` and `notes.previous.json`; false when there is no previous file.
     public func restorePreviousNotes(_ id: UUID) throws -> Bool {
