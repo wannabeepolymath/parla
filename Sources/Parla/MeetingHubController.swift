@@ -142,7 +142,7 @@ import ParlaCore
         var microphone: (selection: MeetingSession.Selection,segment: UUID,port: MeetingSessionOwner.SingleSourceStreamPort)?
         var actual: Task<Void,Never>?
         var accessKey: ApplicationAudioAccessKey?, pendingAccessOutcome: ApplicationAudioAccessOutcome?
-        var application: MeetingAudioIngress? // the selected app's ingress: its final facts tell source loss from refusal
+        var userStopped = false // a user Stop came before any loss evidence: never reported as source loss
         var acceptedAccessOutcome = false
         let nonce: UUID
         init(intent: UUID,ownerEpoch: UUID,lifetime: UUID,sourceRevision: UUID,session: UUID,segment: UUID,epoch: UUID,
@@ -231,7 +231,6 @@ import ParlaCore
                 return mic.port.start(selection,ingress)
             }
             guard active.matches(selection),ingress.context.segment == active.segment else { return .init(source:selection.instance,exit:.notStarted) }
-            if selection.kind == .selectedApplication { active.application = ingress }
             // Register the exact context BEFORE an injected start may synchronously deliver evidence.
             if let consent = active.consent,consent.challenge.purpose == .audioAccessAttemptContract {
                 let s = consent.challenge.snapshot
@@ -267,7 +266,7 @@ import ParlaCore
                 else if self.applicationState != .heldOrUnavailable && (snapshot.state == .stopping || snapshot.state == .deleting || snapshot.state == .expired) { self.applicationState = .retiring }
             }
             self.publish(snapshot); self.syncKeep(snapshot.metadata)
-            if snapshot.state == .stopping,self.work[.stop] == nil { self.stopAndSave() }
+            if snapshot.state == .stopping,self.work[.stop] == nil { self.requestStop(byUser:false) }
         }
         owner = value; ownerNote = note; synced = nil; return value
     }
@@ -367,14 +366,14 @@ import ParlaCore
                     try await value.startSingleSource(owner:attempt.owner,session:frozen.session,selection:selection,
                         segment:.init(id:attempt.segment,track:0,generation:binding.sourceGeneration,timing:timing,canonicalStart:0))
                 }
-                guard self.captureCurrent(active) else { value.requestStopSaving(); self.stopAndSave(); return }
+                guard self.captureCurrent(active) else { value.requestStopSaving(); self.requestStop(byUser:false); return }
                 self.noteStarted(note); self.armExpiry()
             } catch {
                 self.model.message = "Recording couldn't start. Check Microphone and System Audio Recording access."
                 self.pendingEvents.append(.sourceRefused(label:pending.snapshot.label)); self.failedStart = note
                 self.applicationState = self.activeCapture?.actual == nil && (self.owner?.state ?? .idle) == .idle ? .refusedBeforeStart : .heldOrUnavailable
                 if let value = self.owner { self.captureRetired(value) }
-                if self.activeCapture != nil { self.stopAndSave() }
+                if self.activeCapture != nil { self.requestStop(byUser:false) }
             }
         }
         return note
@@ -394,13 +393,13 @@ import ParlaCore
         if outcome.disposition == .heldOrUnknownCleanup { applicationState = .heldOrUnavailable }
         // work.start is registered before the factory. Stop waits that admission task;
         // the original producer NEVER awaits Stop, including very early synchronous fake delivery.
-        stopAndSave()
+        requestStop(byUser:false)
     }
     /// Only exact injected-run loss evidence fences that run; stale receipts cannot affect a successor.
     func applicationSourceInvalidated(_ consent: ApplicationStartConsent) {
         guard activeCapture?.consent == consent else { return }
         lostSource = consent.challenge.snapshot.label
-        revokeCaptureAuthority(); sourceRevision = UUID(); applicationAccessOutcome = nil; owner?.requestStopSaving(); stopAndSave()
+        revokeCaptureAuthority(); sourceRevision = UUID(); applicationAccessOutcome = nil; owner?.requestStopSaving(); requestStop(byUser:false)
     }
     /// App part: capture and processing. The page part (`pageAdmits`) gates only text reads and copy.
     private var admits: Bool { reservation == nil && lifecycleDriver == nil && !quarantine && protection == nil && output == nil }
@@ -525,18 +524,23 @@ import ParlaCore
                     session:session,segment:segment,epoch:epoch,selection:selection,consent:nil,port:port)
                 self.activeCapture = active
                 try await value.startMicrophone(owner:UUID(),session:session,selection:selection,segment:.init(id:segment,track:0,generation:1,timing:timing,canonicalStart:0))
-                guard self.captureCurrent(active) else { value.requestStopSaving(); self.stopAndSave(); return }
+                guard self.captureCurrent(active) else { value.requestStopSaving(); self.requestStop(byUser:false); return }
                 self.noteStarted(note); self.armExpiry()
             } catch {
                 self.model.message = "Recording couldn't start."; self.failedStart = note
                 if let value = self.owner { self.captureRetired(value) }
-                if self.activeCapture != nil { self.stopAndSave() }
+                if self.activeCapture != nil { self.requestStop(byUser:false) }
             }
         }
         return note
     }
     private func startCurrent(_ intent: UUID) -> Bool { admits && startIntent == intent }
+    /// The user's Stop. If it comes before any loss evidence, the run is never reported as source loss.
     func stopAndSave() {
+        if let active = activeCapture,work[.stop] == nil,lostSource == nil { active.userStopped = true }
+        requestStop(byUser:true)
+    }
+    private func requestStop(byUser: Bool) {
         if owner?.state == .recording || owner?.state == .starting { model.message = nil }
         revokeCaptureAuthority(); owner?.requestStopSaving()
         guard work[.stop] == nil else { return }
@@ -546,8 +550,8 @@ import ParlaCore
             do {
                 if let value = self?.owner {
                     try await value.finishStopSaving()
-                    let app = self?.activeCapture.flatMap { active in active.consent.map { (active.application?.facts,$0.challenge.snapshot.label) } }
-                    self?.captureRetired(value); await self?.noteStopped(value,application:app)
+                    let userStopped = self?.activeCapture?.userStopped == true
+                    self?.captureRetired(value); await self?.noteStopped(value,userStopped:userStopped)
                 }
                 await self?.settleOldDeadline(session:nil)
                 self?.armExpiry()
@@ -845,7 +849,7 @@ import ParlaCore
         activeNote = record.id; onNoteChanged?(record.id)
         return record.id
     }
-    private func noteStarted(_ note: UUID) { publish(); pendingEvents.append(.started(note,sources:model.source)) }
+    private func noteStarted(_ note: UUID) { lostSource = nil; publish(); pendingEvents.append(.started(note,sources:model.source)) }
     /// A start that ended without capture is no longer active. If its store admitted nothing, no note is left behind;
     /// otherwise the note stays `recording` for startup recovery.
     private func abandonUnstarted(_ note: UUID) {
@@ -874,7 +878,7 @@ import ParlaCore
         }
         owner = nil; ownerNote = nil; verifiedText = nil
     }
-    private func noteStopped(_ value: MeetingSessionOwner,application: (facts: MeetingAudioIngress.Facts?,label: String)?) async {
+    private func noteStopped(_ value: MeetingSessionOwner,userStopped: Bool) async {
         guard let note = ownerNote,activeNote == note,value.state == .stopped,value.metadata != nil else { return }
         let failed = failedStart == note; failedStart = nil
         // Store admission is not audio admission: a start that failed and captured nothing leaves no note.
@@ -888,11 +892,10 @@ import ParlaCore
         guard let saved = value.metadata else { return }
         reconcile(note,saved)
         pendingEvents.append(.stopped(note,reason:saved.terminal ?? .normalStop))
-        if let label = lostSource { lostSource = nil; pendingEvents.append(.sourceLost(note,label:label)) }
-        else if !failed,let application,let facts = application.facts,facts.unknown {
-            // The app's own ingress ended without a complete close (the native gate's loss path).
-            pendingEvents.append(facts.accepted > 0 ? .sourceLost(note,label:application.label) : .sourceRefused(label:application.label))
-        }
+        // Only explicit evidence (the native source-ended signal via applicationSourceInvalidated) is source loss;
+        // coverage uncertainty is not, and a user Stop never is.
+        if let label = lostSource,!userStopped,!failed { pendingEvents.append(.sourceLost(note,label:label)) }
+        lostSource = nil
     }
     /// The same metadata reconciliation after Stop and after recovery. A store that refused Keep (a quit)
     /// stays `recording` so startup recovery finishes it.

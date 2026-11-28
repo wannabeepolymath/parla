@@ -88,8 +88,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         selectionEpoch:job.context.selectionEpoch,preparationEpoch:job.context.preparationEpoch)
                 })
             if let next { self.processTask = next }; return next
-        },diagnostics:.shared,security:{ OriginalCopyController.currentSecurity() == .safe },copy:HubModel.writeExplicitCopy,wall:wall,applicationCapability:.production,application:{ attempt in
-            .injected(MeetingSelectedApplicationCapture(binding:attempt.binding,enabled:true).port)
+        },diagnostics:.shared,security:{ OriginalCopyController.currentSecurity() == .safe },copy:HubModel.writeExplicitCopy,wall:wall,applicationCapability:.production,application:{ [weak hub = meetingHub] attempt in
+            // The native listener's source-ended signal (app quit or route change) is the only source-loss evidence.
+            let core = MeetingApplicationAudioCapture()
+            core.onSourceEnded = { hub?.applicationSourceInvalidated(attempt.consent) }
+            return .injected(MeetingSelectedApplicationCapture(binding:attempt.binding,core:.live(core),enabled:true).port)
         }))
         meetingIndicatorObserver = meetingHub.$model.sink { [weak self] model in
             guard let self else { return }

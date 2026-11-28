@@ -547,6 +547,24 @@ final class MeetingApplicationAudioCaptureTests: XCTestCase {
         XCTAssertEqual(try r.take(),wav([0,128])); XCTAssertTrue(r.ingress.facts.unknown)
     }
 
+    /// Notes lane 02: only the native listener path (termination or route change) signals that the app's audio
+    /// ended. A Stop whose tail leaves coverage uncertain does not.
+    @MainActor func testSourceEndedSignalsListenerLossButNotStopWithUncertainTail() async throws {
+        let r = try AppRig(), ended = expectation(description:"listener loss signalled source ended")
+        var signals = 0; r.capture.onSourceEnded = { signals += 1; ended.fulfill() }
+        let recording = try await running(r); defer { recording.requestStop() }
+        r.bottom.emit(AppPCM([[0.5]])); let gate = try XCTUnwrap(r.bottom.copied)
+        gate.changed(); gate.changed()
+        await fulfillment(of:[ended],timeout:2)
+        guard await complete(recording) else { return }
+        XCTAssertEqual(signals,1); XCTAssertTrue(r.ingress.facts.unknown)
+        let s = try AppRig(); s.converter.tail = [.init(frames:1,status:.endOfStream)]; s.converter.tailValue = .nan
+        var stopSignals = 0; s.capture.onSourceEnded = { stopSignals += 1 }
+        let stopped = try await running(s); defer { stopped.requestStop() }
+        s.bottom.emit(AppPCM([[-1]])); stopped.requestStop(); guard await complete(stopped) else { return }
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertTrue(s.ingress.facts.unknown); XCTAssertEqual(stopSignals,0)
+    }
     @MainActor func testRouteTerminationFormatAndPermissionLossFenceWithoutRetarget() async throws {
         for loss in ["route","termination","format","permission","identity","readback"] {
             let r = try AppRig(), retirement = hold("revocation reaches actual stop")

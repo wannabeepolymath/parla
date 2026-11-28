@@ -1089,19 +1089,39 @@ extension MeetingHubControllerTests {
         XCTAssertNotEqual(reason,.normalStop)
         XCTAssertEqual(events,[.started(note,sources:"Literal microphone"),.stopped(note,reason:reason)])
     }
-    /// Fix round 1: native loss fences the app ingress (the live gate's `close(.unknownCoverage)`); nobody calls
-    /// `applicationSourceInvalidated`. The note is saved and `.sourceLost` follows.
-    @MainActor func testNativeAppSourceLossEmitsSourceLost() async throws {
+    /// Fix round 2: coverage uncertainty is not source loss. An event-driven stop whose app ingress closed
+    /// `.unknown` without the native source-ended signal saves the note and reports only `.stopped`.
+    @MainActor func testCoverageUncertaintyWithoutSourceSignalIsNotSourceLoss() async throws {
         let r = try HubApplicationRig(); defer { r.release() }
         var events: [MeetingHubController.NoteEvent] = []; r.controller.onNoteEvent = { events.append($0) }
         guard await r.start(self,snapshot:hubApplicationSnapshot(label:"Café")),let backend = r.backends.first else { return }
         let note = try XCTUnwrap(r.controller.activeNote)
-        backend.lost = true; _ = try XCTUnwrap(backend.ingress).fence() // as the native gate does when the app quits
+        backend.lost = true; _ = try XCTUnwrap(backend.ingress).fence()
         guard await r.observe(self,[backend.stopRequested]) else { return }
         backend.bodyExit.open(); backend.cleanup.open()
         guard await r.joinedActual(self,backend),await r.drain(self) else { return }
         XCTAssertEqual(try r.notes.library.load(note).status,.saved)
-        XCTAssertEqual(events.last,.sourceLost(note,label:"Café"))
+        XCTAssertTrue(events.contains { if case .stopped(note,_) = $0 { return true }; return false })
+        XCTAssertFalse(events.contains { if case .sourceLost = $0 { return true }; return false })
+        guard await r.detach(self) else { return }
+    }
+    /// Fix round 2 regression: a user Stop that races a converter feed (the feed then accepts nothing and the
+    /// ingress closes `.unknown`) reports `.stopped`, never `.sourceLost`.
+    @MainActor func testUserStopRacingConverterFeedReportsStoppedNotSourceLost() async throws {
+        let r = try HubApplicationRig(); defer { r.release() }
+        var events: [MeetingHubController.NoteEvent] = []; r.controller.onNoteEvent = { events.append($0) }
+        guard await r.start(self,snapshot:hubApplicationSnapshot(label:"Café")),let backend = r.backends.first else { return }
+        let note = try XCTUnwrap(r.controller.activeNote)
+        backend.lost = true; r.controller.stopAndSave()
+        guard await r.observe(self,[backend.stopRequested]) else { return }
+        backend.bodyExit.open(); backend.cleanup.open()
+        guard await r.joinedActual(self,backend),await r.drain(self) else { return }
+        XCTAssertTrue(try XCTUnwrap(backend.ingress).facts.unknown, "the ingress did close with uncertain coverage")
+        XCTAssertEqual(events.count,2); XCTAssertTrue(events.last.map { if case .stopped(note,_) = $0 { return true }; return false } ?? false)
+        XCTAssertFalse(events.contains { if case .sourceLost = $0 { return true }; return false })
+        // Explicit loss evidence that arrives after a user Stop does not turn it into source loss either.
+        r.controller.applicationSourceInvalidated(try XCTUnwrap(r.attempts.first?.consent))
+        XCTAssertFalse(events.contains { if case .sourceLost = $0 { return true }; return false })
         guard await r.detach(self) else { return }
     }
     /// Fix round 1: store admission is not audio admission. A producer that refuses after the store admitted the

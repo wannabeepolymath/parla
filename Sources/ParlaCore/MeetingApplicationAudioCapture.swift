@@ -77,6 +77,9 @@ public enum ApplicationAudioStart { case notStarted, actual(ApplicationAudioReco
     private let retainedFailure: () -> Void
     var hasActualTask: Bool { actualTask != nil }
     private var actualTask: Task<Void,Never>?
+    /// Called on the main actor when the native listener path (app termination or route change) ends this
+    /// run's audio. Never called for Stop or for coverage uncertainty alone.
+    public var onSourceEnded: (@MainActor () -> Void)?
     public init() {
         retainedFailure = {}
         makeBottom = {
@@ -106,6 +109,7 @@ public enum ApplicationAudioStart { case notStarted, actual(ApplicationAudioReco
         let driver = ApplicationAudioDriver(binding:binding,ingress:ingress,makeConverter:makeConverter,mode:mode,
             key:.init(binding:binding,context:ingress.context,nonce:attemptNonce))
         active = driver
+        if let ended = onSourceEnded { driver.gate.setSourceEnded { Task { @MainActor in ended() } } }
         // MainActor task cannot run before this synchronous method registers its actual handle.
         let task = Task { @MainActor [self,driver] in
             await driver.run(makeBottom:makeBottom,retainedFailure:retainedFailure,outcome:outcome)
@@ -225,7 +229,7 @@ final class ApplicationAudioGate: @unchecked Sendable {
     private var payload: ApplicationAudioPayload?
     let mode: ApplicationAudioMode
     private var closed = false, armed = false, fenced = false, pcm = 0, listeners = 0, controls = 0, fencing = 0
-    private var concern: MeetingSession.Reason?
+    private var concern: MeetingSession.Reason?, sourceEnded: (@Sendable () -> Void)?
     private var stopWaiter: CheckedContinuation<Void,Never>?, bodyWaiter: CheckedContinuation<Void,Never>?
     init(ingress: MeetingAudioIngress, makeConverter: @escaping (AVAudioFormat) -> MeetingPCMConverting?,
          mode: ApplicationAudioMode = .retainedRecording) {
@@ -242,6 +246,7 @@ final class ApplicationAudioGate: @unchecked Sendable {
         } else { try p.prepare(format) } // retained preparation is unchanged
     }
     func bindIdentity(_ identity: NSRunningApplication?) { lock.withLock { payload?.identity = identity } }
+    func setSourceEnded(_ notify: @escaping @Sendable () -> Void) { lock.withLock { sourceEnded = notify } }
     func setListenerBody(_ body: (() -> Void)?) { lock.withLock { payload?.listenerBody = body } }
     func arm() throws { try lock.withLock { guard mode == .retainedRecording,!closed,payload?.format != nil,payload?.charge.bytes == 3_273_348 else { throw MeetingSession.Failure.stale }; armed = true } }
     var pcmFacts: (armed: Bool, bodies: Int, formatStorage: Bool, scratch: Bool, payload: Bool) {
@@ -287,7 +292,10 @@ final class ApplicationAudioGate: @unchecked Sendable {
         }
         guard let p else { return }; defer { leave(.listener) }
         p.listenerBody?()
-        if inspect(p) { close(.unknownCoverage) }
+        guard inspect(p) else { return }
+        // Signal before the fence so source-loss evidence reaches the main actor ahead of the stop it causes.
+        let notify = lock.withLock { () -> (@Sendable () -> Void)? in defer { sourceEnded = nil }; return sourceEnded }
+        notify?(); close(.unknownCoverage)
     }
     private enum Body { case pcm, listener, control, fence }
     func beginControl() { lock.withLock { precondition(controls == 0); controls = 1 } }
