@@ -67,6 +67,17 @@ final class RecognitionFactoryTests: XCTestCase {
         XCTAssertEqual(ordinary.text, "native"); XCTAssertNil(ordinary.segments)
         XCTAssertEqual(p.calls, 2); XCTAssertTrue(p.params[1].no_timestamps); XCTAssertFalse(p.params[1].vad)
     }
+    /// Untimed whisper_full skips the rest of a 30 s window after an early end-of-text; past one window
+    /// the ordinary decode turns timestamps on (distilled models excepted) and returns plain text.
+    func testOrdinaryDecodePastOneWindowUsesTimestampsButKeepsPlainText() async throws {
+        for (count, layers, expected) in [(480_000, Int32(6), true), (480_001, 6, false), (1_821_352, 6, false), (480_001, 2, true)] {
+            let p = TimedNativeProbe(bytes: [Array(" native".utf8)], starts: [0], ends: [1]); p.layers = layers
+            let handle = try await p.factory().acquire(request: request(language: "en"))
+            let result = await handle.finalResult(samples: [Float](repeating: 0.2, count: count), window: nil, rawOnly: true)
+            XCTAssertEqual(result.text, "native"); XCTAssertNil(result.segments)
+            XCTAssertEqual(p.params.map(\.no_timestamps), [expected], "samples \(count), layers \(layers)")
+        }
+    }
     func testTimedLanguageRefusalsHaveConnectedOrdinaryAutoPositiveAndEnglishOnlyOverride() async throws {
         for language in [nil, "invalid"] as [String?] {
             let p = TimedNativeProbe(bytes: [Array("native".utf8)], starts: [0], ends: [1])

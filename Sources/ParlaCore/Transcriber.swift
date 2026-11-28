@@ -377,10 +377,12 @@ public final class WhisperCContext: WhisperNativeContext {
     public func decodeTimed(_ samples: [Float], initialPrompt: String?, language: String,
                             configuration: WhisperDecodeConfiguration, shouldAbort: (() -> Bool)?) -> WhisperNativeDecode? {
         // Exact pinned implementation predicate; no filename/family guessing. Never with an experiment.
-        guard configuration.experiment == .init(), !ranExperiment, !(api.nTextLayer == 2 && api.nVocab != 51_866), !configuration.noTimestamps,
+        guard configuration.experiment == .init(), !ranExperiment, !distilled, !configuration.noTimestamps,
               !samples.isEmpty, samples.count <= Int32.max else { return nil }
         return decodeNative(samples, initialPrompt: initialPrompt, language: language, configuration: configuration, shouldAbort: shouldAbort)
     }
+    /// Distilled models decode without timestamp tokens (whisper.cpp forces no_timestamps for them).
+    private var distilled: Bool { api.nTextLayer == 2 && api.nVocab != 51_866 }
     private func decodeNative(_ samples: [Float], initialPrompt: String?, language: String,
                               configuration: WhisperDecodeConfiguration, shouldAbort: (() -> Bool)?) -> WhisperNativeDecode {
         let experiment = configuration.experiment
@@ -392,7 +394,11 @@ public final class WhisperCContext: WhisperNativeContext {
         params.print_progress = configuration.printProgress
         params.print_realtime = configuration.printRealtime
         params.print_special = configuration.printSpecial
-        params.no_timestamps = configuration.noTimestamps
+        // Untimed whisper_full still seeks a whole 30 s window after each window, even when the decoder
+        // ended early, so speech after its last token was skipped (two sentences lost from a 114 s file).
+        // Past one window, timestamp tokens make each seek follow the decoded text. Only segment text is
+        // read below, so no timestamp token reaches the transcript. Matches Android's decode_timestamps.
+        params.no_timestamps = configuration.noTimestamps && (samples.count <= 30 * 16_000 || distilled)
         // VAD runs only for an eval experiment, and decodeTimed refuses any context that ever ran
         // one (`ranExperiment`), so the whisper191PCM10ms clock never sees a VAD map left over
         // from an earlier call. Context DTW is disabled at construction too.
