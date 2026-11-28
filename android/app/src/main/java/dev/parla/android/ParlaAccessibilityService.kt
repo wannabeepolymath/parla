@@ -94,6 +94,7 @@ class ParlaAccessibilityService : AccessibilityService() {
             invalidateAnchor(); disarmCorrection()
             selection = !InsertionPolicy.sensitiveType(attribute.inputType) && attribute.initialSelStart >= 0 && attribute.initialSelStart != attribute.initialSelEnd
             publish()
+            Log.d("ParlaSelection", "start restarting=$restarting inputType=${attribute.inputType} sel=${attribute.initialSelStart},${attribute.initialSelEnd} generation=$inputGeneration selection=$selection")
         }
 
         override fun onFinishInput() {
@@ -102,6 +103,7 @@ class ParlaAccessibilityService : AccessibilityService() {
             inputGeneration++
             invalidateAnchor(); disarmCorrection()
             selection = false; publish()
+            Log.d("ParlaSelection", "finish generation=$inputGeneration")
         }
 
         override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
@@ -109,6 +111,7 @@ class ParlaAccessibilityService : AccessibilityService() {
             super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
             selection = newSelStart != newSelEnd && currentInputEditorInfo?.inputType?.let { !InsertionPolicy.sensitiveType(it) } == true
             publish()
+            Log.d("ParlaSelection", "update sel=$newSelStart,$newSelEnd hasEditorInfo=${currentInputEditorInfo != null} selection=$selection")
             val anchor = activeAnchor ?: return
             if (newSelStart != anchor.snapshot.selectionStart || newSelEnd != anchor.snapshot.selectionEnd ||
                 candidatesStart >= 0 || candidatesEnd >= 0) invalidateAnchor()
@@ -229,6 +232,10 @@ class ParlaAccessibilityService : AccessibilityService() {
                 val canCommit = connection != null && ime.currentInputStarted &&
                     imeEditor?.packageName == editor.packageName &&
                     imeEditor.inputType == editor.inputType && inputGeneration == anchor.inputGeneration
+                // Metadata only: which write path runs and why (no text).
+                Log.d("ParlaCapture", "insert method=${if (canCommit) "commit" else "setText"} connection=${connection != null} " +
+                    "started=${ime?.currentInputStarted} packageSame=${imeEditor?.packageName == editor.packageName} " +
+                    "inputTypeSame=${imeEditor?.inputType == editor.inputType} generation=$inputGeneration/${anchor.inputGeneration}")
                 val authorized = authorizeWrite()
                 log.consent = hasConsent()
                 if (!authorized || log.consent != true) {
@@ -316,11 +323,11 @@ class ParlaAccessibilityService : AccessibilityService() {
 
     private suspend fun verify(anchor: EditorAnchor, expected: String): Boolean {
         val log = CaptureLog("verify")
-        repeat(5) {
+        repeat(5) { attempt ->
             delay(50)
             val editor = refreshEditor(anchor, log) ?: return false
             if (!InsertionPolicy.safe(editor)) { log.reject("unsafe"); return false }
-            if (editor.text == expected) return true
+            if (editor.text == expected) { Log.d("ParlaCapture", "verify accepted=true attempts=${attempt + 1}"); return true }
         }
         log.reject("textMismatch", "expectedLength=${expected.length} attempts=5")
         return false
