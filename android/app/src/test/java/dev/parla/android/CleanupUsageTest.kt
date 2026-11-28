@@ -93,6 +93,7 @@ class CleanupUsageTest {
         assertEquals(0.10, CleanupPricing.usd("gemini-2.5-flash-lite-001", 1_000_000, 0)!!, 1e-9)
         assertEquals(0.30, CleanupPricing.usd("gemini-2.5-flash-001", 1_000_000, 0)!!, 1e-9)
         assertNull(CleanupPricing.usd("unknown-model", 1, 1))
+        assertEquals(0.75, CleanupPricing.usd("openai/gpt-oss-120b", 1_000_000, 1_000_000)!!, 1e-9) // Groq preset default
         assertEquals("$0.0012", CleanupCostEstimate.money(0.00123)); assertEquals("$12.35", CleanupCostEstimate.money(12.345))
     }
 

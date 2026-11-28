@@ -7,14 +7,18 @@ package dev.parla.android
  */
 internal object CleanupPricing {
     /** When these list prices were last checked (the Mac table's source). Shown beside every estimate. */
-    const val CHECKED = "August 2026"
+    const val CHECKED = "November 2026"
     private val perMTok = mapOf(
-        "claude-opus-4-5" to (15.0 to 75.0),
-        "claude-sonnet-5" to (3.0 to 15.0),
+        "claude-opus-4-5" to (5.0 to 25.0),
+        "claude-sonnet-5" to (2.0 to 10.0), // also prices claude-sonnet-5-5 (same list price)
         "claude-haiku-4-5" to (1.0 to 5.0),
+        "claude-haiku-5-5" to (0.10 to 0.50), // prompts under 100k tokens
         "gemini-2.5-flash" to (0.30 to 2.50),
         "gemini-2.5-flash-lite" to (0.10 to 0.40),
+        "gpt-4.1-mini" to (0.40 to 1.60),
         "gpt-5-nano" to (0.05 to 0.40),
+        "openai/gpt-oss-120b" to (0.15 to 0.60), // Groq list price
+        "openai/gpt-oss-20b" to (0.075 to 0.30),
     )
     fun usd(model: String, input: Int, output: Int): Double? =
         perMTok.keys.filter { model.startsWith(it) }.maxByOrNull { it.length }?.let { perMTok.getValue(it) }
