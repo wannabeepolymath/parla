@@ -106,9 +106,15 @@ public struct NoteLibrary: Sendable {
     public func readTranscript(_ id: UUID) throws -> Data? { try readFile(id, "transcript.json", cap: Self.transcriptBytes) }
     public func writeTranscript(_ id: UUID, _ data: Data) throws { try writeFile(id, "transcript.json", data, cap: Self.transcriptBytes) }
     public func readNotes(_ id: UUID) throws -> Data? {
-        try settleNotes(existingFolder(id))
-        return try readFile(id, "notes.json", cap: Self.notesBytes)
+        try Self.notesLock.withLock {
+            try settleNotes(existingFolder(id))
+            return try readFile(id, "notes.json", cap: Self.notesBytes)
+        }
     }
+
+    // ponytail: one global lock for every notes read, write, restore and settle; per-note locks if contention ever matters.
+    // Cross-process access is out of scope: one app process owns the library.
+    private static let notesLock = NSLock()
 
     /// `keepPrevious` is true only on a kind switch: the old file becomes `notes.previous.json`.
     /// Steps: stage `notes.next.json`, hard-link the current file as `notes.old.json`, rename next over current
@@ -116,6 +122,10 @@ public struct NoteLibrary: Sendable {
     /// (see `settleNotes`), and `notes.json` is never missing.
     public func writeNotes(_ id: UUID, _ data: Data, keepPrevious: Bool) throws {
         guard data.count <= Self.notesBytes else { throw Failure.tooLarge }
+        try Self.notesLock.withLock { try writeNotesLocked(id, data, keepPrevious: keepPrevious) }
+    }
+
+    private func writeNotesLocked(_ id: UUID, _ data: Data, keepPrevious: Bool) throws {
         let folder = try existingFolder(id)
         try settleNotes(folder)
         let current = folder.appendingPathComponent("notes.json")
@@ -126,7 +136,8 @@ public struct NoteLibrary: Sendable {
         guard link(current.path, old.path) == 0, rename(next.path, current.path) == 0 else {
             let error = Self.posixError()
             try? FileManager.default.removeItem(at: old)
-            try? FileManager.default.removeItem(at: next)
+            // Keep next while old survives: old + next is the pre-commit marker settleNotes relies on.
+            if !FileManager.default.fileExists(atPath: old.path) { try? FileManager.default.removeItem(at: next) }
             throw error
         }
         guard rename(old.path, previous.path) == 0 else {
@@ -154,6 +165,10 @@ public struct NoteLibrary: Sendable {
 
     /// Swaps `notes.json` and `notes.previous.json`; false when there is no previous file.
     public func restorePreviousNotes(_ id: UUID) throws -> Bool {
+        try Self.notesLock.withLock { try restorePreviousNotesLocked(id) }
+    }
+
+    private func restorePreviousNotesLocked(_ id: UUID) throws -> Bool {
         let folder = try existingFolder(id)
         try settleNotes(folder)
         let current = folder.appendingPathComponent("notes.json"), previous = folder.appendingPathComponent("notes.previous.json")

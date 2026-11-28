@@ -119,6 +119,34 @@ final class NoteLibraryTests: XCTestCase {
         }
     }
 
+    func testFailedPrecommitCleanupKeepsMarkerAndPreviousNotes() throws {
+        let item = record()
+        try library.create(item)
+        let folder = directory.appendingPathComponent("notes/\(item.id.uuidString)")
+        func file(_ name: String) -> URL { folder.appendingPathComponent(name) }
+        func chmod(_ arguments: String...) throws {
+            let process = try Process.run(URL(fileURLWithPath: "/bin/chmod"), arguments: arguments)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+        }
+        try library.writeNotes(item.id, Data("P".utf8), keepPrevious: false)
+        try library.writeNotes(item.id, Data("C".utf8), keepPrevious: true)
+        // Linking works, but neither notes.json nor its new link notes.old.json can be deleted or replaced.
+        try chmod("+a", "everyone deny delete", file("notes.json").path)
+        defer {
+            for name in ["notes.json", "notes.old.json"] where FileManager.default.fileExists(atPath: file(name).path) {
+                try? chmod("-N", file(name).path)
+            }
+        }
+        XCTAssertThrowsError(try library.writeNotes(item.id, Data("N".utf8), keepPrevious: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file("notes.old.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file("notes.next.json").path))
+        try chmod("-N", file("notes.json").path)
+        XCTAssertEqual(try library.readNotes(item.id), Data("C".utf8))
+        XCTAssertEqual(try Data(contentsOf: file("notes.previous.json")), Data("P".utf8))
+        for name in ["notes.next.json", "notes.old.json"] { XCTAssertFalse(FileManager.default.fileExists(atPath: file(name).path), name) }
+    }
+
     func testInterruptedKindSwitchIsSettledBeforeNotesAreUsed() throws {
         let item = record()
         try library.create(item)
