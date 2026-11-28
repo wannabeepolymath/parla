@@ -1,10 +1,12 @@
 // Host self-check for bridge_policy.h:
+// (if the newest macOS SDK cannot link, add -isysroot .../MacOSX26.5.sdk)
 // c++ -std=c++17 -Wall -Wextra -o "$TMPDIR/bridge_policy_test" android/native/bridge_policy_test.cpp && "$TMPDIR/bridge_policy_test"
 #undef NDEBUG
 #include "bridge_policy.h"
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <set>
 #include <sstream>
@@ -68,5 +70,43 @@ int main() {
     assert(parla::decode_timestamps(false, 16000L * 30 + 1));
     assert(parla::decode_timestamps(false, 1821352));  // F3's 113.8 s file
     assert(parla::decode_timestamps(true, 6400));
+    // audio_ctx: speech plus 64 positions, floor 512, multiples of 256 (no unwritten cross-attention slots),
+    // 0 (full window) at or past 1500 positions or for more than one window.
+    assert(parla::audio_ctx_for(16000L * 3) == 512);
+    assert(parla::audio_ctx_for(16000L * 8) == 512 && parla::audio_ctx_for(16000L * 9) == 768);  // 450 + 64 rounds up
+    for (long n = 6400; n <= 16000L * 30; n += 1601) {
+        const int c = parla::audio_ctx_for(n);
+        assert(c == 0 || (c % 256 == 0 && c >= 512 && c < 1500 && c >= (n + 319) / 320 + 64));
+        assert(c != 0 || (n + 319) / 320 + 64 > 1280);
+    }
+    assert(parla::audio_ctx_for(16000L * 30 + 1) == 0);
+    // speech_span / window_for on synthetic audio: low noise with a loud tone burst.
+    const auto clip = [](long n, long from, long to) {
+        std::vector<float> s(static_cast<size_t>(n)); unsigned r = 1;
+        for (long i = 0; i < n; ++i) {
+            r = r * 1103515245u + 12345u;
+            s[size_t(i)] = 0.002f * (float((r >> 16) & 0x7fff) / 16384.0f - 1.0f) + (i >= from && i < to ? 0.3f * std::sin(i * 0.05f) : 0.0f);
+        }
+        return s;
+    };
+    const auto phrase = clip(16000L * 15, 16000L * 1, 16000L * 6);  // 5 s of "speech" in a 15 s recording
+    const auto span = parla::speech_span(phrase.data(), long(phrase.size()));
+    assert(span.first >= 16000L * 1 - 8000 - 320 && span.first <= 16000L * 1);       // half a second of lead kept
+    assert(span.second >= 16000L * 6 && span.second <= 16000L * 6 + 8000 + 320);
+    const auto w = parla::window_for(phrase.data(), long(phrase.size()));
+    assert(w.begin == span.first && w.end == span.second && w.audio_ctx == 512);
+    const auto word = clip(16000L * 8, 16000L * 1, 16000L * 1 + 9600);  // 0.6 s "word": whole clip, full window
+    const auto ww = parla::window_for(word.data(), long(word.size()));
+    assert(ww.begin == 0 && ww.end == long(word.size()) && ww.audio_ctx == 0);
+    const auto quiet = clip(16000L * 10, 0, 0);  // no speech above the floor: untouched
+    assert(parla::speech_span(quiet.data(), long(quiet.size())) == std::make_pair(0L, long(quiet.size())));
+    const auto loud = clip(16000L * 10, 0, 16000L * 10);  // speech throughout: nothing trimmed, 10 s window
+    const auto lo = parla::window_for(loud.data(), long(loud.size()));
+    assert(lo.begin == 0 && lo.end == long(loud.size()) && lo.audio_ctx == 768);
+    const auto longer = clip(16000L * 40, 16000L, 16000L * 39);  // past one window: never shrunk
+    const auto lw = parla::window_for(longer.data(), long(longer.size()));
+    assert(lw.begin == 0 && lw.end == long(longer.size()) && lw.audio_ctx == 0);
+    const auto edge = clip(16000L * 12, 0, 16000L * 4);  // speech from sample 0: begin clamps to 0
+    assert(parla::speech_span(edge.data(), long(edge.size())).first == 0);
     std::puts("bridge_policy_test: PASS");
 }

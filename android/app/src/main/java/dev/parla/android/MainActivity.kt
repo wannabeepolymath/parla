@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent); setIntent(intent)
         requestedRoute.value = intent.getStringExtra("route")
     }
+    override fun onTrimMemory(level: Int) { super.onTrimMemory(level); if (ResidentSpeech.releaseOnTrim(level)) ResidentSpeech.releaseLater() }
     companion object { internal val requestedRoute = kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }
 
 }
