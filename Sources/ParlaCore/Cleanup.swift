@@ -288,13 +288,12 @@ public enum CleanupPricing {
         "claude-opus-4-5": (5, 25),
         "claude-sonnet-5": (2, 10), // also prices claude-sonnet-5-5 (same list price)
         "claude-haiku-4-5": (1, 5),
-        "claude-haiku-5-5": (0.10, 0.50), // prompts under 100k tokens
         "gemini-2.5-flash": (0.30, 2.50),
         "gemini-2.5-flash-lite": (0.10, 0.40),
         "gpt-4.1-mini": (0.40, 1.60),
         "gpt-5-nano": (0.05, 0.40),
-        "openai/gpt-oss-120b": (0.15, 0.60), // Groq list price
-        "openai/gpt-oss-20b": (0.075, 0.30),
+        // ponytail: no gpt-oss (the same id costs differently on Groq and OpenRouter, and usage
+        // doesn't record the provider) and no Haiku 5.5 (tiered at 100k prompt tokens). Unpriced, not guessed.
     ]
 
     public static func usd(model: String, promptTokens: Int, completionTokens: Int) -> Double? {
