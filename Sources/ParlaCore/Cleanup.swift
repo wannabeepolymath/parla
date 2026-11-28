@@ -284,12 +284,17 @@ public enum CleanupPricing {
     /// Keyed by model-id prefix so date-suffixed ids ("claude-haiku-4-5-2025…")
     /// still match — see `longestPrefixValue`.
     static let perMTok: [String: (input: Double, output: Double)] = [
-        "claude-opus-4-5": (15, 75),
-        "claude-sonnet-5": (3, 15),
+        // Checked November 2026.
+        "claude-opus-4-5": (5, 25),
+        "claude-sonnet-5": (2, 10), // also prices claude-sonnet-5-5 (same list price)
         "claude-haiku-4-5": (1, 5),
+        "claude-haiku-5-5": (0.10, 0.50), // prompts under 100k tokens
         "gemini-2.5-flash": (0.30, 2.50),
         "gemini-2.5-flash-lite": (0.10, 0.40),
+        "gpt-4.1-mini": (0.40, 1.60),
         "gpt-5-nano": (0.05, 0.40),
+        "openai/gpt-oss-120b": (0.15, 0.60), // Groq list price
+        "openai/gpt-oss-20b": (0.075, 0.30),
     ]
 
     public static func usd(model: String, promptTokens: Int, completionTokens: Int) -> Double? {
