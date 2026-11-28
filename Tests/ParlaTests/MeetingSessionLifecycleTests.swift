@@ -1404,12 +1404,56 @@ extension MeetingSessionLifecycleTests {
         r.engine.emit([Float](repeating:0.5,count:8000))
         r.controller.reserveShutdown(); let ready = await r.controller.drainRestart(); XCTAssertTrue(ready)
         XCTAssertFalse(r.engine.isRunning); XCTAssertTrue(r.admission.isAvailable)
-        let audio = try r.notes.bottom(note:note).names.filter { $0.hasSuffix(".source.wav") }
+        let audio = try lifecycleSourceBytes(r.notes.bottom(note:note))
         XCTAssertEqual(audio.count,1)
         let next = try MeetingHubRig(notes:r.notes); defer { next.release() }
         next.controller.maintainSavedMeeting(); guard await hubComplete({await next.controller.drainActions()}) else { return }
         let record = try next.library.load(note)
-        XCTAssertEqual(record.status,.saved); XCTAssertTrue(record.audioKept)
-        XCTAssertEqual(next.controller.model.metadata?.chunks.count,1); XCTAssertEqual(try r.notes.bottom(note:note).names.filter { $0.hasSuffix(".source.wav") },audio)
+        XCTAssertEqual(record.status,.saved); XCTAssertTrue(record.audioKept); XCTAssertEqual(record.durationMs,500)
+        XCTAssertEqual(next.controller.model.metadata?.chunks.count,1); XCTAssertEqual(try lifecycleSourceBytes(r.notes.bottom(note:note)),audio)
     }
+    /// Lane 02 fix round 1: abrupt stops (ledgers still active) in two note roots, reopened late. The note still
+    /// inside its 30-day store window is recovered, kept past its 7-day raw deadline, and its audio bytes are
+    /// unchanged. The note whose store passed its own 30-day deadline (which refuses Keep) is retired by the
+    /// store's expiry, is marked failed, and blocks neither the other note nor a new recording.
+    @MainActor func testDelayedRecoveryOfAbruptStopsAcrossNotesKeepsAudio() async throws {
+        let day: Int64 = 86_400_000_000_000, t0: Int64 = 1_000_000_000_000
+        let notes = HubNoteFixture(bottom:nil); defer { notes.remove() }
+        notes.first.retainSourceBytes = true
+        func seed(created: Int64,fill: UInt8) throws -> (UUID,[String:Data]) {
+            let id = UUID()
+            try notes.library.create(NoteRecord(id:id,created:created,sources:[.init(label:"Microphone",kind:"microphone")],status:.recording,route:"onDevice",audioKept:true))
+            let bottom = try notes.bottom(note:id), session = UUID(), source = UUID(), segment = UUID()
+            let store = MeetingSessionStore(root:bottom.rootURL,profile:.init(),bottom:bottom,wallClock:{created})
+            let timing = MeetingSession.Timing(pts:0,denominator:1,sample:0,rate:16_000,epoch:UUID(),mapping:.unknown)
+            _ = try store.admit(owner:UUID(),session:session,selections:[.init(instance:source,kind:.microphone,label:"Literal",generation:1)],
+                segments:[.init(id:segment,track:0,generation:1,timing:timing,canonicalStart:0)],authorized:{true})
+            var wav = lifecycleWAV(); wav.replaceSubrange(44..<wav.count,with:(0..<16_000).map { UInt8(truncatingIfNeeded:Int($0)+Int(fill)) })
+            let input = try MeetingSessionStore.ChunkInput(session:session,source:source,id:UUID(),generation:1,track:0,sourceGeneration:1,segment:segment,
+                sequence:0,start:0,frames:8000,timing:timing,bytes:wav)
+            let a = try store.chunkA(input,authorized:{true}), b = try store.chunkB(a,bytes:wav,authorized:{true}); _ = try store.chunkC(b,authorized:{true})
+            store.reserveQuit(); try store.detach() // abrupt: no terminal, the ledger stays active
+            return (id,lifecycleSourceBytes(bottom))
+        }
+        let (old,_) = try seed(created:t0,fill:3), (recent,recentAudio) = try seed(created:t0+23*day,fill:7)
+        XCTAssertEqual(recentAudio.count,1)
+        let next = try MeetingHubRig(notes:notes); defer { next.release() }
+        next.clock = t0+31*day
+        next.controller.maintainSavedMeeting(); guard await hubComplete({await next.controller.drainActions()}) else { return }
+        let kept = try notes.library.load(recent)
+        XCTAssertEqual(kept.status,.saved); XCTAssertTrue(kept.audioKept); XCTAssertNil(kept.audioExpires); XCTAssertEqual(kept.durationMs,500)
+        XCTAssertEqual(try lifecycleSourceBytes(notes.bottom(note:recent)),recentAudio)
+        let expired = try notes.library.load(old)
+        XCTAssertEqual(expired.status,.failed); XCTAssertNotNil(expired.failure)
+        XCTAssertEqual(next.controller.model.metadata?.chunks.count,1, "the newest note loads")
+        XCTAssertNotNil(next.controller.startNote(source:.microphone,continuing:nil))
+        guard await hubComplete({await next.controller.drainActions()}) else { return }
+        XCTAssertEqual(next.controller.model.state,.recording, "a late-recovered root does not block a new recording")
+        next.controller.stopNote(); guard await hubComplete({await next.controller.drainActions()}) else { return }
+    }
+}
+@MainActor private func lifecycleSourceBytes(_ bottom: LifecycleMeetingBottom) -> [String:Data] {
+    var result: [String:Data] = [:]
+    for (name,node) in bottom.rootNode?.children ?? [:] where name.hasSuffix(".source.wav") { result[name] = node.bytes(0,node.length) }
+    return result
 }

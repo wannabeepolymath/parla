@@ -142,6 +142,7 @@ import ParlaCore
         var microphone: (selection: MeetingSession.Selection,segment: UUID,port: MeetingSessionOwner.SingleSourceStreamPort)?
         var actual: Task<Void,Never>?
         var accessKey: ApplicationAudioAccessKey?, pendingAccessOutcome: ApplicationAudioAccessOutcome?
+        var application: MeetingAudioIngress? // the selected app's ingress: its final facts tell source loss from refusal
         var acceptedAccessOutcome = false
         let nonce: UUID
         init(intent: UUID,ownerEpoch: UUID,lifetime: UUID,sourceRevision: UUID,session: UUID,segment: UUID,epoch: UUID,
@@ -166,7 +167,7 @@ import ParlaCore
     private var lastSavedConfiguration: AudioImportOwner.Configuration?
     private var frozenConfiguration: AudioImportOwner.Configuration?
     /// The note whose store `owner` holds. One store is open at a time; other notes need none.
-    private var ownerNote: UUID?, legacyChecked = false, lostSource: String?
+    private var ownerNote: UUID?, legacyChecked = false, lostSource: String?, failedStart: UUID?
     private var synced: (note: UUID,kept: Bool,expires: Int64?)?, pendingEvents: [NoteEvent] = []
     private var housekeeping: Task<Void,Never>?
     /// The note that is recording or being processed.
@@ -230,6 +231,7 @@ import ParlaCore
                 return mic.port.start(selection,ingress)
             }
             guard active.matches(selection),ingress.context.segment == active.segment else { return .init(source:selection.instance,exit:.notStarted) }
+            if selection.kind == .selectedApplication { active.application = ingress }
             // Register the exact context BEFORE an injected start may synchronously deliver evidence.
             if let consent = active.consent,consent.challenge.purpose == .audioAccessAttemptContract {
                 let s = consent.challenge.snapshot
@@ -369,7 +371,7 @@ import ParlaCore
                 self.noteStarted(note); self.armExpiry()
             } catch {
                 self.model.message = "Recording couldn't start. Check Microphone and System Audio Recording access."
-                self.pendingEvents.append(.sourceRefused(label:pending.snapshot.label))
+                self.pendingEvents.append(.sourceRefused(label:pending.snapshot.label)); self.failedStart = note
                 self.applicationState = self.activeCapture?.actual == nil && (self.owner?.state ?? .idle) == .idle ? .refusedBeforeStart : .heldOrUnavailable
                 if let value = self.owner { self.captureRetired(value) }
                 if self.activeCapture != nil { self.stopAndSave() }
@@ -526,7 +528,7 @@ import ParlaCore
                 guard self.captureCurrent(active) else { value.requestStopSaving(); self.stopAndSave(); return }
                 self.noteStarted(note); self.armExpiry()
             } catch {
-                self.model.message = "Recording couldn't start."
+                self.model.message = "Recording couldn't start."; self.failedStart = note
                 if let value = self.owner { self.captureRetired(value) }
                 if self.activeCapture != nil { self.stopAndSave() }
             }
@@ -542,7 +544,11 @@ import ParlaCore
         launch(.stop) { [weak self] in
             if let start { await start.value }
             do {
-                if let value = self?.owner { try await value.finishStopSaving(); self?.captureRetired(value); await self?.noteStopped(value) }
+                if let value = self?.owner {
+                    try await value.finishStopSaving()
+                    let app = self?.activeCapture.flatMap { active in active.consent.map { (active.application?.facts,$0.challenge.snapshot.label) } }
+                    self?.captureRetired(value); await self?.noteStopped(value,application:app)
+                }
                 await self?.settleOldDeadline(session:nil)
                 self?.armExpiry()
             } catch {
@@ -868,20 +874,35 @@ import ParlaCore
         }
         owner = nil; ownerNote = nil; verifiedText = nil
     }
-    private func noteStopped(_ value: MeetingSessionOwner) async {
+    private func noteStopped(_ value: MeetingSessionOwner,application: (facts: MeetingAudioIngress.Facts?,label: String)?) async {
         guard let note = ownerNote,activeNote == note,value.state == .stopped,value.metadata != nil else { return }
+        let failed = failedStart == note; failedStart = nil
+        // Store admission is not audio admission: a start that failed and captured nothing leaves no note.
+        if failed,value.metadata?.chunks.isEmpty == true {
+            do { try await value.delete(id:UUID()); captureRetired(value); try removeLoadedNote() }
+            catch { activeNote = nil } // the note stays `recording`; startup recovery reopens it
+            return
+        }
         activeNote = nil
         if value.metadata?.kept == false { try? await value.setKeep(true) } // S2
         guard let saved = value.metadata else { return }
+        reconcile(note,saved)
+        pendingEvents.append(.stopped(note,reason:saved.terminal ?? .normalStop))
+        if let label = lostSource { lostSource = nil; pendingEvents.append(.sourceLost(note,label:label)) }
+        else if !failed,let application,let facts = application.facts,facts.unknown {
+            // The app's own ingress ended without a complete close (the native gate's loss path).
+            pendingEvents.append(facts.accepted > 0 ? .sourceLost(note,label:application.label) : .sourceRefused(label:application.label))
+        }
+    }
+    /// The same metadata reconciliation after Stop and after recovery. A store that refused Keep (a quit)
+    /// stays `recording` so startup recovery finishes it.
+    private func reconcile(_ note: UUID,_ saved: MeetingSessionStore.Metadata) {
         let frames = Dictionary(grouping:saved.chunks,by:\.track).values.map { $0.reduce(UInt64(0)) { $0 + $1.frames } }.max() ?? 0
         updateNote(note) {
-            // A quit refuses Keep; the note stays `recording` so startup recovery finishes it.
             if saved.kept { $0.status = .saved }
             $0.durationMs = Int64(clamping:frames / 16)
             $0.sources = saved.selections.map { .init(label:$0.label,kind:$0.kind == .microphone ? "microphone" : "application") }
         }
-        pendingEvents.append(.stopped(note,reason:saved.terminal ?? .normalStop))
-        if let label = lostSource { lostSource = nil; pendingEvents.append(.sourceLost(note,label:label)) }
     }
     private func syncKeep(_ metadata: MeetingSessionStore.Metadata?) {
         guard let metadata,let note = ownerNote else { return }
@@ -927,9 +948,18 @@ import ParlaCore
                 let value = try await switchOwner(to:note.id)
                 try await value.openMetadata() // bootstrap recovery seals what the interrupted run left
                 if recover,value.metadata == nil,value.state == .idle { try removeLoadedNote(); continue }
+                if recover,value.state == .expired {
+                    // ponytail: the store's own 30-day deadline passed before Keep was applied, and the store refuses
+                    // Keep from then on. Its expiry retires the store so this owner never blocks other notes or a new
+                    // recording. Keeping such audio needs Keep set at admission (a ParlaCore change).
+                    try await value.evaluateExpiry(deleteID:UUID())
+                    updateNote(note.id) { $0.status = .failed; $0.failure = "This recording expired before Parla could reopen it."; $0.audioKept = false; $0.audioExpires = nil }
+                    continue
+                }
+                // Keep comes before any expiry, so a recovered note's audio survives its raw deadline (S2).
                 if recover,value.metadata?.kept == false { try await value.setKeep(true) }
                 try await value.evaluateExpiry(deleteID:UUID())
-                if recover { updateNote(note.id) { $0.status = .saved } }
+                if recover,let saved = value.metadata { reconcile(note.id,saved) }
             } catch { continue }
         }
     }

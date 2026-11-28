@@ -16,6 +16,9 @@ final class B43ReviewExpiryFlowTests: XCTestCase {
         guard await hubComplete({ await saved.controller.drainActions() }) else { return }
         saved.controller.transcribeRemaining()
         guard await hubComplete({ await saved.controller.drainActions() }) else { return }
+        // Notes keep audio by default (sign-off S2); this fixture turns Keep off so the 30-day expiry applies.
+        saved.controller.keepMeeting(false)
+        guard await hubComplete({ await saved.controller.drainActions() }) else { return }
         saved.controller.reserveShutdown()
         let drained = await saved.controller.drainRestart(); XCTAssertTrue(drained)
         let root = try XCTUnwrap(saved.bottom.rootNode), manifest = try XCTUnwrap(root.children["manifest.json"])

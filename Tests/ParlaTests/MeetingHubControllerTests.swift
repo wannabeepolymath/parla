@@ -361,11 +361,10 @@ extension MeetingHubControllerTests {
         var saved = r.settings.current;saved.inputDeviceUID = "later";r.settings.current = saved;r.changedSettings()
         held.latch.open();guard await hubComplete({await r.controller.drainActions()}) else {return}
         XCTAssertEqual(r.engine.starts.value,0);XCTAssertEqual(r.enqueues,0)
-        XCTAssertEqual(r.controller.model.metadata?.selections.first?.label,"Literal microphone")
-        let confirmation = try XCTUnwrap(r.controller.deleteConfirmation)
-        r.controller.startConsentedRecording();XCTAssertEqual(r.engine.starts.value,0)
-        r.controller.deleteConfirmed(session:confirmation.session,intent:confirmation.intent)
-        guard await hubComplete({await r.controller.drainActions()}) else {return}
+        // Fix round 1: the refused producer captured nothing, so its store and note go without a manual delete.
+        XCTAssertNil(r.controller.model.metadata);XCTAssertNil(r.controller.deleteConfirmation);XCTAssertTrue(try r.library.list().notes.isEmpty)
+        r.controller.startConsentedRecording();guard await hubComplete({await r.controller.drainActions()}) else {return}
+        XCTAssertEqual(r.engine.starts.value,0);XCTAssertTrue(try r.library.list().notes.isEmpty)
         XCTAssertNil(r.controller.model.metadata);XCTAssertTrue(r.bottom.descriptors.isEmpty);XCTAssertFalse(held.latch.timedOut)
     }
 }
@@ -382,7 +381,7 @@ extension MeetingHubControllerTests {
     private(set) var task: Task<Void,Never>?, completionObserver: Task<Void,Never>?, ingress: MeetingAudioIngress?, body: MeetingAudioIngress.Body?
     private(set) var checks = 0, contextChecks = 0, starts = 0, stops = 0, didComplete = false
     private(set) var context: MeetingAudioIngress.Context?, initialFacts: MeetingAudioIngress.Facts?, error: Error?
-    var notStarted = false, unknownRetirement = false
+    var notStarted = false, unknownRetirement = false, lost = false
     var accessEarly = false, accessFalsePreActual = false
     let accessNativeReturn = AccessTestHold(), accessCleanup = AccessTestHold(), accessTail = AccessTestHold()
     let accessPublished = XCTestExpectation(description:"synchronous evidence sink returned")
@@ -455,7 +454,7 @@ extension MeetingHubControllerTests {
                 await stopped.wait(); await bodyExit.wait()
                 do { if let body { try ingress.leave(body); self.body = nil } } catch { self.error = error }
                 cleanupEntered.fulfill(); await cleanup.wait()
-                do { if !unknownRetirement { _ = try ingress.end(ingress.fence(),tail:UnsafeBufferPointer<Float>(start:nil,count:0)) } }
+                do { if !unknownRetirement { _ = try ingress.end(ingress.fence(),tail:UnsafeBufferPointer<Float>(start:nil,count:0),closure:lost ? .unknown(.unknownCoverage) : .complete) } }
                 catch { self.error = error }
             }
             task = actual
@@ -724,8 +723,9 @@ extension MeetingHubControllerTests {
             r.controller.confirmApplicationStart(challengeID:challenge.id,affirmed:true)
             guard await r.drain(self) else {return}
             XCTAssertEqual(r.factories,1);XCTAssertEqual(r.settingsReads,0)
-            if mode != 2 && mode != 5 {XCTAssertNil(r.controller.model.metadata);XCTAssertEqual(r.backends.first?.starts ?? 0,0)}
-            else {XCTAssertNotNil(r.controller.model.metadata)}
+            // Fix round 1: a producer refused after store admission (modes 2, 5) also leaves no note or store.
+            XCTAssertNil(r.controller.model.metadata);XCTAssertTrue(try r.notes.library.list().notes.isEmpty)
+            if mode != 2 && mode != 5 {XCTAssertEqual(r.backends.first?.starts ?? 0,0)}
             if mode == 5 {
                 let backend = try XCTUnwrap(r.backends.first)
                 XCTAssertEqual(backend.starts,0);XCTAssertEqual(backend.contextChecks,1)
@@ -1088,6 +1088,35 @@ extension MeetingHubControllerTests {
         let reason = try XCTUnwrap(r.controller.model.metadata?.terminal)
         XCTAssertNotEqual(reason,.normalStop)
         XCTAssertEqual(events,[.started(note,sources:"Literal microphone"),.stopped(note,reason:reason)])
+    }
+    /// Fix round 1: native loss fences the app ingress (the live gate's `close(.unknownCoverage)`); nobody calls
+    /// `applicationSourceInvalidated`. The note is saved and `.sourceLost` follows.
+    @MainActor func testNativeAppSourceLossEmitsSourceLost() async throws {
+        let r = try HubApplicationRig(); defer { r.release() }
+        var events: [MeetingHubController.NoteEvent] = []; r.controller.onNoteEvent = { events.append($0) }
+        guard await r.start(self,snapshot:hubApplicationSnapshot(label:"Café")),let backend = r.backends.first else { return }
+        let note = try XCTUnwrap(r.controller.activeNote)
+        backend.lost = true; _ = try XCTUnwrap(backend.ingress).fence() // as the native gate does when the app quits
+        guard await r.observe(self,[backend.stopRequested]) else { return }
+        backend.bodyExit.open(); backend.cleanup.open()
+        guard await r.joinedActual(self,backend),await r.drain(self) else { return }
+        XCTAssertEqual(try r.notes.library.load(note).status,.saved)
+        XCTAssertEqual(events.last,.sourceLost(note,label:"Café"))
+        guard await r.detach(self) else { return }
+    }
+    /// Fix round 1: store admission is not audio admission. A producer that refuses after the store admitted the
+    /// session leaves no note and no store files.
+    @MainActor func testProducerRefusalAfterStoreAdmissionRemovesNote() async throws {
+        let r = try HubApplicationRig(); defer { r.release() }; r.notStarted = true
+        guard await r.open(self) else { return }
+        XCTAssertTrue(r.controller.acceptSourceChoice(.selectedApplication(hubApplicationSnapshot())))
+        let challenge = try XCTUnwrap(r.controller.prepareApplicationStart())
+        let note = try XCTUnwrap(r.controller.confirmApplicationStart(challengeID:challenge.id,affirmed:true))
+        guard await r.drain(self) else { return }
+        XCTAssertEqual(r.backends.first?.starts,1, "the store admitted the session and the producer was asked")
+        XCTAssertThrowsError(try r.notes.library.load(note)); XCTAssertTrue(try r.notes.library.list().notes.isEmpty)
+        XCTAssertTrue(r.bottom.names.isEmpty); XCTAssertNil(r.controller.activeNote); XCTAssertNil(r.controller.model.metadata)
+        guard await r.detach(self) else { return }
     }
     @MainActor func testAppSourceLossEmitsSourceLostAndSavesNote() async throws {
         let r = try HubApplicationRig(); defer { r.release() }
