@@ -42,9 +42,36 @@ final class HubSavedSettings: @unchecked Sendable {
     var current: Settings { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
     init() { value.whisperModelPath = "/virtual/model"; value.inputDeviceUID = "first"; value.language = "en" }
 }
+/// A real temporary note library; each note's `recording/` maps to its own virtual bottom.
+/// A fresh fixture records its first note into `first`, which also stands for the empty legacy slot until a
+/// note owns it (so cold export protection and startup probes still touch `first`). A fixture given a bottom
+/// treats it as the pre-notes slot (the legacy root), so a reopened rig adopts that saved meeting as a note.
+@MainActor final class HubNoteFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("Parla-notes-"+UUID().uuidString,isDirectory:true)
+    let first: LifecycleMeetingBottom, probe = LifecycleMeetingBottom()
+    private let adoptsFirst: Bool
+    private var bottoms: [URL:LifecycleMeetingBottom] = [:]
+    init(bottom: LifecycleMeetingBottom?) { first = bottom ?? LifecycleMeetingBottom(); adoptsFirst = bottom != nil }
+    var legacy: URL { root.appendingPathComponent("meeting-session",isDirectory:true) }
+    var library: NoteLibrary { NoteLibrary(root:root,legacyRecordingRoot:legacy) }
+    func bottom(for url: URL) -> LifecycleMeetingBottom {
+        let noteOwnsFirst = bottoms.values.contains(where:{$0 === first})
+        if url == legacy { return adoptsFirst || !noteOwnsFirst ? first : probe }
+        if let known = bottoms[url] { return known }
+        let value: LifecycleMeetingBottom
+        if !adoptsFirst,!noteOwnsFirst { value = first }
+        else { value = LifecycleMeetingBottom(); value.retainSourceBytes = first.retainSourceBytes; value.retainResultBytes = first.retainResultBytes }
+        bottoms[url] = value; return value
+    }
+    func bottom(note: UUID) throws -> LifecycleMeetingBottom { bottom(for:try library.recordingRoot(note)) }
+    /// Startup probes and cold export guards of an empty legacy slot are not counted as meeting stores.
+    func counted(_ url: URL) -> Bool { adoptsFirst || url != legacy }
+    func remove() { try? FileManager.default.removeItem(at:root) }
+}
 @MainActor final class MeetingHubRig {
     let controller = MeetingHubController(), engine = AdapterEngine(), converter = AdapterConverter(), admission = CaptureAdmission()
-    let bottom: LifecycleMeetingBottom
+    let bottom: LifecycleMeetingBottom, notes: HubNoteFixture
+    var library: NoteLibrary { notes.library }
     let settings = HubSavedSettings(), store: SettingsStore
     let localAdmission = LocalCleanupAdmission()
     let recorder: AudioRecorder
@@ -59,10 +86,12 @@ final class HubSavedSettings: @unchecked Sendable {
     var securityAllowed = true, literalText: String? = "Literal raw text\nkept verbatim."
     var onCopy: (() -> Void)?, controllerWall: (() throws -> Int64)?
     let selectedEpoch = UUID()
-    init(capability: Bool = true,bottom: LifecycleMeetingBottom = LifecycleMeetingBottom(),
+    init(capability: Bool = true,bottom: LifecycleMeetingBottom? = nil,notes shared: HubNoteFixture? = nil,
          applicationCapability: MeetingHubController.ApplicationCapability = .unavailable,
          application: @escaping (MeetingHubController.ApplicationAttempt) -> MeetingHubController.ApplicationFactoryResult = { _ in .unavailable }) throws {
-        self.bottom = bottom
+        let notes = shared ?? HubNoteFixture(bottom:bottom)
+        self.notes = notes; self.bottom = notes.first
+        let bottom = notes.first
         let settings = settings
         store = SettingsStore(url:URL(fileURLWithPath:"/virtual/meeting-settings.json"),credentials:CredentialStore(backend:HubRefusingCredentials()),
             scratchpadIO:.init(read:{_ in XCTFail("No scratchpad reads");return nil},write:{_,_ in XCTFail("No scratchpad writes")}),
@@ -72,10 +101,11 @@ final class HubSavedSettings: @unchecked Sendable {
             guard engine.requestedUID == requested else { throw MeetingSession.Failure.stale }
         })
         bottom.retainSourceBytes = true; bottom.retainResultBytes = true
-        controller.bind(.init(captureCapability:capability,makeStore:{[unowned self] in
-            let value = MeetingSessionStore(root:bottom.rootURL,profile:.init(),bottom:bottom,wallClock:{[unowned self] in clock})
-            meetingStores.append(value); return value
-        },microphone:{[unowned self] input in
+        controller.bind(.init(captureCapability:capability,makeStore:{[unowned self] url in
+            let target = notes.bottom(for:url)
+            let value = MeetingSessionStore(root:target.rootURL,profile:.init(),bottom:target,wallClock:{[unowned self] in clock})
+            if notes.counted(url) { meetingStores.append(value) }; return value
+        },libraryRoot:notes.root,legacyRoot:notes.legacy,microphone:{[unowned self] input in
             microphoneFactories += 1
             let port = MeetingMicrophoneCapture(recorder:recorder,input:input,enabled:true).port
             return .init(validate:{ [unowned self] selection in
@@ -108,7 +138,7 @@ final class HubSavedSettings: @unchecked Sendable {
             if let next { processTask = next }; return next
         },diagnostics:DiagnosticStore(),security:{[unowned self] in securityAllowed},copy:{[unowned self] in onCopy?(); copies.append($0)},wall:{[unowned self] in try controllerWall?() ?? clock},applicationCapability:applicationCapability,application:application))
     }
-    func release() { pendingPermission?(false); pendingPermission = nil; queueGate?.open(); consumerGate?.open(); converter.drainGate?.open(); controller.stopAndSave() }
+    func release() { pendingPermission?(false); pendingPermission = nil; queueGate?.open(); consumerGate?.open(); converter.drainGate?.open(); controller.stopAndSave(); notes.remove() }
     func changedSettings() { NotificationCenter.default.post(name:SettingsStore.configurationDidChange,object:store) }
 }
 final class HubLiteralRecognizer: RecognitionClient {
@@ -156,8 +186,11 @@ final class MeetingHubControllerTests: XCTestCase {
         guard await hubEntered([r.engine.started]) else { return }
         XCTAssertEqual(r.engine.requestedUID,"first"); var saved = r.settings.current; saved.inputDeviceUID = "later"; r.settings.current = saved; r.changedSettings()
         r.controller.focusChanged(); XCTAssertEqual(r.controller.model.state,.recording)
+        // Lane 02: leaving the page keeps recording on the same frozen binder; Stop ends it.
         r.engine.emit([Float](repeating:0.5,count:8000)); r.controller.leavePage()
         guard await hubComplete({await r.controller.drainActions()}) else { return }
+        XCTAssertEqual(r.controller.model.state,.recording); XCTAssertEqual(r.engine.requestedUID,"first")
+        r.controller.stopAndSave(); guard await hubComplete({await r.controller.drainActions()}) else { return }
         XCTAssertEqual(r.controller.model.state,.stopped); XCTAssertEqual(r.engine.requestedUID,"first"); XCTAssertEqual(r.enqueues,0)
         let sources = r.bottom.rootNode!.children.values.filter { $0.name.hasSuffix(".source.wav") }
         XCTAssertEqual(sources.count,1); let bytes = sources.first!.bytes(0,16044)
@@ -236,12 +269,15 @@ extension XCTestCase {
         defer { subscription.cancel() }
         return await hubEntered([done])
     }
-    @MainActor func hubSaved(_ r: MeetingHubRig, frames: Int = 8000, sample: Float = 0.5) async -> Bool {
+    /// `keep: false` turns Keep off after the save: notes keep audio by default (S2), so expiry tests opt out.
+    @MainActor func hubSaved(_ r: MeetingHubRig, frames: Int = 8000, sample: Float = 0.5, keep: Bool = true) async -> Bool {
         r.controller.openPage(); guard await hubComplete({await r.controller.drainActions()}) else {return false}
         r.controller.startConsentedRecording(); guard await hubComplete({await r.controller.drainActions()}) else {return false}
         guard await hubEntered([r.engine.started]) else {return false}
         if frames > 0 { r.engine.emit(Array(repeating:sample,count:frames)) }
-        r.controller.stopAndSave(); return await hubComplete({await r.controller.drainActions()})
+        r.controller.stopAndSave(); guard await hubComplete({await r.controller.drainActions()}) else {return false}
+        if !keep { r.controller.keepMeeting(false); return await hubComplete({await r.controller.drainActions()}) }
+        return true
     }
 }
 @MainActor final class HubRestartDrain {
@@ -294,7 +330,8 @@ extension MeetingHubControllerTests {
         XCTAssertEqual(drain.allowed,false); XCTAssertEqual(r.engine.starts.value,0); XCTAssertFalse(gate.timedOut)
         guard await hubModel(r.controller, {!$0.busy}) else {return}
         r.controller.openPage(); guard await hubComplete({await r.controller.drainActions()}) else {return}
-        XCTAssertEqual(r.enqueues,0); XCTAssertEqual(r.meetingStores.count,2)
+        // Lane 02: the cancelled start removed its note, so reopening the page loads no store.
+        XCTAssertEqual(r.enqueues,0); XCTAssertEqual(r.meetingStores.count,1)
     }
     @MainActor func testEmptyTooShortAndSilentSavedAudioNeverConstructRecognizer() async throws {
         for (frames,sample,stage) in [(0,Float(0.5),Optional<MeetingSession.Stage>.none),(100,Float(0.5),.some(.tooShort)),(8000,Float(0),.some(.sealed))] {
@@ -465,6 +502,7 @@ extension MeetingHubControllerTests {
 }
 @MainActor final class HubApplicationRig {
     let controller = MeetingHubController(), bottom: LifecycleMeetingBottom, settings = HubSavedSettings(), store: SettingsStore
+    let notes: HubNoteFixture
     private(set) var factories = 0, stores = 0, settingsReads = 0, clockReads = 0
     private(set) var attempts: [MeetingHubController.ApplicationAttempt] = [], backends: [HubApplicationBackend] = []
     private(set) var adapters: [MeetingSelectedApplicationCapture] = [], operations: [HubApplicationOperation] = []
@@ -475,15 +513,17 @@ extension MeetingHubControllerTests {
     enum BindingMutation {case none,source,generation,epoch,label}
     var bindingMutation = BindingMutation.none, clock: Int64 = 1_000_000_000_000, wallOverride: (() throws -> Int64)?
     init(capability: Bool = true,applicationCapability: MeetingHubController.ApplicationCapability = .injectedContractOnly,
-         bottom: LifecycleMeetingBottom = LifecycleMeetingBottom()) throws {
-        self.bottom = bottom; bottom.retainSourceBytes = true
+         bottom: LifecycleMeetingBottom? = nil) throws {
+        let notes = HubNoteFixture(bottom:bottom); self.notes = notes
+        let bottom = notes.first; self.bottom = bottom; bottom.retainSourceBytes = true
         let saved = settings
         store = SettingsStore(url:URL(fileURLWithPath:"/virtual/application-contract-settings.json"),credentials:CredentialStore(backend:HubRefusingCredentials()),
             scratchpadIO:.init(read:{_ in XCTFail("scratchpad read");return nil},write:{_,_ in XCTFail("scratchpad write")}),
             documentIO:.init(read:{try JSONEncoder().encode(saved.current)}),atomicWrite:{_,_ in XCTFail("settings write")})
-        controller.bind(.init(captureCapability:capability,makeStore:{ [unowned self] in
-            stores += 1; return MeetingSessionStore(root:bottom.rootURL,profile:.init(),bottom:bottom,wallClock:{ [unowned self] in clock })
-        },microphone:{ _ in XCTFail("application branch reached microphone factory"); return .init(validate:{_ in false},start:{s,_ in .init(source:s.instance,exit:.notStarted)},requestStop:{}) },
+        controller.bind(.init(captureCapability:capability,makeStore:{ [unowned self] url in
+            let target = notes.bottom(for:url); if notes.counted(url) { stores += 1 }
+            return MeetingSessionStore(root:target.rootURL,profile:.init(),bottom:target,wallClock:{ [unowned self] in clock })
+        },libraryRoot:notes.root,legacyRoot:notes.legacy,microphone:{ _ in XCTFail("application branch reached microphone factory"); return .init(validate:{_ in false},start:{s,_ in .init(source:s.instance,exit:.notStarted)},requestStop:{}) },
         resolveInput:{_ in XCTFail("application branch resolved microphone");throw MeetingSession.Failure.unavailable},
         authorization:{XCTFail("application branch queried microphone permission");return .denied},
         requestAccess:{_ in XCTFail("application branch requested microphone access")},openPrivacy:{XCTFail("application branch opened microphone privacy")},
@@ -525,7 +565,7 @@ extension MeetingHubControllerTests {
         if !gatesHealthy || controller.model.busy || backends.contains(where:{$0.task != nil && !$0.didComplete}) || operations.contains(where:{$0.result == nil}) {
             HubApplicationFailureResources.retain(self)
         }
-        validation?.open();heldGates.forEach {$0.open()};backends.forEach { $0.release() }
+        validation?.open();heldGates.forEach {$0.open()};backends.forEach { $0.release() };notes.remove()
     }
     func operation(_ action: @escaping @MainActor () async -> Bool) -> HubApplicationOperation {
         precondition(operations.count < 16); let value = HubApplicationOperation(action); operations.append(value); return value
@@ -620,13 +660,13 @@ extension MeetingHubControllerTests {
         let page = try XCTUnwrap(r.controller.prepareApplicationStart());r.controller.leavePage()
         guard await r.drain(self),await r.open(self) else {return}
         r.controller.confirmApplicationStart(challengeID:page.id,affirmed:true);XCTAssertEqual(r.factories,0)
-        let fresh = try XCTUnwrap(r.controller.prepareApplicationStart());XCTAssertNotEqual(page.pageLifetime,fresh.pageLifetime)
+        let fresh = try XCTUnwrap(r.controller.prepareApplicationStart());XCTAssertEqual(page.lifetime,fresh.lifetime) // lane 02: the page no longer scopes capture authority
         r.controller.confirmApplicationStart(challengeID:fresh.id,affirmed:true);r.controller.confirmApplicationStart(challengeID:fresh.id,affirmed:true)
         guard await r.drain(self),let backend = r.backends.first,await r.observe(self,[backend.entered]) else {return}
         XCTAssertEqual(r.factories,1);XCTAssertEqual(backend.starts,1);XCTAssertEqual(r.attempts.first?.consent.challenge,fresh)
         r.controller.stopAndSave();backend.bodyExit.open();backend.cleanup.open()
         guard await r.joinedActual(self,backend),await r.drain(self),await r.detach(self),await r.open(self) else {return}
-        XCTAssertNil(r.controller.prepareApplicationStart());r.controller.confirmApplicationStart(challengeID:fresh.id,affirmed:true)
+        XCTAssertNotNil(r.controller.prepareApplicationStart());r.controller.confirmApplicationStart(challengeID:fresh.id,affirmed:true) // lane 02: a saved note no longer blocks the next start
         XCTAssertEqual(r.factories,1);XCTAssertNotNil(r.controller.model.metadata)
         guard await r.detach(self) else {return}
     }
@@ -685,13 +725,14 @@ extension MeetingHubControllerTests {
             guard await r.drain(self) else {return}
             XCTAssertEqual(r.factories,1);XCTAssertEqual(r.settingsReads,0)
             if mode != 2 && mode != 5 {XCTAssertNil(r.controller.model.metadata);XCTAssertEqual(r.backends.first?.starts ?? 0,0)}
-            else {XCTAssertNotNil(r.controller.model.metadata);XCTAssertNil(r.controller.prepareApplicationStart())}
+            else {XCTAssertNotNil(r.controller.model.metadata)}
             if mode == 5 {
                 let backend = try XCTUnwrap(r.backends.first)
                 XCTAssertEqual(backend.starts,0);XCTAssertEqual(backend.contextChecks,1)
                 XCTAssertNotEqual(backend.context?.epoch,backend.binding.captureEpoch)
             }
             XCTAssertEqual(r.controller.applicationState,mode == 0 ? .unavailable : .refusedBeforeStart)
+            if mode == 2 || mode == 5 {XCTAssertNotNil(r.controller.prepareApplicationStart())} // lane 02: a saved note no longer blocks the next start
             r.controller.confirmApplicationStart(challengeID:challenge.id,affirmed:true);XCTAssertEqual(r.factories,1)
             guard await r.detach(self) else {return}
         }
@@ -730,7 +771,8 @@ extension MeetingHubControllerTests {
         guard await r.detach(self),await r.open(self) else {return}
         r.controller.confirmApplicationStart(challengeID:old.id,affirmed:true);XCTAssertEqual(r.factories,0)
         let fresh = try XCTUnwrap(r.controller.prepareApplicationStart())
-        XCTAssertNotEqual(old.ownerEpoch,fresh.ownerEpoch);XCTAssertNotEqual(old.pageLifetime,fresh.pageLifetime)
+        // Lane 02: with no note loaded no owner is rebuilt; the quit's new lifetime is what retires the old challenge.
+        XCTAssertEqual(old.ownerEpoch,fresh.ownerEpoch);XCTAssertNotEqual(old.lifetime,fresh.lifetime)
         // The explicit output-settings action can query settings; preparing/confirming capture cannot.
         r.allowSettingsEvent = true;r.controller.savedConfigurationChanged();r.allowSettingsEvent = false
         XCTAssertEqual(r.settingsReads,1)
@@ -833,7 +875,8 @@ extension MeetingHubControllerTests {
         r.controller.confirmApplicationStart(challengeID:owner.id,affirmed:true,purpose:.audioAccessAttemptContract)
         XCTAssertEqual(r.factories,0); XCTAssertNil(r.controller.applicationAccessOutcome); XCTAssertEqual(r.settingsReads,0)
         let fresh = try XCTUnwrap(r.controller.prepareApplicationStart(purpose:.audioAccessAttemptContract))
-        XCTAssertNotEqual(owner.ownerEpoch,fresh.ownerEpoch); XCTAssertEqual(fresh.purpose,.audioAccessAttemptContract)
+        // Lane 02: with no note loaded no owner is rebuilt; the quit's new lifetime is what retires the old challenge.
+        XCTAssertEqual(owner.ownerEpoch,fresh.ownerEpoch); XCTAssertNotEqual(owner.lifetime,fresh.lifetime); XCTAssertEqual(fresh.purpose,.audioAccessAttemptContract)
         r.controller.confirmApplicationStart(challengeID:fresh.id,affirmed:false,purpose:.audioAccessAttemptContract)
         guard await r.accessDetach(self) else { return }
     }
@@ -906,5 +949,157 @@ extension MeetingHubControllerTests {
     func startConsentedRecording() {
         startAndSave()
         if let pending = recordingChallenge { confirmRecordingStart(id:pending.id,affirmed:true) }
+    }
+}
+
+/// Lane 02: one recording per note, with an app-level lifetime.
+extension MeetingHubControllerTests {
+    @MainActor private func drained(_ r: MeetingHubRig) async -> Bool { await hubComplete({await r.controller.drainActions()}) }
+    @MainActor func testSecondRecordingStartsWhileFirstIsSaved() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let first = try XCTUnwrap(r.library.list().notes.first?.id)
+        let second = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await drained(r) else { return }
+        XCTAssertNotEqual(first,second); XCTAssertEqual(r.controller.model.state,.recording); XCTAssertEqual(r.controller.activeNote,second)
+        r.controller.stopNote(); guard await drained(r) else { return }
+        let notes = try r.library.list().notes
+        XCTAssertEqual(Set(notes.map(\.id)),[first,second]); XCTAssertEqual(notes.map(\.status),[.saved,.saved])
+        XCTAssertEqual(try r.notes.bottom(note:first).names.filter { $0.hasSuffix(".source.wav") }.count,1, "the first note's audio is untouched")
+        XCTAssertNil(r.controller.activeNote); XCTAssertFalse(r.controller.busy)
+    }
+    @MainActor func testLeavingPageDoesNotStopRecording() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        r.controller.openPage(); guard await drained(r) else { return }
+        let note = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await drained(r),await hubEntered([r.engine.started]) else { return }
+        r.controller.leavePage(); guard await drained(r) else { return }
+        XCTAssertEqual(r.controller.activeNote,note); XCTAssertEqual(r.controller.model.state,.recording); XCTAssertTrue(r.engine.isRunning)
+        r.controller.stopNote(); guard await drained(r) else { return }
+        XCTAssertEqual(r.controller.model.state,.stopped); XCTAssertEqual(try r.library.load(note).status,.saved)
+    }
+    @MainActor func testWindowCloseDoesNotStopRecording() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        r.controller.openPage(); guard await drained(r) else { return }
+        let note = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await drained(r),await hubEntered([r.engine.started]) else { return }
+        r.controller.windowClosed(); guard await drained(r) else { return }
+        XCTAssertEqual(r.controller.activeNote,note); XCTAssertEqual(r.controller.model.state,.recording); XCTAssertTrue(r.engine.isRunning)
+        r.controller.openPage(); guard await drained(r) else { return }
+        XCTAssertEqual(r.controller.model.state,.recording, "reopening the page does not stop capture either")
+        r.controller.stopNote(); guard await drained(r) else { return }
+        XCTAssertEqual(r.controller.model.state,.stopped)
+    }
+    @MainActor func testStartFailureBeforeAudioRemovesNote() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        var s = r.settings.current; s.inputDeviceUID = "missing"; r.settings.current = s
+        let note = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await drained(r) else { return }
+        XCTAssertThrowsError(try r.library.load(note)); XCTAssertTrue(try r.library.list().notes.isEmpty)
+        XCTAssertNil(r.controller.activeNote); XCTAssertEqual(r.engine.starts.value,0)
+        XCTAssertEqual(r.controller.model.message,"Recording couldn't start.")
+    }
+    @MainActor func testStartDuringProcessingCancelsAndRequeues() async throws {
+        let r = try MeetingHubRig(),gate = HubOwnedLatch(); defer { gate.open(); r.release() }
+        guard await hubSaved(r) else { return }
+        let a = try XCTUnwrap(r.library.list().notes.first?.id)
+        let entered = XCTestExpectation(description:"note A consumer entered"); r.consumerGate = gate; r.consumerEntered = entered
+        r.controller.transcribeRemaining(); guard await hubEntered([entered]) else { return }
+        XCTAssertEqual(try r.library.load(a).status,.transcribing); XCTAssertEqual(r.controller.activeNote,a)
+        r.clock += 1_000_000_000 // B is created after A
+        let b = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        XCTAssertEqual(r.controller.activeNote,b)
+        gate.open(); guard await drained(r) else { return }
+        XCTAssertEqual(try r.library.load(a).status,.saved); XCTAssertEqual(r.controller.model.state,.recording)
+        r.controller.stopNote(); guard await drained(r) else { return }
+        // B2: processing still starts on request in lane 02; the derived queue keeps A ahead of B.
+        XCTAssertEqual(r.controller.queuedNotes,[a,b])
+        XCTAssertNil(try r.notes.bottom(note:a).names.first { $0.hasSuffix(".raw.txt") }, "cancelled processing saved no text")
+    }
+    @MainActor func testStartWaitsForProcessingToSettleBeforeNewOwner() async throws {
+        let r = try MeetingHubRig(),gate = HubOwnedLatch(); defer { gate.open(); r.release() }
+        guard await hubSaved(r) else { return }
+        let entered = XCTestExpectation(description:"consumer entered"); r.consumerGate = gate; r.consumerEntered = entered
+        r.controller.transcribeRemaining(); guard await hubEntered([entered]) else { return }
+        let job = try XCTUnwrap(r.recognitionJobs.first), stores = r.meetingStores.count
+        _ = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(r.meetingStores.count,stores, "no second store opens while the consumer still holds the first")
+        XCTAssertFalse(job.operation.hasExited); XCTAssertEqual(r.engine.starts.value,1)
+        gate.open(); guard await drained(r) else { return }
+        XCTAssertTrue(job.operation.hasExited); XCTAssertEqual(r.meetingStores.count,stores+1); XCTAssertEqual(r.engine.starts.value,2)
+        r.controller.stopNote(); guard await drained(r) else { return }
+    }
+    @MainActor func testOffPageStartAndProcessingAreAdmitted() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        _ = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await drained(r),await hubEntered([r.engine.started]) else { return }
+        r.engine.emit([Float](repeating:0.5,count:8000))
+        r.controller.stopNote(); guard await drained(r) else { return }
+        r.controller.transcribeRemaining(); guard await drained(r) else { return }
+        XCTAssertEqual(r.enqueues,1); XCTAssertEqual(r.controller.model.metadata?.chunks.compactMap(\.accepted).count,1)
+    }
+    @MainActor func testNewNoteIsKeptByDefault() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first)
+        XCTAssertTrue(note.audioKept); XCTAssertNil(note.audioExpires); XCTAssertEqual(note.durationMs,500)
+        XCTAssertEqual(r.controller.model.metadata?.kept,true); XCTAssertNil(r.controller.model.metadata?.rawExpires)
+        XCTAssertEqual(note.sources,[.init(label:"Literal microphone",kind:"microphone")])
+    }
+    @MainActor func testDeleteRunsStoreDeleteBeforeLibraryRemove() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id)
+        r.bottom.interruptWrites = true
+        do { try await r.controller.deleteNote(note); XCTFail("store delete was expected to fail") } catch {}
+        XCTAssertNoThrow(try r.library.load(note), "the note folder stays when its store delete fails")
+        let ok = try MeetingHubRig(); defer { ok.release() }
+        guard await hubSaved(ok) else { return }
+        let kept = try XCTUnwrap(ok.library.list().notes.first?.id)
+        try await ok.controller.deleteNote(kept)
+        XCTAssertTrue(try ok.library.list().notes.isEmpty); XCTAssertTrue(ok.bottom.names.isEmpty)
+    }
+    @MainActor func testHousekeepingExpiresAudioOnlyWhenIdle() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let a = try XCTUnwrap(r.library.list().notes.first?.id)
+        try await r.controller.setKeepAudio(a,false)
+        let expires = try XCTUnwrap(r.library.load(a).audioExpires)
+        let audio = { (try? r.notes.bottom(note:a).names.filter { $0.hasSuffix(".source.wav") }.count) ?? -1 }
+        _ = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await drained(r) else { return }
+        r.clock = expires
+        r.controller.runHousekeeping(); guard await drained(r) else { return }
+        XCTAssertEqual(audio(),1, "housekeeping waits while a note records")
+        r.controller.stopNote(); guard await drained(r) else { return }
+        r.controller.runHousekeeping(); guard await drained(r) else { return }
+        XCTAssertEqual(audio(),0); XCTAssertNoThrow(try r.library.load(a))
+    }
+    @MainActor func testFrameCeilingStopEmitsStoppedEventWithReason() async throws {
+        // A real frame ceiling needs an hour of audio; an event-driven route-change stop exercises the same
+        // path: the store's recorded terminal reason reaches `.stopped`.
+        let r = try MeetingHubRig(); defer { r.release() }
+        var events: [MeetingHubController.NoteEvent] = []; r.controller.onNoteEvent = { events.append($0) }
+        let note = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await drained(r),await hubEntered([r.engine.started]) else { return }
+        r.engine.emit([Float](repeating:0.5,count:8000)); r.engine.changeRoute()
+        guard await hubModel(r.controller,{ $0.state == .stopped && $0.metadata?.terminal != nil }),await drained(r) else { return }
+        let reason = try XCTUnwrap(r.controller.model.metadata?.terminal)
+        XCTAssertNotEqual(reason,.normalStop)
+        XCTAssertEqual(events,[.started(note,sources:"Literal microphone"),.stopped(note,reason:reason)])
+    }
+    @MainActor func testAppSourceLossEmitsSourceLostAndSavesNote() async throws {
+        let r = try HubApplicationRig(); defer { r.release() }
+        var events: [MeetingHubController.NoteEvent] = []; r.controller.onNoteEvent = { events.append($0) }
+        guard await r.start(self,snapshot:hubApplicationSnapshot(label:"Café")),let backend = r.backends.first else { return }
+        let consent = try XCTUnwrap(r.attempts.first?.consent), note = try XCTUnwrap(r.controller.activeNote)
+        r.controller.applicationSourceInvalidated(consent)
+        backend.bodyExit.open(); backend.cleanup.open()
+        guard await r.joinedActual(self,backend),await r.drain(self) else { return }
+        XCTAssertEqual(try r.notes.library.load(note).status,.saved)
+        XCTAssertEqual(events.last,.sourceLost(note,label:"Café"))
+        XCTAssertTrue(events.contains { if case .stopped(note,_) = $0 { return true }; return false })
+        guard await r.detach(self) else { return }
     }
 }

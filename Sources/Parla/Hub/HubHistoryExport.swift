@@ -105,25 +105,27 @@ extension HubModel {
         try withValidatedExportDestination(url,fileExtension:fileExtension,protectedFiles:protectedFiles,perform:{})
     }
     func withValidatedExportDestination<T>(_ url: URL,fileExtension: String,protectedFiles: [URL] = [],perform: () throws -> T) throws -> T {
-        let validate: (MeetingSessionStore.Protection?) throws -> Void = { meeting in
-            try self.validateIncumbentExportDestination(url,fileExtension:fileExtension,protectedFiles:protectedFiles,meeting:meeting)
+        let validate: (MeetingSessionStore.Protection?,[URL]) throws -> Void = { meeting,notes in
+            try self.validateIncumbentExportDestination(url,fileExtension:fileExtension,protectedFiles:protectedFiles,meeting:meeting,notes:notes)
         }
         if let meetingHub {
             return try MainActor.assumeIsolated {
-                try meetingHub.withExportProtection(validateDestination:{try validate($0)},perform:perform)
+                // Every note's recording/ sits under the notes folder, loaded or not.
+                let notes = meetingHub.exportProtectedRoots
+                return try meetingHub.withExportProtection(validateDestination:{try validate($0,notes)},perform:perform)
             }
         }
         // Only isolated legacy Hub tests omit the app-owned controller.
-        try validate(nil); return try perform()
+        try validate(nil,[]); return try perform()
     }
-    private func validateIncumbentExportDestination(_ url: URL,fileExtension: String,protectedFiles: [URL],meeting: MeetingSessionStore.Protection?) throws {
+    private func validateIncumbentExportDestination(_ url: URL,fileExtension: String,protectedFiles: [URL],meeting: MeetingSessionStore.Protection?,notes: [URL]) throws {
         let projection: SavedAudioImportStore.Protection?
         do { projection = try savedAudioImport?.protection() }
         catch { throw HistoryExportDestination.Refusal.savedStorage }
         let source = audioImport.source ?? audioImport.job?.source ?? savedAudioImport?.job?.source
         try HistoryExportDestination.validate(url,fileExtension:fileExtension,settings:store.url,history:history.url,
             recordings:recordingDirectory,protectedFiles:protectedFiles + (source.map { [$0.originalURL] } ?? []) + (meeting?.files ?? []),
-            saved:projection,transient:source?.originalIdentity,additionalRoots:meeting.map { [$0.root] } ?? [],additionalIdentities:meeting?.identities ?? [])
+            saved:projection,transient:source?.originalIdentity,additionalRoots:(meeting.map { [$0.root] } ?? []) + notes,additionalIdentities:meeting?.identities ?? [])
         if let projection {
             do {try savedAudioImport?.store.validateProtection(projection)}
             catch {throw HistoryExportDestination.Refusal.savedStorage}

@@ -112,7 +112,9 @@ final class MeetingRecordingPolicyFlowTests: XCTestCase {
             }
         }
         defer { sub.cancel() }
-        r.controller.stopAndSave()
+        // S2: a stopped note keeps its audio; turning Keep off applies the raw deadline.
+        r.controller.stopAndSave(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(r.controller.model.metadata?.kept,true); r.controller.keepMeeting(false)
         guard await hubEntered([swept]) else { return }
         XCTAssertNotNil(r.controller.model.metadata); XCTAssertFalse(r.controller.model.metadata?.expired ?? true)
     }

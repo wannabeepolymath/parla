@@ -294,7 +294,10 @@ extension MeetingMicrophoneCaptureTests {
             let entered = XCTestExpectation(description:"actual fake converter EOS held for \(trigger)")
             r.converter.finishLatch = gate;r.converter.finishEntered = entered
             let late = try XCTUnwrap(r.engine.copied),feeds = r.converter.feeds.value
-            switch trigger {case .stop:r.controller.stopAndSave();case .leave:r.controller.leavePage();case .window:r.controller.windowClosed()}
+            // Lane 02: leaving the page or closing the window no longer stops capture; Stop then does.
+            switch trigger {case .stop:break;case .leave:r.controller.leavePage();case .window:r.controller.windowClosed()}
+            if trigger != .stop {XCTAssertEqual(r.controller.model.state,.recording);XCTAssertFalse(r.admission.isAvailable)}
+            r.controller.stopAndSave()
             guard await hubEntered([entered]) else {return}
             XCTAssertFalse(r.admission.isAvailable);XCTAssertNotEqual(r.controller.model.state,.stopped)
             XCTAssertTrue(r.controller.reserveRestart());let drain = HubRestartDrain(r.controller)

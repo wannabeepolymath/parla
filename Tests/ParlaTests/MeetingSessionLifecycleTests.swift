@@ -1393,3 +1393,23 @@ final class MeetingSelectedApplicationOwnerLifecycleTests: XCTestCase {
         }
     }
 }
+
+extension MeetingSessionLifecycleTests {
+    /// Lane 02 review focus: a quit mid-recording still stops and saves; the next launch lists the note
+    /// as saved with its sealed audio intact (bootstrap recovery, now per note root).
+    @MainActor func testQuitStillStopsAndSaves() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let note = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await hubComplete({await r.controller.drainActions()}),await hubEntered([r.engine.started]) else { return }
+        r.engine.emit([Float](repeating:0.5,count:8000))
+        r.controller.reserveShutdown(); let ready = await r.controller.drainRestart(); XCTAssertTrue(ready)
+        XCTAssertFalse(r.engine.isRunning); XCTAssertTrue(r.admission.isAvailable)
+        let audio = try r.notes.bottom(note:note).names.filter { $0.hasSuffix(".source.wav") }
+        XCTAssertEqual(audio.count,1)
+        let next = try MeetingHubRig(notes:r.notes); defer { next.release() }
+        next.controller.maintainSavedMeeting(); guard await hubComplete({await next.controller.drainActions()}) else { return }
+        let record = try next.library.load(note)
+        XCTAssertEqual(record.status,.saved); XCTAssertTrue(record.audioKept)
+        XCTAssertEqual(next.controller.model.metadata?.chunks.count,1); XCTAssertEqual(try r.notes.bottom(note:note).names.filter { $0.hasSuffix(".source.wav") },audio)
+    }
+}

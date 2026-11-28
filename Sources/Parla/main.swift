@@ -60,11 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") { NSWorkspace.shared.open(url) }
         }
         let wall = { try MeetingSession.nanoseconds(seconds:Date().timeIntervalSince1970) }
-        meetingHub.bind(.init(captureCapability:true,makeStore:{
-            let support = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
-            return MeetingSessionStore(root:support.appendingPathComponent("Parla/meeting-session",isDirectory:true),profile:.init(),
-                bottom:MeetingDarwinBottom(uptime:{ProcessInfo.processInfo.systemUptime},checkpoint:{_,_ in}),wallClock:wall)
-        },microphone:{[recorder] input in MeetingMicrophoneCapture(recorder:recorder,input:input,enabled:true).port },
+        let parla = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("Parla",isDirectory:true)
+        meetingHub.bind(.init(captureCapability:true,makeStore:{ root in
+            MeetingSessionStore(root:root,profile:.init(),bottom:MeetingDarwinBottom(uptime:{ProcessInfo.processInfo.systemUptime},checkpoint:{_,_ in}),wallClock:wall)
+        },libraryRoot:parla,legacyRoot:parla.appendingPathComponent("meeting-session",isDirectory:true),microphone:{[recorder] input in MeetingMicrophoneCapture(recorder:recorder,input:input,enabled:true).port },
         resolveInput:{[recorder] in try recorder.resolveMeetingInput(requestedUID:$0)},authorization:{
             switch AVCaptureDevice.authorizationStatus(for:.audio) { case .authorized:return .authorized; case .notDetermined:return .undetermined; default:return .denied }
         },requestAccess:{ AVCaptureDevice.requestAccess(for:.audio,completionHandler:$0) },openPrivacy:{
