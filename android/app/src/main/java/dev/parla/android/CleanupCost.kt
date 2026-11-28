@@ -12,13 +12,12 @@ internal object CleanupPricing {
         "claude-opus-4-5" to (5.0 to 25.0),
         "claude-sonnet-5" to (2.0 to 10.0), // also prices claude-sonnet-5-5 (same list price)
         "claude-haiku-4-5" to (1.0 to 5.0),
-        "claude-haiku-5-5" to (0.10 to 0.50), // prompts under 100k tokens
         "gemini-2.5-flash" to (0.30 to 2.50),
         "gemini-2.5-flash-lite" to (0.10 to 0.40),
         "gpt-4.1-mini" to (0.40 to 1.60),
         "gpt-5-nano" to (0.05 to 0.40),
-        "openai/gpt-oss-120b" to (0.15 to 0.60), // Groq list price
-        "openai/gpt-oss-20b" to (0.075 to 0.30),
+        // ponytail: no gpt-oss (the same id costs differently on Groq and OpenRouter, and history
+        // doesn't record the provider) and no Haiku 5.5 (tiered at 100k prompt tokens). Unpriced, not guessed.
     )
     fun usd(model: String, input: Int, output: Int): Double? =
         perMTok.keys.filter { model.startsWith(it) }.maxByOrNull { it.length }?.let { perMTok.getValue(it) }
