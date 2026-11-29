@@ -215,6 +215,7 @@ import XCTest
         XCTAssertEqual(events.last, .stopped(note, reason: .headroom))
         XCTAssertNil(r.controller.activeNote)
         XCTAssertNoThrow(try r.library.load(note), "the note and what was written stay for recovery")
+        await settle(r)
     }
 
     /// Fix round 2: an explicit Stop, or any new recording, cancels a deferred mic fallback.
@@ -246,7 +247,7 @@ import XCTest
         var shown: [HUDState] = []; controls.show = { shown.append($0) }
         controls.bind(r.controller)
         var events: [MeetingHubController.NoteEvent] = []
-        r.controller.onNoteEvent = { events.append($0); controls.handle($0) }
+        r.controller.onNoteEvent = { [weak controls] in events.append($0); controls?.handle($0) }
         r.bottom.space = 0
         controls.toggle()
         XCTAssertEqual(shown.last, .noteRecording(elapsed: 0, sources: HUD.noteStarting))
@@ -264,5 +265,12 @@ import XCTest
         guard await hubComplete({ await r.controller.drainActions() }) else { return }
         XCTAssertEqual(r.controller.activeNote, next)
         XCTAssertTrue(events.contains(.started(next, sources: "Literal microphone")), "\(events)")
+        await settle(r)
+    }
+
+    /// The rig's store clock is `unowned`: stop and drain before the rig is released, so no store work outlives it.
+    private func settle(_ r: MeetingHubRig) async {
+        r.controller.stopNote()
+        _ = await hubComplete({ await r.controller.drainActions() })
     }
 }

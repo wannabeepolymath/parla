@@ -1546,6 +1546,9 @@ app.run()
     private func retime() {
         timer?.invalidate(); timer = nil
         guard note != nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        // The run loop retains the timer, never the controls: a timer whose controls are gone stops itself.
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated { if let self { self.tick() } else { timer.invalidate() } }
+        }
     }
 }
