@@ -187,10 +187,13 @@ public struct HotkeyBindings: Codable, Equatable, Sendable {
         pasteLast = chord(.pasteLast, pasteLast)
         openScratchpad = chord(.openScratchpad, openScratchpad)
         runSelectedPreset = (try? c.decodeIfPresent(KeyChord.self, forKey: .runSelectedPreset)) ?? nil
-        // A file written before notes may already use ⌃⌘R. The new action never invalidates the user's
-        // own bindings: it stays unbound instead (the menu item still works).
+        // A file written before notes never chose ⌃⌘R. The new action must not invalidate the user's own
+        // bindings (problem() would reset them all), so it stays unbound when only it breaks the set.
         if let saved = (try? c.decodeIfPresent(KeyChord.self, forKey: .recordNote)) ?? nil { recordNote = saved }
-        else if let fallback = recordNote, [pushToTalk, handsFree, pasteLast, openScratchpad, runSelectedPreset].contains(fallback) { recordNote = nil }
+        else if problem() != nil {
+            var without = self; without.recordNote = nil
+            if without.problem() == nil { recordNote = nil }
+        }
     }
 
     private var named: [(String, KeyChord)] {

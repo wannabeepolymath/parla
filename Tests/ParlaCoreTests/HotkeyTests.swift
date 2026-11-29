@@ -475,6 +475,35 @@ final class HotkeyTests: XCTestCase {
         XCTAssertEqual(out, [.pasteLast])
     }
 
+    /// Fix round 2: control-trigger setups are valid on their own but not with ⌃⌘R added (it would use the
+    /// trigger). Every existing binding is kept and recordNote is unbound.
+    func testControlTriggerSetupsKeepEveryBindingAndLeaveRecordNoteUnbound() throws {
+        let setups = [
+            #"{"pushToTalk": "rightcontrol", "handsFree": "ctrl+space", "pasteLast": "opt+v", "openScratchpad": "opt+s"}"#,
+            #"{"pushToTalk": "control", "handsFree": "ctrl+space", "pasteLast": "opt+v", "openScratchpad": "opt+s"}"#,
+            #"{"pushToTalk": "rightcontrol", "handsFree": "ctrl+space", "pasteLast": "opt+v", "openScratchpad": "opt+s", "runSelectedPreset": "opt+p"}"#,
+            #"{"pushToTalk": "rightcontrol", "handsFree": "ctrl+shift+space", "pasteLast": "cmd+shift+v", "openScratchpad": "opt+s"}"#,
+        ]
+        for json in setups {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathComponent("settings.json")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(#"{"hotkeys": "#.utf8 + Data(json.utf8) + Data("}".utf8)).write(to: url)
+            let expected = try JSONDecoder().decode([String: KeyChord].self, from: Data(json.utf8))
+            let m = HotkeyMonitor(store: SettingsStore(url: url, credentials: testCredentialStore()))
+            m.refreshBindings()
+            XCTAssertEqual(m.bindings.pushToTalk, expected["pushToTalk"], json)
+            XCTAssertEqual(m.bindings.handsFree, expected["handsFree"], json)
+            XCTAssertEqual(m.bindings.pasteLast, expected["pasteLast"], json)
+            XCTAssertEqual(m.bindings.openScratchpad, expected["openScratchpad"], json)
+            XCTAssertEqual(m.bindings.runSelectedPreset, expected["runSelectedPreset"], json)
+            XCTAssertNil(m.bindings.recordNote, json)
+            XCTAssertNil(m.bindings.problem(), json)
+        }
+        // Defaults still get ⌃⌘R.
+        XCTAssertEqual(try JSONDecoder().decode(HotkeyBindings.self, from: Data("{}".utf8)).recordNote, KeyChord(15, [.ctrl, .cmd]))
+    }
+
     func testPlainCmdVIgnored() {
         var out: [HotkeyMonitor.Edge] = []
         let m = monitor(&out)

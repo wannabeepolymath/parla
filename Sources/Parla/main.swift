@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .injected(MeetingSelectedApplicationCapture(binding:attempt.binding,core:.live(core),enabled:true).port)
         }))
         _ = noteControls // subscribes to the controller's note events
-        hud.onNoteStop = { [weak hub = meetingHub] in MainActor.assumeIsolated { hub?.stopNote() } }
+        hud.onNoteStop = { [weak self] in MainActor.assumeIsolated { self?.noteControls.stop() } }
         // ponytail: opens the Notes page; selecting `noteControls.lastSaved` there is lane 07's.
         hud.onNoteOpen = { [weak self] in
             guard let self else { return }
@@ -1443,8 +1443,8 @@ app.run()
     var recording: Bool { note != nil || port.recording() }
 
     func toggle() {
+        if recording { stop(); return }
         pendingFallback = nil
-        if recording { port.stop(); return }
         guard store.load().notesAcknowledgedAt == nil else { begin(); return }
         acknowledge { [weak self] accepted in
             guard let self, accepted else { return }
@@ -1453,6 +1453,9 @@ app.run()
             self.begin()
         }
     }
+
+    /// The user's Stop (shortcut, menu or pill). It also cancels a mic fallback waiting for a refused app to retire.
+    func stop() { pendingFallback = nil; port.stop() }
 
     /// S3: dictation is refused while a note records, and the note pill stays.
     func refuseDictation() -> Bool {
@@ -1463,6 +1466,7 @@ app.run()
     func handle(_ event: MeetingHubController.NoteEvent) {
         switch event {
         case .started(let id, _):
+            pendingFallback = nil // a new recording (from anywhere) replaces any deferred fallback
             note = id; since = now(); sources = Self.label(port.choice()); render()
         case .stopped(let id, let reason):
             note = nil; lastSaved = id

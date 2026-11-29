@@ -216,4 +216,39 @@ import XCTest
         XCTAssertNil(r.controller.activeNote)
         XCTAssertNoThrow(try r.library.load(note), "the note and what was written stay for recovery")
     }
+
+    /// Fix round 2: an explicit Stop, or any new recording, cancels a deferred mic fallback.
+    func testExplicitStopCancelsDeferredFallback() throws {
+        let r = Rig(); try r.acknowledged()
+        r.busy = true; r.refuseStart = true
+        r.controls.handle(.sourceRefused(label: "Zoom"))
+        r.controls.stop()
+        XCTAssertEqual(r.stops, 1)
+        r.busy = false; r.refuseStart = false; r.controls.controllerIdle()
+        XCTAssertEqual(r.starts.count, 1, "no mic start after an explicit Stop")
+        // A recording started elsewhere (the Notes page) also cancels it.
+        let s = Rig(); try s.acknowledged()
+        s.busy = true; s.refuseStart = true
+        s.controls.handle(.sourceRefused(label: "Zoom"))
+        s.controls.handle(.started(UUID(), sources: "Microphone"))
+        s.busy = false; s.refuseStart = false; s.controls.controllerIdle()
+        XCTAssertEqual(s.starts.count, 1)
+    }
+
+    /// Fix round 2: a space failure at store admission is a refused start, not a disk-full stop, and leaves no note.
+    func testSpaceFailureAtAdmissionIsARefusedStartWithoutNote() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        var events: [MeetingHubController.NoteEvent] = []; r.controller.onNoteEvent = { events.append($0) }
+        r.bottom.space = 0
+        _ = r.controller.startNote(source: .microphone, continuing: nil)
+        guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertFalse(events.contains { if case .stopped = $0 { return true }; return false }, "\(events)")
+        XCTAssertNotNil(r.controller.model.message)
+        // Lane 02's start-refused path, unchanged here: a capture refused at admission stays latched, so the
+        // note folder and activeNote remain (see task-3-report, fix round 2). Remove this once lane 02 retires it.
+        XCTExpectFailure("lane 02: a start refused at admission leaves its note and activeNote") {
+            XCTAssertNil(r.controller.activeNote)
+            XCTAssertTrue((try? r.library.list().notes.isEmpty) ?? false)
+        }
+    }
 }

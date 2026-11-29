@@ -267,10 +267,12 @@ import ParlaCore
                 if snapshot.state == .unavailable { self.applicationState = .heldOrUnavailable }
                 else if self.applicationState != .heldOrUnavailable && (snapshot.state == .stopping || snapshot.state == .deleting || snapshot.state == .expired) { self.applicationState = .retiring }
             }
+            let wasRecording = self.model.state == .recording // admitted and capturing before this change
             self.publish(snapshot); self.syncKeep(snapshot.metadata)
             if snapshot.state == .stopping,self.work[.stop] == nil { self.requestStop(byUser:false) }
             // Lane 03: a chunk refused for space ends the recording; save what was written and report it.
-            if snapshot.state == .unavailable,snapshot.concern == .headroom,self.activeCapture != nil,!self.lowSpace,self.work[.stop] == nil {
+            // A refusal at admission never recorded; it stays a refused start.
+            if wasRecording,snapshot.state == .unavailable,snapshot.concern == .headroom,self.activeCapture != nil,!self.lowSpace,self.work[.stop] == nil {
                 self.lowSpace = true; self.requestStop(byUser:false)
             }
         }
