@@ -119,6 +119,28 @@ import ParlaCore
         guard parts > 0,bytes.count <= 1_049_054,let text = String(data:bytes,encoding:.utf8),authorized(),authority.allowed(),try store.metadata() == frozen else { throw MeetingSession.Failure.stale }
         return .init(metadata:frozen,text:text)
     }
+    /// Lane 04: each accepted result on its own, in metadata order, for the transcript builder. The same state
+    /// checks and entered-read rule as `openAcceptedText`. It is app work, not a page read: leaving the page does not revoke it.
+    func acceptedTexts(authorized: @escaping @Sendable () -> Bool) async throws -> [(chunk: UUID, text: String)] {
+        guard state == .stopped,!pendingStart,!phaseActive,explicitOutput == nil,protectionOperation == nil,let frozen = metadata,
+              !frozen.expired,!frozen.deleting,!frozen.unavailable else { throw MeetingSession.Failure.held }
+        let store = store
+        var texts: [(chunk: UUID, text: String)] = [], rawCount = 0
+        for chunk in frozen.chunks {
+            guard let accepted = chunk.accepted else { continue }
+            guard authorized(),metadata == frozen else { throw MeetingSession.Failure.stale }
+            let next = try await io {
+                let entered = authorized()
+                guard entered else { throw CancellationError() }
+                return try store.readAccepted(session:frozen.session,chunk:chunk.id,result:accepted.id,authorized:{entered})
+            }
+            guard authorized(),metadata == frozen,next.count == accepted.bytes,rawCount <= 1_048_576-next.count,
+                  let text = String(data:next,encoding:.utf8) else { throw MeetingSession.Failure.stale }
+            rawCount += next.count; texts.append((chunk.id,text))
+        }
+        guard authorized(),try store.metadata() == frozen else { throw MeetingSession.Failure.stale }
+        return texts
+    }
     func beginExplicitOutput(_ value: VerifiedText) throws -> OutputToken {
         guard state == .stopped,!quitIntent,!phaseActive,!pendingStart,explicitOutput == nil,protectionOperation == nil,
               metadata == value.metadata,!value.metadata.expired,!value.metadata.deleting else { throw MeetingSession.Failure.held }

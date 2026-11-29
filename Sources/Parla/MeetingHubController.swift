@@ -176,6 +176,8 @@ import ParlaCore
     @Published private(set) var activeNote: UUID?
     var busy: Bool { activeNote != nil }
     var onNoteChanged: ((UUID) -> Void)?
+    /// Lane 04: transcribe each note after Stop. Off only in tests that pin the explicit Transcribe path.
+    var automaticProcessing = true
     var onNoteEvent: ((NoteEvent) -> Void)?
     func bind(_ dependencies: Dependencies) {
         guard self.dependencies == nil else { return }
@@ -203,6 +205,7 @@ import ParlaCore
         if kind == .expiry || kind == .transcription { armExpiry() }
         // Events leave after their work is gone, so a handler may start or delete a note at once.
         let events = pendingEvents; pendingEvents.removeAll(); events.forEach { onNoteEvent?($0) }
+        processQueue() // lane 04; a handler that just started a recording keeps the controller busy, so it wins
     }
     private func ensureOwner(note: UUID,explicitReentry: Bool = false) throws -> MeetingSessionOwner {
         guard !quarantine,let d = dependencies else { throw MeetingSession.Failure.unavailable }
@@ -578,37 +581,45 @@ import ParlaCore
               !metadata.expired,!metadata.deleting,!metadata.unavailable else { return }
         model.message = nil
         let authority = MeetingRecognitionExecution.Authority(); batch = authority
-        let intent = UUID(), epoch = ownerEpoch, note = ownerNote
+        let epoch = ownerEpoch, note = ownerNote
         if let note { activeNote = note; updateNote(note) { $0.status = .transcribing } }
         launch(.transcription) { [weak self,value] in
             guard let self else { return }
             defer {
-                // Cancelled or finished, the note waits again; lane 04 moves a transcribed note on.
+                // Cancelled or finished, the note waits again; the queue (lane 04) then writes its transcript.
                 if let note { self.updateNote(note) { if $0.status == .transcribing { $0.status = .saved } }; if self.activeNote == note { self.activeNote = nil } }
             }
             do {
                 try await value.evaluateExpiry(deleteID:UUID())
-                let config = AudioImportOwner.Configuration(try d.settings()); self.adoptConfiguration(config); self.frozenConfiguration = config
-                let selection = d.selectionEpoch(), preparation = try self.preparationEpoch(config.request)
+                let step = try self.chunkStep(value,session:metadata.session,epoch:epoch,authority:authority,d)
                 let remaining = metadata.chunks.filter { $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil }
                 guard !remaining.isEmpty else { self.model.message = "There is not enough saved audio to transcribe."; return }
-                for chunk in remaining {
-                    guard self.admits,authority.current,self.ownerEpoch == epoch else { throw CancellationError() }
-                    try self.recognition.prime(value.metadata?.provenance ?? [])
-                    let context = MeetingRecognitionExecution.Context(session:metadata.session,chunk:chunk.id,generation:chunk.generation,intent:intent,
-                        configuration:config,selectionEpoch:selection,preparationEpoch:preparation,authority:authority,authorize:{[weak self] in
-                            guard let self,self.admits,authority.current,self.ownerEpoch == epoch,
-                                  (try? AudioImportOwner.Configuration(d.settings())) == config,d.selectionEpoch() == selection,
-                                  (try? self.preparationEpoch(config.request)) == preparation else { return false }; return true
-                        })
-                    let requested = try self.recognition.prepare(context)
-                    do { try await value.transcribe(chunk:chunk.id,requested:requested) }
-                    catch { await self.recognition.settled(); throw error }
-                    await self.recognition.settled()
-                }
+                for chunk in remaining { _ = try await step(chunk) }
             } catch { self.model.message = "Some saved audio has no text yet. Previously saved text is kept." }
             if self.batch === authority { self.batch = nil; self.frozenConfiguration = nil }
             await self.settleOldDeadline(session:nil); self.armExpiry()
+        }
+    }
+    /// Freezes the saved recognition settings for one run. The step transcribes one sealed chunk through the owner
+    /// (the per-chunk body shared by Transcribe and note processing) and returns the cues Whisper gave for it.
+    private func chunkStep(_ value: MeetingSessionOwner,session: UUID,epoch: UUID,authority: MeetingRecognitionExecution.Authority,
+                           _ d: Dependencies) throws -> @MainActor (MeetingSessionStore.ChunkMetadata) async throws -> RecognitionSegments? {
+        let config = AudioImportOwner.Configuration(try d.settings()); adoptConfiguration(config); frozenConfiguration = config
+        let selection = d.selectionEpoch(), preparation = try preparationEpoch(config.request), intent = UUID()
+        return { [weak self] chunk in
+            guard let self,self.admits,authority.current,self.ownerEpoch == epoch else { throw CancellationError() }
+            try self.recognition.prime(value.metadata?.provenance ?? [])
+            let context = MeetingRecognitionExecution.Context(session:session,chunk:chunk.id,generation:chunk.generation,intent:intent,
+                configuration:config,selectionEpoch:selection,preparationEpoch:preparation,authority:authority,authorize:{[weak self] in
+                    guard let self,self.admits,authority.current,self.ownerEpoch == epoch,
+                          (try? AudioImportOwner.Configuration(d.settings())) == config,d.selectionEpoch() == selection,
+                          (try? self.preparationEpoch(config.request)) == preparation else { return false }; return true
+                })
+            let requested = try self.recognition.prepare(context)
+            do { try await value.transcribe(chunk:chunk.id,requested:requested) }
+            catch { await self.recognition.settled(); throw error }
+            let segments = self.recognition.segments(chunk:chunk.id)
+            await self.recognition.settled(); return segments
         }
     }
     func cancelTranscription() { batch?.revoke(); recognition.requestCancel(); owner?.cancelTranscription() }
@@ -939,9 +950,9 @@ import ParlaCore
         updateNote(note) { $0.audioKept = metadata.kept; $0.audioExpires = expires }
     }
     /// note.json writes are best effort: a failed write never stops capture or processing.
-    private func updateNote(_ note: UUID,_ change: (inout NoteRecord) -> Void) {
-        guard (try? dependencies?.library.update(note,change)) != nil else { return }
-        onNoteChanged?(note)
+    @discardableResult private func updateNote(_ note: UUID,_ change: (inout NoteRecord) -> Void) -> Bool {
+        guard (try? dependencies?.library.update(note,change)) != nil else { return false }
+        onNoteChanged?(note); return true
     }
     private func removeLoadedNote() throws {
         guard let note = ownerNote,let d = dependencies else { return }
@@ -1051,11 +1062,64 @@ extension MeetingHubController {
             try await value.evaluateExpiry(deleteID:UUID()); self.armExpiry()
         }
     }
-    /// Re-queues from note.json `failedStep`. Processing itself starts elsewhere (lane 04).
+    /// Re-queues from note.json `failedStep`; the queue runs it as soon as the controller is idle.
     func retryNote(_ id: UUID) {
         updateNote(id) {
             guard $0.status == .failed else { return }
             $0.status = $0.failedStep == "notes" ? .writing : .saved; $0.failure = nil
+        }
+        processQueue()
+    }
+    // MARK: Transcript (lane 04)
+    private static let untranscribed = "This recording couldn't be transcribed."
+    /// When nothing records or runs, the oldest note waiting for its transcript is transcribed. Every run ends
+    /// `ready`, `failed` or, only when cancelled (a recording started, settings changed, quit), `saved` again.
+    private func processQueue() {
+        guard automaticProcessing,admits,idle,!busy,let d = dependencies,
+              let note = (try? d.library.list().notes)?.last(where:{ $0.status == .saved || $0.status == .transcribing })?.id,
+              updateNote(note,{ $0.status = .transcribing }) else { return } // a note that can't be marked is not retried in a loop
+        let authority = MeetingRecognitionExecution.Authority(); batch = authority; activeNote = note
+        launch(.transcription) { [weak self] in
+            guard let self else { return }
+            do { try await self.transcribeNote(note,authority:authority,d) }
+            catch where authority.current && self.admits {
+                self.updateNote(note) { $0.status = .failed; $0.failedStep = "transcript"; $0.failure = Self.untranscribed }
+            } catch {}
+            self.updateNote(note) { if $0.status == .transcribing { $0.status = .saved } }
+            if self.activeNote == note { self.activeNote = nil }
+            if self.batch === authority { self.batch = nil; self.frozenConfiguration = nil }
+            await self.settleOldDeadline(session:nil)
+        }
+    }
+    /// Transcribes each sealed chunk without text (silence is skipped, any other failure is a gap), then builds
+    /// transcript.json from every accepted result. Cues live only in memory; a chunk accepted in an earlier run
+    /// becomes one line spanning the chunk.
+    private func transcribeNote(_ note: UUID,authority: MeetingRecognitionExecution.Authority,_ d: Dependencies) async throws {
+        let value = try await switchOwner(to:note,explicitReentry:true)
+        try await value.openMetadata(); try await value.evaluateExpiry(deleteID:UUID())
+        guard authority.current else { throw CancellationError() }
+        guard let metadata = value.metadata,value.state == .stopped,!metadata.expired,!metadata.deleting,!metadata.unavailable else { throw MeetingSession.Failure.unavailable }
+        let remaining = metadata.chunks.filter { $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil }
+        var cues: [UUID:[NoteTranscript.Cue]] = [:], failed: Set<UUID> = []
+        if !remaining.isEmpty {
+            let step = try chunkStep(value,session:metadata.session,epoch:ownerEpoch,authority:authority,d)
+            for chunk in remaining {
+                do { cues[chunk.id] = try await step(chunk)?.cues.map { .init(start:$0.start,end:$0.end,text:$0.text) } }
+                catch is FileRecognitionBatch.NoSpeech {} // silent: nothing to show and nothing missing
+                catch { guard authority.current,admits else { throw error }; failed.insert(chunk.id) }
+            }
+        }
+        let texts = Dictionary(try await value.acceptedTexts(authorized:authority.currentClosure).map { ($0.chunk,$0.text) },uniquingKeysWith:{ a,_ in a })
+        guard let saved = value.metadata else { throw MeetingSession.Failure.unavailable }
+        let chunks = saved.chunks.map { c in
+            NoteTranscript.Chunk(audio:c.id.uuidString,track:c.track,start:Int64(clamping:c.canonicalStart/16),duration:Int64(clamping:c.frames/16),
+                text:texts[c.id],cues:cues[c.id],lost:failed.contains(c.id) || c.stage == .interrupted || c.stage == .unavailable)
+        }
+        let transcript = NoteTranscript.build(chunks:chunks,speakers:saved.selections.count > 1 ? ["You","Others"] : [],measuredGaps:[],approximate:true)
+        try d.library.writeTranscript(note,JSONEncoder().encode(transcript))
+        let unheard = !failed.isEmpty && texts.isEmpty // every chunk that had speech failed
+        updateNote(note) { // lane 07 inserts the notes step before .ready
+            $0.status = unheard ? .failed : .ready; $0.failedStep = unheard ? "transcript" : nil; $0.failure = unheard ? Self.untranscribed : nil
         }
     }
     private func perform(_ kind: Kind,_ body: @escaping () async throws -> Void) async throws {

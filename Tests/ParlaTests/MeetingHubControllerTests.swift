@@ -86,9 +86,11 @@ final class HubSavedSettings: @unchecked Sendable {
     var securityAllowed = true, literalText: String? = "Literal raw text\nkept verbatim."
     var onCopy: (() -> Void)?, controllerWall: (() throws -> Int64)?
     let selectedEpoch = UUID()
+    /// `automaticProcessing` (lane 04) is off by default: the older suites pin the explicit Transcribe path.
     init(capability: Bool = true,bottom: LifecycleMeetingBottom? = nil,notes shared: HubNoteFixture? = nil,
-         applicationCapability: MeetingHubController.ApplicationCapability = .unavailable,
+         applicationCapability: MeetingHubController.ApplicationCapability = .unavailable,automaticProcessing: Bool = false,
          application: @escaping (MeetingHubController.ApplicationAttempt) -> MeetingHubController.ApplicationFactoryResult = { _ in .unavailable }) throws {
+        controller.automaticProcessing = automaticProcessing
         let notes = shared ?? HubNoteFixture(bottom:bottom)
         self.notes = notes; self.bottom = notes.first
         let bottom = notes.first
@@ -147,6 +149,14 @@ final class HubLiteralRecognizer: RecognitionClient {
     func transcribe(_ samples: [Float],initialPrompt: String?,language: String?,shouldAbort: (() -> Bool)?) async -> String? {
         if let gate { entered?.fulfill(); await gate.wait() }
         return text
+    }
+    /// Lane 04: Whisper's timed pass. The same text, one cue per line of it, spread evenly over the samples.
+    func recognizeTimed(_ samples: [Float],initialPrompt: String?,language: String?,shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
+        guard let text = await transcribe(samples,initialPrompt:initialPrompt,language:language,shouldAbort:shouldAbort) else { return .failed(.clientUnavailable) }
+        let parts = text.split(separator:"\n").map(String.init), ticks = Int64(samples.count/160), n = Int64(max(1,parts.count))
+        let cues = parts.indices.map { RecognitionSegments.Cue(text:parts[$0],start:ticks*Int64($0)/n,end:ticks*Int64($0+1)/n) }
+        guard let segments = try? RecognitionSegments(clock:.whisper191PCM10ms,sourceSampleCount:samples.count,cues:cues) else { return .failed(.clientUnavailable) }
+        return .completed(.init(text:text,segments:segments))
     }
 }
 extension XCTestCase {
@@ -514,6 +524,7 @@ extension MeetingHubControllerTests {
     init(capability: Bool = true,applicationCapability: MeetingHubController.ApplicationCapability = .injectedContractOnly,
          bottom: LifecycleMeetingBottom? = nil) throws {
         let notes = HubNoteFixture(bottom:bottom); self.notes = notes
+        controller.automaticProcessing = false // capture contracts only; recognition is refused below
         let bottom = notes.first; self.bottom = bottom; bottom.retainSourceBytes = true
         let saved = settings
         store = SettingsStore(url:URL(fileURLWithPath:"/virtual/application-contract-settings.json"),credentials:CredentialStore(backend:HubRefusingCredentials()),
@@ -1000,21 +1011,28 @@ extension MeetingHubControllerTests {
         XCTAssertEqual(r.controller.model.message,"Recording couldn't start.")
     }
     @MainActor func testStartDuringProcessingCancelsAndRequeues() async throws {
-        let r = try MeetingHubRig(),gate = HubOwnedLatch(); defer { gate.open(); r.release() }
-        guard await hubSaved(r) else { return }
-        let a = try XCTUnwrap(r.library.list().notes.first?.id)
+        let r = try MeetingHubRig(automaticProcessing:true),gate = HubOwnedLatch(); defer { gate.open(); r.release() }
         let entered = XCTestExpectation(description:"note A consumer entered"); r.consumerGate = gate; r.consumerEntered = entered
-        r.controller.transcribeRemaining(); guard await hubEntered([entered]) else { return }
+        r.controller.openPage(); guard await drained(r) else { return }
+        r.controller.startConsentedRecording(); guard await drained(r),await hubEntered([r.engine.started]) else { return }
+        r.engine.emit([Float](repeating:0.5,count:8000)); r.controller.stopAndSave()
+        guard await hubEntered([entered]) else { return } // lane 04: Stop starts processing by itself
+        let a = try XCTUnwrap(r.library.list().notes.first?.id)
         XCTAssertEqual(try r.library.load(a).status,.transcribing); XCTAssertEqual(r.controller.activeNote,a)
         r.clock += 1_000_000_000 // B is created after A
         let b = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
         XCTAssertEqual(r.controller.activeNote,b)
         gate.open(); guard await drained(r) else { return }
         XCTAssertEqual(try r.library.load(a).status,.saved); XCTAssertEqual(r.controller.model.state,.recording)
-        r.controller.stopNote(); guard await drained(r) else { return }
-        // B2: processing still starts on request in lane 02; the derived queue keeps A ahead of B.
-        XCTAssertEqual(r.controller.queuedNotes,[a,b])
+        XCTAssertEqual(r.controller.queuedNotes,[a], "A waits in the queue while B records")
         XCTAssertNil(try r.notes.bottom(note:a).names.first { $0.hasSuffix(".raw.txt") }, "cancelled processing saved no text")
+        r.consumerGate = nil; r.engine.emit([Float](repeating:0.5,count:8000))
+        r.controller.stopNote(); guard await drained(r) else { return }
+        // After B stops the queue runs again, oldest first: A, then B.
+        let jobs = r.recognitionJobs.map(\.context.chunk)
+        XCTAssertEqual(jobs.count,3); XCTAssertEqual(jobs.dropFirst().first,jobs.first, "A is transcribed again before B")
+        XCTAssertEqual(try r.library.load(a).status,.ready); XCTAssertEqual(try r.library.load(b).status,.ready)
+        XCTAssertEqual(r.controller.queuedNotes,[])
     }
     @MainActor func testStartWaitsForProcessingToSettleBeforeNewOwner() async throws {
         let r = try MeetingHubRig(),gate = HubOwnedLatch(); defer { gate.open(); r.release() }
@@ -1150,5 +1168,89 @@ extension MeetingHubControllerTests {
         XCTAssertEqual(events.last,.sourceLost(note,label:"Café"))
         XCTAssertTrue(events.contains { if case .stopped(note,_) = $0 { return true }; return false })
         guard await r.detach(self) else { return }
+    }
+}
+
+/// Lane 04: a note is transcribed automatically after Stop and gets a transcript.json.
+extension MeetingHubControllerTests {
+    @MainActor private func transcript(_ r: MeetingHubRig,_ note: UUID) throws -> NoteTranscript {
+        try JSONDecoder().decode(NoteTranscript.self,from:XCTUnwrap(r.library.readTranscript(note)))
+    }
+    /// Records one full 30 s chunk (silent or speech) and then 0.5 s of speech, and presses Stop without draining.
+    @MainActor private func record(_ r: MeetingHubRig,silentFirst: Bool = false) async -> Bool {
+        r.controller.openPage(); guard await drained(r) else { return false }
+        r.controller.startConsentedRecording(); guard await drained(r),await hubEntered([r.engine.started]) else { return false }
+        for _ in 0..<60 { r.engine.emit([Float](repeating:silentFirst ? 0 : 0.5,count:8000)) } // input buffers are at most 8,192 frames
+        r.engine.emit([Float](repeating:0.5,count:8000))
+        r.controller.stopAndSave(); return true
+    }
+    @MainActor func testStopTranscribesAutomaticallyAndWritesTranscript() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), chunk = try XCTUnwrap(r.controller.model.metadata?.chunks.first)
+        XCTAssertEqual(r.enqueues,1); XCTAssertEqual(try r.library.load(note).status,.ready)
+        XCTAssertNotNil(chunk.accepted); XCTAssertNil(r.controller.activeNote); XCTAssertEqual(r.controller.queuedNotes,[])
+        let t = try transcript(r,note)
+        XCTAssertEqual(t.lines,[.init(id:1,track:0,start:0,end:250,text:"Literal raw text",audio:chunk.id.uuidString,offset:0),
+                                .init(id:2,track:0,start:250,end:500,text:"kept verbatim.",audio:chunk.id.uuidString,offset:250)])
+        XCTAssertTrue(t.gaps.isEmpty); XCTAssertTrue(t.approximate); XCTAssertEqual(t.speakers,[])
+        r.controller.copyText(); guard await drained(r) else { return }
+        XCTAssertEqual(r.copies,["Literal raw text\nkept verbatim."], "the ledger keeps the raw text; cues ride beside it")
+    }
+    @MainActor func testSilentChunkIsSkippedWithoutModelAndLaterChunksStillTranscribed() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        guard await record(r,silentFirst:true),await drained(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), chunks = try XCTUnwrap(r.controller.model.metadata?.chunks)
+        XCTAssertEqual(chunks.map(\.stage),[.sealed,.sealed]); XCTAssertEqual(chunks.map(\.frames),[480_000,8000]); guard chunks.count == 2 else { return }
+        XCTAssertEqual(r.enqueues,2); XCTAssertEqual(r.loads,1, "the silent chunk never builds a model")
+        XCTAssertNil(chunks[0].accepted); XCTAssertNotNil(chunks[1].accepted)
+        XCTAssertEqual(try r.library.load(note).status,.ready)
+        let t = try transcript(r,note)
+        XCTAssertEqual(t.lines.map(\.start),[30_000,30_250]); XCTAssertEqual(Set(t.lines.map(\.audio)),[chunks[1].id.uuidString])
+        XCTAssertTrue(t.gaps.isEmpty, "silence is not a gap")
+    }
+    @MainActor func testOneFailedChunkBecomesGapAndNoteIsReady() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? nil : "later words" }
+        guard await record(r),await drained(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), chunks = try XCTUnwrap(r.controller.model.metadata?.chunks)
+        XCTAssertEqual(r.enqueues,2); guard chunks.count == 2 else { return }; XCTAssertNil(chunks[0].accepted); XCTAssertNotNil(chunks[1].accepted)
+        XCTAssertEqual(try r.library.load(note).status,.ready)
+        let t = try transcript(r,note)
+        XCTAssertEqual(t.gaps,[.init(track:0,start:0,end:30_000)])
+        XCTAssertEqual(t.lines,[.init(id:1,track:0,start:30_000,end:30_500,text:"later words",audio:chunks[1].id.uuidString,offset:0)])
+    }
+    @MainActor func testAllSpeechChunksFailingMarksFailedWithTranscriptStep() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        r.literalText = nil
+        guard await hubSaved(r) else { return }
+        let record = try XCTUnwrap(r.library.list().notes.first)
+        XCTAssertEqual(r.enqueues,1); XCTAssertEqual(record.status,.failed)
+        XCTAssertEqual(record.failedStep,"transcript"); XCTAssertEqual(record.failure,"This recording couldn't be transcribed.")
+        XCTAssertNil(r.controller.activeNote); XCTAssertEqual(r.controller.queuedNotes,[], "a failed note waits for Retry, not the queue")
+    }
+    @MainActor func testTranscriptRebuildsFromAcceptedTextsAfterRestart() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), chunk = try XCTUnwrap(r.controller.model.metadata?.chunks.first)
+        // The app quit after the result was accepted and before transcript.json was written.
+        try r.library.update(note) { $0.status = .transcribing }
+        try FileManager.default.removeItem(at:r.notes.root.appendingPathComponent("notes/\(note.uuidString)/transcript.json"))
+        r.controller.reserveShutdown(); let ready = await r.controller.drainRestart(); XCTAssertTrue(ready)
+        let next = try MeetingHubRig(notes:r.notes,automaticProcessing:true); defer { next.release() }
+        next.controller.maintainSavedMeeting(); guard await hubComplete({await next.controller.drainActions()}) else { return }
+        XCTAssertEqual(next.enqueues,0, "accepted text is read back, not transcribed again")
+        XCTAssertEqual(try next.library.load(note).status,.ready)
+        XCTAssertEqual(try transcript(next,note).lines,
+                       [.init(id:1,track:0,start:0,end:500,text:"Literal raw text\nkept verbatim.",audio:chunk.id.uuidString,offset:0)],
+                       "cues lived only in memory: the chunk falls back to one line")
+    }
+    @MainActor func testSilentRecordingBecomesReadyWithEmptyTranscript() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        guard await hubSaved(r,sample:0) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id)
+        XCTAssertEqual(r.loads,0); XCTAssertEqual(try r.library.load(note).status,.ready)
+        XCTAssertNil(try r.library.load(note).failure)
+        let t = try transcript(r,note); XCTAssertTrue(t.lines.isEmpty); XCTAssertTrue(t.gaps.isEmpty)
     }
 }
