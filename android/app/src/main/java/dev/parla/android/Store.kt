@@ -27,15 +27,17 @@ class Store private constructor(context: Context) {
         if (granted && saved) accessibilityConsentDeclined = false
         return saved
     }
-    fun update(transform: (LocalData) -> LocalData) = local.update { NearbyText.prune(transform(it)) }
+    fun update(transform: (LocalData) -> LocalData) = modelChange { local.update { NearbyText.prune(transform(it)) } }
     /** Selects the default speech model; a change frees the resident one (it is not used until reselected). */
-    fun selectModel(id: String): Boolean {
-        val before = data.value.settings.localModel
-        return update { it.copy(settings = it.settings.copy(localModel = id)) }.also { if(it) ResidentSpeech.selected(before, id) }
-    }
-    fun reload() = local.reload()
+    fun selectModel(id: String): Boolean = update { it.copy(settings = it.settings.copy(localModel = id)) }
+    fun reload() = modelChange { local.reload() }
     fun recoverySource() = local.original()
-    fun repair(json: String) = local.repair(json)
+    fun repair(json: String) = modelChange { local.repair(json) }
+    /** Every path that can change the saved model (select, restore, repair, reload) frees a resident one it no longer uses. */
+    private inline fun <T> modelChange(block: () -> T): T {
+        val before = data.value.settings.localModel
+        return block().also { ResidentSpeech.selected(before, data.value.settings.localModel) }
+    }
     /** Saves this provider's configuration and, if entered, its own key. Other providers' keys are untouched. */
     @Synchronized fun saveConnection(settings: Settings, enteredKey: String) {
         check(ready) { "Reload or repair data before changing your API connection." }

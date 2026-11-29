@@ -30,7 +30,9 @@ fi
 "$cmake" --build "$out/build" -j 8 >/dev/null  # incremental: always the current sources
 
 adb shell "mkdir -p $dev/models $dev/clips"
-adb push --sync "$out/build/parla-bench" "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" $(find "$out/build" -name 'libggml*.so' -o -name libwhisper.so) "$dev/" >/dev/null
+adb push --sync "$out/build/parla-bench" "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$dev/" >/dev/null
+# -exec keeps each library path one argument, spaces included.
+find "$out/build" \( -name 'libggml*.so' -o -name libwhisper.so \) -exec adb push --sync {} "$dev/" \; >/dev/null
 # Local names never reach the device shell: every file is pushed to a fixed name (c<N>.wav, m<N>.bin) and
 # results/names.tsv maps them back.
 rm -rf "$out/results"; mkdir -p "$out/results"

@@ -125,6 +125,12 @@ int main() {
     assert(mw.begin <= 16000L * 1 - parla::SPEECH_PAD + 320 && mw.end >= 16000L * 12 + parla::SPEECH_PAD - 320);
     const auto ms = parla::speech_span(mixed.data(), long(mixed.size()));
     assert(ms.first == mw.begin && ms.second == mw.end);
+    // A DC offset changes nothing: the quiet sections stay (bounds use AC energy).
+    for (const float dc : {0.002f, 0.02f, -0.05f}) {
+        auto shifted = mixed; for (auto& v : shifted) v += dc;
+        const auto dw = parla::window_for(shifted.data(), long(shifted.size()));
+        assert(dw.begin == mw.begin && dw.end == mw.end && dw.audio_ctx == mw.audio_ctx);
+    }
     // A lone noise frame after the phrase (well above the floor, but 20 ms) does not stop the trim.
     auto blip = phrase; for (long i = 16000L * 13; i < 16000L * 13 + 320; ++i) blip[size_t(i)] += 0.01f * std::sin(i * 0.05f);
     assert(parla::speech_span(blip.data(), long(blip.size())) == span);

@@ -53,9 +53,11 @@ inline std::pair<long, long> speech_bounds(const float* s, long n) {
     if (frames < 10) return {0, 0};
     std::vector<float> rms(frames);
     for (long f = 0; f < frames; ++f) {
-        double sum = 0;
-        for (long k = 0; k < frame; ++k) sum += double(s[f * frame + k]) * s[f * frame + k];
-        rms[f] = float(std::sqrt(sum / frame));
+        // AC energy only: a DC offset (common in raw or imported PCM) would lift the floor and hide quiet speech.
+        double sum = 0, sq = 0;
+        for (long k = 0; k < frame; ++k) { const double v = s[f * frame + k]; sum += v; sq += v * v; }
+        const double mean = sum / frame;
+        rms[f] = float(std::sqrt(std::max(0.0, sq / frame - mean * mean)));
     }
     auto sorted = rms;
     std::sort(sorted.begin(), sorted.end());
