@@ -890,7 +890,12 @@ import ParlaCore
         owner = nil; ownerNote = nil; verifiedText = nil
     }
     private func noteStopped(_ value: MeetingSessionOwner,userStopped: Bool) async {
-        guard let note = ownerNote,activeNote == note,value.state == .stopped,value.metadata != nil else { return }
+        guard let note = ownerNote,activeNote == note else { return }
+        if failedStart == note,owner === value,value.state == .unavailable,value.metadata == nil,
+           !value.snapshot.pendingStart,!value.snapshot.phaseActive {
+            failedStart = nil; discardRefusedAdmission(note); return
+        }
+        guard value.state == .stopped,value.metadata != nil else { return }
         let failed = failedStart == note; failedStart = nil
         // Store admission is not audio admission: a start that failed and captured nothing leaves no note.
         if failed,value.metadata?.chunks.isEmpty == true {
@@ -907,6 +912,14 @@ import ParlaCore
         // coverage uncertainty is not, and a user Stop never is.
         if let label = lostSource,!userStopped,!failed { pendingEvents.append(.sourceLost(note,label:label)) }
         lostSource = nil
+    }
+    /// The store refused admission (space or any other error), so nothing was captured. `finishStopSaving` left the
+    /// owner `.unavailable` only because it holds no session (with a session it runs `stop()`, which ends `.stopped`
+    /// or throws). Its lease was retired cold: no descriptors or holds remain, but the kept concern means it can
+    /// never detach. Drop it and remove the empty note folder through the library.
+    private func discardRefusedAdmission(_ note: UUID) {
+        activeCapture = nil; owner = nil; ownerEpoch = UUID(); verifiedText = nil
+        do { try removeLoadedNote() } catch { activeNote = nil; ownerNote = nil } // the folder stays `recording`; startup recovery reopens it
     }
     /// The same metadata reconciliation after Stop and after recovery. A store that refused Keep (a quit)
     /// stays `recording` so startup recovery finishes it.

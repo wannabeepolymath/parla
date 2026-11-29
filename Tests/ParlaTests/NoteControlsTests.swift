@@ -235,20 +235,34 @@ import XCTest
         XCTAssertEqual(s.starts.count, 1)
     }
 
-    /// Fix round 2: a space failure at store admission is a refused start, not a disk-full stop, and leaves no note.
+    /// Fix rounds 2–3: a space failure at store admission is a refused start, not a disk-full stop. The store is
+    /// cleaned up, no note is left, and the controls leave "Starting" for the refusal.
     func testSpaceFailureAtAdmissionIsARefusedStartWithoutNote() async throws {
         let r = try MeetingHubRig(); defer { r.release() }
-        var events: [MeetingHubController.NoteEvent] = []; r.controller.onNoteEvent = { events.append($0) }
+        let settings = SettingsStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathComponent("settings.json"), credentials: testCredentialStore())
+        var saved = Settings(); saved.notesAcknowledgedAt = Date(); try settings.save(saved)
+        let controls = NoteControls(store: settings, port: .live(r.controller))
+        var shown: [HUDState] = []; controls.show = { shown.append($0) }
+        controls.bind(r.controller)
+        var events: [MeetingHubController.NoteEvent] = []
+        r.controller.onNoteEvent = { events.append($0); controls.handle($0) }
         r.bottom.space = 0
-        _ = r.controller.startNote(source: .microphone, continuing: nil)
+        controls.toggle()
+        XCTAssertEqual(shown.last, .noteRecording(elapsed: 0, sources: HUD.noteStarting))
         guard await hubComplete({ await r.controller.drainActions() }) else { return }
         XCTAssertFalse(events.contains { if case .stopped = $0 { return true }; return false }, "\(events)")
-        XCTAssertNotNil(r.controller.model.message)
-        // Lane 02's start-refused path, unchanged here: a capture refused at admission stays latched, so the
-        // note folder and activeNote remain (see task-3-report, fix round 2). Remove this once lane 02 retires it.
-        XCTExpectFailure("lane 02: a start refused at admission leaves its note and activeNote") {
-            XCTAssertNil(r.controller.activeNote)
-            XCTAssertTrue((try? r.library.list().notes.isEmpty) ?? false)
-        }
+        XCTAssertNil(r.controller.activeNote)
+        XCTAssertTrue(try r.library.list().notes.isEmpty)
+        XCTAssertFalse(r.controller.model.stoppingAvailable, "the refused capture is retired")
+        XCTAssertEqual(r.controller.model.message, "Recording couldn't start.")
+        XCTAssertNil(controls.note)
+        XCTAssertEqual(shown.last, .noteNotice("Recording couldn't start."))
+        // Nothing is left latched: once there is room, the next start records.
+        r.bottom.space = .max
+        let next = try XCTUnwrap(r.controller.startNote(source: .microphone, continuing: nil))
+        guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(r.controller.activeNote, next)
+        XCTAssertTrue(events.contains(.started(next, sources: "Literal microphone")), "\(events)")
     }
 }
