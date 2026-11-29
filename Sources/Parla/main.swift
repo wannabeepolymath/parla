@@ -11,13 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let audioImport = AudioImportOwner()
     let savedImports = SavedAudioImportOwner(root: SavedAudioImportOwner.defaultRoot)
     let meetingHub = MainActor.assumeIsolated { MeetingHubController() }
-    private var meetingIndicatorObserver: AnyCancellable?, activeNoteObserver: AnyCancellable?
+    private var meetingIndicatorObserver: AnyCancellable?
     lazy var noteControls: NoteControls = MainActor.assumeIsolated {
-        let hub = meetingHub
-        let controls = NoteControls(store: store, port: .init(
-            start: { hub.startNote(source: $0, continuing: $1) }, stop: { hub.stopNote() },
-            recording: { hub.model.stoppingAvailable }, choice: { hub.sourceChoice }, message: { hub.model.message },
-            applications: { hub.discoverApplications().filter(\.valid) }))
+        let controls = NoteControls(store: store, port: .live(meetingHub))
+        controls.bind(meetingHub)
         controls.acknowledge = { reply in
             NSApp.activate(ignoringOtherApps: true) // accessory app: the alert would open behind
             let alert = NSAlert()
@@ -111,10 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             core.onSourceEnded = { hub?.applicationSourceInvalidated(attempt.consent) }
             return .injected(MeetingSelectedApplicationCapture(binding:attempt.binding,core:.live(core),enabled:true).port)
         }))
-        meetingHub.onNoteEvent = { [weak self] event in MainActor.assumeIsolated { self?.noteControls.handle(event) } }
-        activeNoteObserver = meetingHub.$activeNote.sink { [weak self] value in
-            if value == nil { MainActor.assumeIsolated { self?.noteControls.ended() } }
-        }
+        _ = noteControls // subscribes to the controller's note events
         hud.onNoteStop = { [weak hub = meetingHub] in MainActor.assumeIsolated { hub?.stopNote() } }
         // ponytail: opens the Notes page; selecting `noteControls.lastSaved` there is lane 07's.
         hud.onNoteOpen = { [weak self] in
@@ -937,6 +931,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey.onMouseEdge = { [weak self] edge in
             MainActor.assumeIsolated { self?.inputRouter.mouse(edge) }
         }
+        // S3 for mouse dictation: the tap refuses the press while a note owns the microphone.
+        hotkey.onMouseRefused = { [weak self] in MainActor.assumeIsolated { _ = self?.noteControls.refuseDictation() } }
         hotkey.onTapStatus = { [weak self] status in self?.hubBootstrap.updateTapStatus(status) }
         MainActor.assumeIsolated { startup.bootstrap() }
     }
@@ -1404,11 +1400,21 @@ app.run()
         let stop: () -> Void
         /// The controller is capturing (a start made elsewhere, such as the Notes page, counts).
         let recording: () -> Bool
+        /// The controller has outstanding work, so a start would be refused.
+        let busy: () -> Bool
         let choice: () -> Choice
         let message: () -> String?
         let applications: () -> [MeetingHubController.ApplicationSnapshot]
+        @MainActor static func live(_ hub: MeetingHubController) -> Port {
+            .init(start: { hub.startNote(source: $0, continuing: $1) }, stop: { hub.stopNote() },
+                  recording: { hub.model.stoppingAvailable }, busy: { hub.model.busy }, choice: { hub.sourceChoice },
+                  message: { hub.model.message }, applications: { hub.discoverApplications().filter(\.valid) })
+        }
     }
     private let store: SettingsStore, port: Port
+    private var subscriptions: [AnyCancellable] = []
+    /// An app's audio was refused while the controller still had work; the mic fallback waits for it to retire.
+    private var pendingFallback: String?
     /// Shows "Everyone in this meeting knows it's being recorded" with Record and Cancel (S1: first start only).
     var acknowledge: (@escaping (Bool) -> Void) -> Void = { $0(false) }
     var show: (HUDState) -> Void = { _ in }
@@ -1422,9 +1428,22 @@ app.run()
     private var timer: Timer?
     init(store: SettingsStore, port: Port) { self.store = store; self.port = port }
 
+    /// Lane 02's signals: note events, the active note going away, and the controller going idle.
+    func bind(_ hub: MeetingHubController) {
+        hub.onNoteEvent = { [weak self] event in MainActor.assumeIsolated { self?.handle(event) } }
+        subscriptions = [
+            hub.$activeNote.sink { [weak self] value in if value == nil { MainActor.assumeIsolated { self?.ended() } } },
+            // Published in willSet, from inside the controller's own update: act on the next turn.
+            hub.$model.map(\.busy).removeDuplicates().filter { !$0 }.sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.controllerIdle() }
+            },
+        ]
+    }
+
     var recording: Bool { note != nil || port.recording() }
 
     func toggle() {
+        pendingFallback = nil
         if recording { port.stop(); return }
         guard store.load().notesAcknowledgedAt == nil else { begin(); return }
         acknowledge { [weak self] accepted in
@@ -1459,9 +1478,19 @@ app.run()
             // Already saved. Continue with the mic alone; the remembered source is untouched.
             if resume(.microphone, after: id) { say("\(label) audio stopped. Continuing with your mic in a new note.") }
         case .sourceRefused(let label):
-            if resume(.microphone, after: nil) { say("Parla can't record \(label)'s audio. Recording your mic only.") }
+            if resume(.microphone, after: nil) { say(Self.refused(label)) }
+            else if port.busy() { pendingFallback = label } // a refused capture is still retiring
             else { show(.noteNotice(port.message() ?? Self.cannotStart)) }
         }
+    }
+
+    /// The controller finished its work: one try at a deferred mic fallback.
+    func controllerIdle() {
+        guard let label = pendingFallback else { return }
+        pendingFallback = nil
+        guard !recording else { return }
+        if resume(.microphone, after: nil) { say(Self.refused(label)) }
+        else { show(.noteNotice(port.message() ?? Self.cannotStart)) }
     }
 
     /// The controller dropped its active note. A start that never captured leaves no note: say why.
@@ -1475,6 +1504,7 @@ app.run()
     func tick() { render() }
 
     private static let cannotStart = "Recording can't start right now. Try again in a moment."
+    private static func refused(_ label: String) -> String { "Parla can't record \(label)'s audio. Recording your mic only." }
     private static func label(_ choice: Choice) -> String {
         if case .selectedApplication(let app) = choice { return "Mic and \(app.label)" }
         return "Mic"
@@ -1506,7 +1536,7 @@ app.run()
         if let notice, now() < notice.until { show(.noteNotice(notice.text)); return }
         notice = nil
         // Waiting for an earlier note's processing to let go reads "Starting".
-        show(.noteRecording(elapsed: since.map { now() - $0 } ?? 0, sources: since == nil ? "Starting" : sources))
+        show(.noteRecording(elapsed: since.map { now() - $0 } ?? 0, sources: since == nil ? HUD.noteStarting : sources))
     }
 
     private func retime() {

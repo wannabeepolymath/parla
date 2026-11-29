@@ -169,6 +169,8 @@ import ParlaCore
     /// The note whose store `owner` holds. One store is open at a time; other notes need none.
     private var ownerNote: UUID?, legacyChecked = false, lostSource: String?, failedStart: UUID?
     private var synced: (note: UUID,kept: Bool,expires: Int64?)?, pendingEvents: [NoteEvent] = []
+    /// Lane 03: the recording stopped because the disk refused a chunk (`.headroom`).
+    private var lowSpace = false
     private var housekeeping: Task<Void,Never>?
     /// The note that is recording or being processed.
     @Published private(set) var activeNote: UUID?
@@ -267,6 +269,10 @@ import ParlaCore
             }
             self.publish(snapshot); self.syncKeep(snapshot.metadata)
             if snapshot.state == .stopping,self.work[.stop] == nil { self.requestStop(byUser:false) }
+            // Lane 03: a chunk refused for space ends the recording; save what was written and report it.
+            if snapshot.state == .unavailable,snapshot.concern == .headroom,self.activeCapture != nil,!self.lowSpace,self.work[.stop] == nil {
+                self.lowSpace = true; self.requestStop(byUser:false)
+            }
         }
         owner = value; ownerNote = note; synced = nil; return value
     }
@@ -544,9 +550,12 @@ import ParlaCore
         if owner?.state == .recording || owner?.state == .starting { model.message = nil }
         revokeCaptureAuthority(); owner?.requestStopSaving()
         guard work[.stop] == nil else { return }
-        let start = work[.start]?.task
+        let start = work[.start]?.task, note = ownerNote
         launch(.stop) { [weak self] in
             if let start { await start.value }
+            defer { // a low-space stop is reported even when the store could not seal it; recovery finishes that note
+                if self?.lowSpace == true,let note { self?.lowSpace = false; self?.pendingEvents.append(.stopped(note,reason:.headroom)) }
+            }
             do {
                 if let value = self?.owner {
                     try await value.finishStopSaving()
@@ -891,7 +900,7 @@ import ParlaCore
         if value.metadata?.kept == false { try? await value.setKeep(true) } // S2
         guard let saved = value.metadata else { return }
         reconcile(note,saved)
-        pendingEvents.append(.stopped(note,reason:saved.terminal ?? .normalStop))
+        pendingEvents.append(.stopped(note,reason:lowSpace ? .headroom : saved.terminal ?? .normalStop)); lowSpace = false
         // Only explicit evidence (the native source-ended signal via applicationSourceInvalidated) is source loss;
         // coverage uncertainty is not, and a user Stop never is.
         if let label = lostSource,!userStopped,!failed { pendingEvents.append(.sourceLost(note,label:label)) }

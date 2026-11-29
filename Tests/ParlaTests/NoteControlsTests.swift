@@ -7,7 +7,7 @@ import XCTest
 @MainActor final class NoteControlsTests: XCTestCase {
     typealias Choice = MeetingHubController.SourceChoice
     @MainActor final class Rig {
-        var starts: [(Choice, UUID?)] = [], stops = 0, refuseStart = false
+        var starts: [(Choice, UUID?)] = [], stops = 0, refuseStart = false, busy = false
         var choice = Choice.microphone, apps: [MeetingHubController.ApplicationSnapshot] = []
         var shown: [HUDState] = [], asked: [(Bool) -> Void] = []
         var clock: TimeInterval = 100
@@ -22,6 +22,7 @@ import XCTest
                 },
                 stop: { [unowned self] in self.stops += 1 },
                 recording: { false },
+                busy: { [unowned self] in self.busy },
                 choice: { [unowned self] in self.choice },
                 message: { "Recording can't start right now. Try again in a moment." },
                 applications: { [unowned self] in self.apps }))
@@ -143,5 +144,76 @@ import XCTest
         var s = r.store.load(); s.notesAcknowledgedAt = nil; try r.store.save(s)
         r.controls.ended(); r.controls.toggle()
         XCTAssertEqual(r.asked.count, 2)
+    }
+
+    /// Fix round 1: the waiting pill reads "Starting" only, with no time.
+    func testWaitingPillShowsStarting() throws {
+        let r = Rig(); try r.acknowledged(); r.controls.toggle()
+        XCTAssertEqual(r.shown.last, .noteRecording(elapsed: 0, sources: HUD.noteStarting))
+        XCTAssertEqual(HUD.noteRecordingText(elapsed: 0, sources: HUD.noteStarting), "Starting")
+        XCTAssertEqual(HUD.noteRecordingText(elapsed: 724, sources: "Mic and Zoom"), "12:04  Mic and Zoom")
+    }
+
+    /// Fix round 1: a refusal that arrives while the controller still has work defers the mic fallback
+    /// until the controller is idle, then tries once.
+    func testRefusedAppFallbackWaitsForIdleController() throws {
+        let r = Rig(); try r.acknowledged()
+        r.busy = true; r.refuseStart = true
+        r.controls.handle(.sourceRefused(label: "Zoom"))
+        XCTAssertEqual(r.starts.count, 1); XCTAssertNotEqual(r.shown.last, .noteNotice("Parla can't record Zoom's audio. Recording your mic only."))
+        r.busy = false; r.refuseStart = false
+        r.controls.controllerIdle()
+        XCTAssertEqual(r.starts.count, 2); XCTAssertEqual(r.starts[1].0, .microphone)
+        XCTAssertEqual(r.shown.last, .noteNotice("Parla can't record Zoom's audio. Recording your mic only."))
+        r.controls.controllerIdle()
+        XCTAssertEqual(r.starts.count, 2, "one retry only")
+    }
+
+    /// Fix round 1, real ordering: the app producer refuses after the store admitted the session, so the
+    /// controller still has stop work when `.sourceRefused` arrives. The fallback runs once it retires.
+    func testAppRefusalAfterAdmissionFallsBackToMicrophoneAfterRetirement() async throws {
+        let r = try HubApplicationRig(); defer { r.release() }; r.notStarted = true
+        guard await r.open(self) else { return }
+        let hub = r.controller, snapshot = hubApplicationSnapshot(label: "Café")
+        let settings = SettingsStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("settings.json"),
+                                     credentials: testCredentialStore())
+        var s = Settings(); s.notesAcknowledgedAt = Date(); s.notesSource = .application(bundleID: snapshot.bundleID, label: "Café"); try settings.save(s)
+        let live = NoteControls.Port.live(hub)
+        var micAttempts: [(busy: Bool, previous: UUID?)] = []
+        // The app rig has no microphone; a mic start succeeds exactly when the real controller is idle.
+        let controls = NoteControls(store: settings, port: .init(
+            start: { choice, previous in
+                guard choice == .microphone else { return live.start(choice, previous) }
+                micAttempts.append((hub.model.busy, previous)); return hub.model.busy ? nil : UUID()
+            },
+            stop: live.stop, recording: live.recording, busy: live.busy, choice: live.choice, message: live.message,
+            applications: { [snapshot] }))
+        let done = expectation(description: "fallback notice")
+        controls.show = { if $0 == .noteNotice("Parla can't record Café's audio. Recording your mic only.") { done.fulfill() } }
+        controls.bind(hub)
+        controls.toggle()
+        await fulfillment(of: [done], timeout: 4)
+        guard await r.drain(self) else { return }
+        XCTAssertEqual(r.backends.first?.starts, 1, "the store admitted the session and the producer was asked")
+        XCTAssertTrue(micAttempts.first?.busy == true, "the refusal arrived while stop work was outstanding")
+        XCTAssertEqual(micAttempts.last?.busy, false); XCTAssertEqual(micAttempts.filter { !$0.busy }.count, 1)
+        XCTAssertNil(micAttempts.last?.previous)
+    }
+
+    /// Fix round 1: a chunk refused for space during a recording stops it and reports `.headroom`, through the
+    /// real owner and controller. The store cannot seal on a full disk, so startup recovery finishes the note.
+    func testDiskFullDuringRecordingStopsWithHeadroom() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let stopped = expectation(description: "stopped event")
+        var events: [MeetingHubController.NoteEvent] = []
+        r.controller.onNoteEvent = { events.append($0); if case .stopped = $0 { stopped.fulfill() } }
+        let note = try XCTUnwrap(r.controller.startNote(source: .microphone, continuing: nil))
+        guard await hubComplete({ await r.controller.drainActions() }), await hubEntered([r.engine.started]) else { return }
+        r.bottom.space = 0
+        for _ in 0..<70 { r.engine.emit([Float](repeating: 0.5, count: 8_000)) } // past one chunk: a write happens while recording
+        await fulfillment(of: [stopped], timeout: 4)
+        XCTAssertEqual(events.last, .stopped(note, reason: .headroom))
+        XCTAssertNil(r.controller.activeNote)
+        XCTAssertNoThrow(try r.library.load(note), "the note and what was written stay for recovery")
     }
 }

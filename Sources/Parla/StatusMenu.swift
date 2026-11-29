@@ -8,10 +8,12 @@ extension AppDelegate: NSMenuDelegate {
     /// settings status is always current — cheaper than tracking diffs.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let noteItem = NSMenuItem(title: "", action: #selector(toggleNote), keyEquivalent: "")
+        let noteTitle = MainActor.assumeIsolated { noteControls.recording } ? "Stop and save" : "Record a note"
+        let noteItem = NSMenuItem(title: noteTitle, action: #selector(toggleNote), keyEquivalent: "")
         noteItem.target = self
-        Self.applyShortcutHint(to: noteItem, title: MainActor.assumeIsolated { noteControls.recording } ? "Stop and save" : "Record a note",
-                               chord: store.load().hotkeys.recordNote, formatter: hubModel.shortcutLabels.formatter, separator: "  ")
+        if let chord = store.load().hotkeys.recordNote { // unbound when ⌃⌘R already belonged to another action
+            Self.applyShortcutHint(to: noteItem, title: noteTitle, chord: chord, formatter: hubModel.shortcutLabels.formatter, separator: "  ")
+        }
         menu.addItem(noteItem)
         let openHubItem = NSMenuItem(title: "Open Parla…", action: #selector(openHub), keyEquivalent: "")
         openHubItem.target = self

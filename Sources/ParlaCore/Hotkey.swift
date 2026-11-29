@@ -170,7 +170,8 @@ public struct HotkeyBindings: Codable, Equatable, Sendable {
     public var pasteLast = KeyChord(9, [.ctrl, .cmd])           // ⌃⌘V
     public var runSelectedPreset: KeyChord? = nil
     public var openScratchpad = KeyChord(1, [.ctrl, .cmd])      // ⌃⌘S
-    public var recordNote = KeyChord(15, [.ctrl, .cmd])         // ⌃⌘R: start or stop a note
+    /// ⌃⌘R: start or stop a note. nil (no shortcut) when a settings file already uses ⌃⌘R elsewhere.
+    public var recordNote: KeyChord? = KeyChord(15, [.ctrl, .cmd])
     public init() {}
 
     // Tolerant decode, same rule as CleanupSettings: one unparseable chord must
@@ -185,12 +186,16 @@ public struct HotkeyBindings: Codable, Equatable, Sendable {
         handsFree = chord(.handsFree, handsFree)
         pasteLast = chord(.pasteLast, pasteLast)
         openScratchpad = chord(.openScratchpad, openScratchpad)
-        recordNote = chord(.recordNote, recordNote)
         runSelectedPreset = (try? c.decodeIfPresent(KeyChord.self, forKey: .runSelectedPreset)) ?? nil
+        // A file written before notes may already use ⌃⌘R. The new action never invalidates the user's
+        // own bindings: it stays unbound instead (the menu item still works).
+        if let saved = (try? c.decodeIfPresent(KeyChord.self, forKey: .recordNote)) ?? nil { recordNote = saved }
+        else if let fallback = recordNote, [pushToTalk, handsFree, pasteLast, openScratchpad, runSelectedPreset].contains(fallback) { recordNote = nil }
     }
 
     private var named: [(String, KeyChord)] {
-        [("hands-free", handsFree), ("paste last", pasteLast), ("open Scratchpad", openScratchpad), ("record a note", recordNote)]
+        [("hands-free", handsFree), ("paste last", pasteLast), ("open Scratchpad", openScratchpad)]
+            + (recordNote.map { [("record a note", $0)] } ?? [])
             + (runSelectedPreset.map { [("run selected preset", $0)] } ?? [])
     }
 
@@ -273,6 +278,9 @@ public final class HotkeyMonitor {
     /// Called on the main thread once `start()` has run (see `emit`).
     public var onEdge: ((Edge) -> Void)?
     public var onMouseEdge: ((MouseInputEdge) -> Void)?
+    /// The bound mouse button was pressed but capture admission refused it (another owner, such as a note,
+    /// holds the microphone). The press passes through; the app may explain why.
+    public var onMouseRefused: (() -> Void)?
     public var onTapStatus: ((InputTapStatus) -> Void)?
     private let inputAuthority: PhysicalInputAuthority
     private let captureAdmission: CaptureAdmission
@@ -530,7 +538,7 @@ public final class HotkeyMonitor {
             emit(.openScratchpad)
             return true
         }
-        if bindings.recordNote.matches(keyCode, modifiers) {
+        if bindings.recordNote?.matches(keyCode, modifiers) == true {
             emit(.toggleNote)
             return true
         }
@@ -604,8 +612,12 @@ public final class HotkeyMonitor {
         let suspension = Self.suspensionSnapshot
         let authority = inputAuthority.snapshot
         guard mouseBinding?.buttonNumber == button, activeMouse == nil, session == .idle,
-              tapStatusValue == .ready, !suspension.suspended, admission.allowed,
+              tapStatusValue == .ready, !suspension.suspended,
               authority.allowsMouse else { return false }
+        guard admission.allowed else {
+            if deliversOnMain { enqueueOnMain { [self] in onMouseRefused?() } } else { onMouseRefused?() }
+            return false
+        }
         let press = MousePress(button: button, at: time, tracksPhysicalState: buttonState(button) == .down,
                                inputEpoch: authority.epoch, admissionRevision: admission.revision,
                                suspensionRevision: suspension.revision)

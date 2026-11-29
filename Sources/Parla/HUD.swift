@@ -441,8 +441,7 @@ final class HUD: @unchecked Sendable {
             // No timer here: the note controls repaint once a second.
             dot.isHidden = false
             waveform.isHidden = true
-            let seconds = max(0, Int(elapsed))
-            label.stringValue = String(format: "%d:%02d", seconds / 60, seconds % 60) + "  " + sources
+            label.stringValue = Self.noteRecordingText(elapsed: elapsed, sources: sources)
             showNoteButton("Stop", accessibility: "Stop and save", action: onNoteStop)
             panel.orderFrontRegardless()
         case .noteNotice(let text):
@@ -465,6 +464,14 @@ final class HUD: @unchecked Sendable {
             panel.orderFrontRegardless()
             scheduleHide(after: 6)
         }
+    }
+
+    /// Shown before capture begins (an earlier note's processing is letting go): no time yet.
+    static let noteStarting = "Starting"
+    static func noteRecordingText(elapsed: TimeInterval, sources: String) -> String {
+        guard sources != noteStarting else { return sources }
+        let seconds = max(0, Int(elapsed))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60) + "  " + sources
     }
 
     private func showNoteButton(_ title: String, accessibility: String, action: @escaping () -> Void) {
