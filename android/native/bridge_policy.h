@@ -51,13 +51,16 @@ inline std::pair<long, long> speech_bounds(const float* s, long n) {
     constexpr long frame = 320;
     const long frames = n / frame;
     if (frames < 10) return {0, 0};
+    // Remove the recording's constant offset only (common in raw or imported PCM), so it can't lift the floor and hide
+    // quiet speech. Drift or a low hum still counts as background: a loud one falls back to the whole clip below.
+    double dc = 0;
+    for (long i = 0; i < frames * frame; ++i) dc += s[i];
+    dc /= double(frames * frame);
     std::vector<float> rms(frames);
     for (long f = 0; f < frames; ++f) {
-        // AC energy only: a DC offset (common in raw or imported PCM) would lift the floor and hide quiet speech.
-        double sum = 0, sq = 0;
-        for (long k = 0; k < frame; ++k) { const double v = s[f * frame + k]; sum += v; sq += v * v; }
-        const double mean = sum / frame;
-        rms[f] = float(std::sqrt(std::max(0.0, sq / frame - mean * mean)));
+        double sq = 0;
+        for (long k = 0; k < frame; ++k) { const double v = s[f * frame + k] - dc; sq += v * v; }
+        rms[f] = float(std::sqrt(sq / frame));
     }
     auto sorted = rms;
     std::sort(sorted.begin(), sorted.end());

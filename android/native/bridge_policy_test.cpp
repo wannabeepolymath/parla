@@ -131,6 +131,10 @@ int main() {
         const auto dw = parla::window_for(shifted.data(), long(shifted.size()));
         assert(dw.begin == mw.begin && dw.end == mw.end && dw.audio_ctx == mw.audio_ctx);
     }
+    // A loud low hum (5 Hz, 0.05) under the same speech is a loud floor: whole clip, full window.
+    auto hum = mixed; for (size_t i = 0; i < hum.size(); ++i) hum[i] += 0.05f * std::sin(2.0f * 3.14159265f * 5.0f * float(i) / 16000.0f);
+    const auto hw = parla::window_for(hum.data(), long(hum.size()));
+    assert(hw.begin == 0 && hw.end == long(hum.size()) && hw.audio_ctx == 0);
     // A lone noise frame after the phrase (well above the floor, but 20 ms) does not stop the trim.
     auto blip = phrase; for (long i = 16000L * 13; i < 16000L * 13 + 320; ++i) blip[size_t(i)] += 0.01f * std::sin(i * 0.05f);
     assert(parla::speech_span(blip.data(), long(blip.size())) == span);
