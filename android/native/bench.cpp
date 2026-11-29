@@ -114,9 +114,9 @@ int main(int argc, char **argv) {
         for (int r = 0; r < runs; ++r) {
             const auto t0 = std::chrono::steady_clock::now();
             if (!ctx) { ctx = parla::load_context(model, !perState); fellBack = 0; }
+            if (!ctx) { fprintf(stderr, "model load failed\n"); return 1; }
             whisper_state *state = perState ? whisper_init_state(ctx) : nullptr;
             if (perState && !state) { fprintf(stderr, "state init failed\n"); return 1; }
-            if (!ctx) { fprintf(stderr, "model load failed\n"); return 1; }
             const double load = since(t0);
             auto p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
             p.n_threads = threads; p.no_timestamps = !parla::decode_timestamps(false, long(samples.size()));
