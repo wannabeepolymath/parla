@@ -51,7 +51,7 @@ import kotlinx.coroutines.*
                     error = "Checking model…"
                     try {
                         NativeTasks.run { ModelCatalog.verify(manager.file(model),model) }
-                        if(store.update { it.copy(settings = it.settings.copy(localModel = model.id)) }) error = "Model selected" else error = "Selection was not saved"
+                        if(store.selectModel(model.id)) error = "Model selected" else error = "Selection was not saved"
                     } catch(e: Exception) { error = "Could not update this model. Check storage or download it again." }
                 } },enabled = installed && !state.active) { Text("Select") }
                 TextButton(onClick = { scope.launch { try { manager.delete(model); revision++ } catch(e: Exception) { error = "Could not update this model. Check storage or download it again." } } },enabled = installed && !state.active) { Text("Delete") }
@@ -77,7 +77,7 @@ import kotlinx.coroutines.*
                 val resolver = context.contentResolver
                 val name = resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null }.orEmpty()
                 manager.importModel(name) { resolver.openInputStream(uri) ?: error("Couldn’t open the file. Choose it again.") }
-                if(store.update { it.copy(settings = it.settings.copy(localModel = SpeechModel.IMPORTED_ID)) }) "Model imported and selected. Parla checked its format, not its source." else "Model imported. Selection was not saved."
+                if(store.selectModel(SpeechModel.IMPORTED_ID)) "Model imported and selected. Parla checked its format, not its source." else "Model imported. Selection was not saved."
             } catch(c: CancellationException) { "Import canceled. Any earlier model is kept." }
             catch(e: Exception) { e.message?.take(200) ?: "Could not import this file. Any earlier model is kept." }
             finally { job = null })
@@ -88,7 +88,7 @@ import kotlinx.coroutines.*
     imported?.let { m ->
         Text("${m.name} · ${fileSizeLabel(m.bytes)} · ${if(settings.localModel == SpeechModel.IMPORTED_ID) "Selected" else "Not selected"} · Not verified")
         Row {
-            TextButton(onClick = { report(if(store.update { it.copy(settings = it.settings.copy(localModel = SpeechModel.IMPORTED_ID)) }) "Imported model selected" else "Selection was not saved") },enabled = job == null) { Text("Select") }
+            TextButton(onClick = { report(if(store.selectModel(SpeechModel.IMPORTED_ID)) "Imported model selected" else "Selection was not saved") },enabled = job == null) { Text("Select") }
             TextButton(onClick = { scope.launch { report(try { manager.deleteImported(); "Imported model deleted. Select another model to dictate." } catch(e: Exception) { e.message ?: "Could not delete the imported model." }) } },enabled = job == null) { Text("Delete") }
         }
     }

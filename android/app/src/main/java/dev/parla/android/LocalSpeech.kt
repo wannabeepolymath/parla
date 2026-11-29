@@ -172,8 +172,10 @@ internal object ResidentSpeech {
     }
     /** Call on the native executor (every [ModelCatalog.forget] site is). */
     fun release() { native?.unload() }
-    /** From any thread: queued behind in-flight native work. */
-    fun releaseLater() { if(native != null) NativeTasks.submit { release() } }
+    /** From any thread: queued behind in-flight native work, so a release during a (first) load frees it on return. */
+    fun releaseLater() = NativeTasks.submit { release() }
+    /** A different speech model was selected: bridge.cpp keeps one context, so free the previous one now. */
+    fun selected(before: String, after: String) { if(before != after) releaseLater() }
     /** onTrimMemory: real pressure only. UI_HIDDEN fires whenever parla's screen leaves; dictation then happens elsewhere. */
     fun releaseOnTrim(level: Int) = level >= 10 /* TRIM_MEMORY_RUNNING_LOW */ && level != 20 /* TRIM_MEMORY_UI_HIDDEN */
 }

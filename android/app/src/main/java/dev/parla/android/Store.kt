@@ -28,6 +28,11 @@ class Store private constructor(context: Context) {
         return saved
     }
     fun update(transform: (LocalData) -> LocalData) = local.update { NearbyText.prune(transform(it)) }
+    /** Selects the default speech model; a change frees the resident one (it is not used until reselected). */
+    fun selectModel(id: String): Boolean {
+        val before = data.value.settings.localModel
+        return update { it.copy(settings = it.settings.copy(localModel = id)) }.also { if(it) ResidentSpeech.selected(before, id) }
+    }
     fun reload() = local.reload()
     fun recoverySource() = local.original()
     fun repair(json: String) = local.repair(json)
