@@ -28,7 +28,7 @@ class LocalSpeechModelTest {
         assertEquals("Hello (a) [0] (upbeat music)",TextRules.stripNonSpeech("Hello (a) [0] (upbeat music)"))
     }
     @Test fun catalogLanguagePolicyForcesEnglishAndPreservesMultilingualAutoOrPinned() {
-        for(model in ModelCatalog.all.take(2)) {
+        for(model in ModelCatalog.all.take(3)) {
             assertEquals("en",SpeechLanguagePolicy.language(model,"hi"))
             assertEquals("en",SpeechLanguagePolicy.language(model,"auto"))
         }
@@ -54,7 +54,7 @@ class LocalSpeechModelTest {
             part.writeText("<html>bad!")
             assertTrue(runCatching { ModelCatalog.verify(part,model(part.readBytes())) }.isFailure)
             assertTrue(runCatching { ModelCatalog.copyDownload((bytes+1.toByte()).inputStream(),part,m,{ false },{}) }.isFailure)
-            assertEquals(listOf(147964211L,190098681L,574041195L),ModelCatalog.all.map { it.bytes })
+            assertEquals(listOf(147964211L,81781811L,190098681L,574041195L),ModelCatalog.all.map { it.bytes })
             assertTrue(ModelCatalog.all.all { it.sha256.length == 64 })
         } finally { dir.deleteRecursively() }
     }

@@ -204,7 +204,7 @@ class ModelManager internal constructor(
     private var discardOnExit = false
     private var deleting = false
     init {
-        require(chunkBytes > 0 && catalog.size in 1..3 && catalog.map { it.id }.distinct().size == catalog.size)
+        require(chunkBytes > 0 && catalog.size in 1..4 && catalog.map { it.id }.distinct().size == catalog.size)
         require(catalog.all { Regex("[a-zA-Z0-9._-]{1,64}").matches(it.id) && it.bytes > 0 && Regex("[0-9a-f]{64}").matches(it.sha256) })
         for(m in catalog) try { storage.read(m)?.let { publish(ModelTransfer(m.id,it.offset,message = "Download interrupted. Tap Resume to continue.",paused = true)) } }
         catch(_: Exception) { publish(ModelTransfer(m.id,message = "Saved download could not be read. Any installed model is safe. Check device storage.")) }

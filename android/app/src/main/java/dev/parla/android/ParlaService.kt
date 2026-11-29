@@ -208,6 +208,7 @@ class ParlaService : Service() {
             owner.release(anchor); capturedAnchor = null; anchorOwner = null
             fail(SafeStart.PAUSED); openApp(); return
         }
+        LocalSpeech().warm(manager.file(model), model) // load overlaps recording; the final recognition queues behind it
         val previewModel = PreviewPolicy.model
         val preview = PreviewPolicy.active(settings, PreviewPolicy.device(this), manager.file(previewModel).isFile)
         val op = PendingOperation(); operation = op
@@ -364,8 +365,10 @@ class ParlaService : Service() {
         bubble = null
         mutableArmed.value = false
         stopForeground(STOP_FOREGROUND_REMOVE)
+        ResidentSpeech.releaseLater()
         super.onDestroy()
     }
+    override fun onTrimMemory(level: Int) { super.onTrimMemory(level); if (ResidentSpeech.releaseOnTrim(level)) ResidentSpeech.releaseLater() }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)

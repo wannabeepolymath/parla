@@ -22,6 +22,9 @@ data class SpeechModel(val id: String, val name: String, val bytes: Long, val sh
 object ModelCatalog {
     val all = listOf(
         SpeechModel("base.en","Base (English)",147964211,"a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"),
+        // Same Base weights quantized to 8 bits (ggerganov/whisper.cpp ggml-base.en-q8_0.bin): about half the size and
+        // CPU time with the same text on the Mac proxy's 223 clips. Optional; the default stays f16 until the phone confirms.
+        SpeechModel("base.en-q8_0","Base (English, compact)",81781811,"a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e"),
         SpeechModel("small.en-q5_1","Small (English, quantized)",190098681,"bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"),
         SpeechModel("large-v3-turbo-q5_0","Large v3 Turbo (quantized)",574041195,"394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"))
     fun verify(file: File, model: SpeechModel) {
@@ -50,7 +53,8 @@ object ModelCatalog {
         verify(file,model)
         trusted[path] = stamp
     }
-    fun forget(file: File? = null) { if(file == null) trusted.clear() else trusted.remove(file.canonicalPath) }
+    /** Also frees the resident context: every mutation or failed load lands here, on the native executor. */
+    fun forget(file: File? = null) { if(file == null) trusted.clear() else trusted.remove(file.canonicalPath); ResidentSpeech.release() }
     fun looksLikeMarkup(head: ByteArray): Boolean {
         val prefix = head.copyOf(minOf(head.size,512)).toString(Charsets.UTF_8).trim().lowercase()
         return listOf("<!doctype","<html","<head","<?xml").any { prefix.startsWith(it) }

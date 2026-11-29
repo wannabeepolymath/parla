@@ -21,6 +21,10 @@ internal interface SpeechNative {
     fun prepare(model: ByteArray): Boolean = error("Loading without audio is unavailable.")
     /** The last recognize's native init ms, whisper_full ms (-1: not reached) and the stage that threw (1 init, 2 decode, 0 none). Same serial executor. */
     fun lastTimings(): LongArray? = null
+    /** Load the model weights to stay resident, without audio (recording start). False: whisper refused the file. */
+    fun warm(model: ByteArray): Boolean = true
+    /** Free the resident weights, if any. */
+    fun unload() {}
 }
 internal object WhisperJni : SpeechNative {
     init { System.loadLibrary("parla-whisper") }
@@ -31,6 +35,8 @@ internal object WhisperJni : SpeechNative {
     external override fun recognizeTimed(token: Long, model: ByteArray, samples: FloatArray, prompt: ByteArray, language: ByteArray): ByteArray?
     external override fun prepare(model: ByteArray): Boolean
     external override fun lastTimings(): LongArray?
+    external override fun warm(model: ByteArray): Boolean
+    external override fun unload()
 }
 /** Mac RecognitionSegments.Cue: literal native segment text and whisper 1.9.1 PCM ticks (10 ms from sample zero). */
 internal data class Cue(val text: String, val start: Long, val end: Long)
@@ -116,6 +122,7 @@ internal class LocalSpeech(private val native: SpeechNative = WhisperJni, privat
                 } catch(t: Throwable) { threw = true; ModelCatalog.forget(model); throw t } // a failed load re-verifies next time
                 finally {
                     safeStart?.end(mark, resolve = !draft)
+                    ResidentSpeech.used(native)
                     timing?.let { t -> native.lastTimings()?.takeIf { it.size == 3 }?.let { (load, decode, failed) ->
                         fun outcome(stage: Long) = when { threw && failed == stage -> TimingOutcome.failed; revoked.get() -> TimingOutcome.canceled; else -> TimingOutcome.ok }
                         if(load >= 0) t.duration(TimingStage.model_load, load, outcome(1))
@@ -130,7 +137,47 @@ internal class LocalSpeech(private val native: SpeechNative = WhisperJni, privat
             finally { native.release(token) }
         }
     }
+    /**
+     * Recording start: verify (once) and load the resident context on the native executor, so the final
+     * recognition queued behind it finds the model loaded. Best effort: any refusal leaves it to recognition.
+     */
+    fun warm(model: File, catalog: SpeechModel) = nativeSubmit {
+        try {
+            ModelCatalog.verifyOnce(model, catalog)
+            // A load is native work: marked like any other. resolve = false: a load returning proves nothing about decode.
+            val mark = safeStart?.begin(catalog)
+            try { if(!native.warm(model.absolutePath.toByteArray(Charsets.UTF_8))) ModelCatalog.forget(model) }
+            catch(t: Throwable) { ModelCatalog.forget(model); throw t }
+            finally { safeStart?.end(mark, resolve = false) }
+            ResidentSpeech.used(native)
+        } catch(_: Throwable) {}
+    }
     private fun nativeSubmit(work: () -> Unit) = NativeTasks.submit(work)
+}
+/**
+ * The resident whisper context's lifetime (bridge.cpp holds it). Released after [IDLE_MS] without use, on memory
+ * pressure and on every model mutation ([ModelCatalog.forget]). All releases run on the native executor.
+ * ponytail: one fixed idle window; tune [IDLE_MS] from device memory evidence if phones evict the service.
+ */
+internal object ResidentSpeech {
+    const val IDLE_MS = 180_000L
+    @Volatile private var native: SpeechNative? = null // null until native work ran: JVM-only callers never load it
+    private val uses = java.util.concurrent.atomic.AtomicLong()
+    private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r,"parla-resident").apply { isDaemon = true } }
+    /** After each native return: (re)start the idle window. */
+    fun used(n: SpeechNative) {
+        native = n
+        val use = uses.incrementAndGet()
+        timer.schedule({ NativeTasks.submit { if(uses.get() == use) n.unload() } }, IDLE_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+    /** Call on the native executor (every [ModelCatalog.forget] site is). */
+    fun release() { native?.unload() }
+    /** From any thread: queued behind in-flight native work, so a release during a (first) load frees it on return. */
+    fun releaseLater() = NativeTasks.submit { release() }
+    /** A different speech model was selected: bridge.cpp keeps one context, so free the previous one now. */
+    fun selected(before: String, after: String) { if(before != after) releaseLater() }
+    /** onTrimMemory: real pressure only. UI_HIDDEN fires whenever parla's screen leaves; dictation then happens elsewhere. */
+    fun releaseOnTrim(level: Int) = level >= 10 /* TRIM_MEMORY_RUNNING_LOW */ && level != 20 /* TRIM_MEMORY_UI_HIDDEN */
 }
 // Shared executor for all real native work and destructive model operations.
 internal object NativeTasks {
@@ -193,7 +240,7 @@ internal object WavInput {
 
 internal object SpeechLanguagePolicy {
     fun language(model: SpeechModel, requested: String): String = when {
-        model.id in setOf("base.en","small.en-q5_1") -> "en"
+        model.id in setOf("base.en","base.en-q8_0","small.en-q5_1") -> "en"
         requested in SpeechLanguages.codes -> requested
         else -> "auto"
     }
