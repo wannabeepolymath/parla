@@ -42,6 +42,12 @@ public struct CleanupSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// What a note records: the microphone, or the microphone plus one remembered app.
+public enum NotesSource: Codable, Equatable, Sendable {
+    case microphone
+    case application(bundleID: String, label: String)
+}
+
 public struct Settings: Codable, Equatable, Sendable {
     /// One-shot physical event metadata; excluded from Codable and stripped by Session.
     public var physicalSurroundingTextGrant: SurroundingTextGrant? = nil
@@ -130,12 +136,15 @@ public struct Settings: Codable, Equatable, Sendable {
     // all); the decoder below reads a *missing* key as completed, so nobody who
     // already has a settings.json is ever sent through onboarding.
     public var onboardingCompleted: Bool = false
+    /// When the one-time recording acknowledgement was accepted (S1). nil asks again.
+    public var notesAcknowledgedAt: Date? = nil
+    public var notesSource: NotesSource = .microphone
     public init() {}
 
     // Tolerant decode: missing keys fall back to defaults so adding fields
     // never resets a user's settings.json. Encoding explicitly excludes credentials.
     private enum CodingKeys: String, CodingKey {
-        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted
+        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted, notesAcknowledgedAt, notesSource
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -182,6 +191,8 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(hotkeys, forKey: .hotkeys)
         try c.encodeIfPresent(mouseBinding, forKey: .mouseBinding)
         try c.encodeIfPresent(onboardingCompleted, forKey: .onboardingCompleted)
+        try c.encodeIfPresent(notesAcknowledgedAt, forKey: .notesAcknowledgedAt)
+        try c.encode(notesSource, forKey: .notesSource)
     }
 
     public init(from decoder: Decoder) throws {
@@ -247,6 +258,8 @@ public struct Settings: Codable, Equatable, Sendable {
         // Not `?? onboardingCompleted`: we only get here because a settings.json
         // exists, and an existing user must not be interrupted by a first-run flow.
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? true
+        notesAcknowledgedAt = try? c.decodeIfPresent(Date.self, forKey: .notesAcknowledgedAt)
+        notesSource = ((try? c.decodeIfPresent(NotesSource.self, forKey: .notesSource)) ?? nil) ?? .microphone
     }
 }
 

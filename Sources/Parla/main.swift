@@ -11,7 +11,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let audioImport = AudioImportOwner()
     let savedImports = SavedAudioImportOwner(root: SavedAudioImportOwner.defaultRoot)
     let meetingHub = MainActor.assumeIsolated { MeetingHubController() }
-    private var meetingIndicatorObserver: AnyCancellable?
+    private var meetingIndicatorObserver: AnyCancellable?, activeNoteObserver: AnyCancellable?
+    lazy var noteControls: NoteControls = MainActor.assumeIsolated {
+        let hub = meetingHub
+        let controls = NoteControls(store: store, port: .init(
+            start: { hub.startNote(source: $0, continuing: $1) }, stop: { hub.stopNote() },
+            recording: { hub.model.stoppingAvailable }, choice: { hub.sourceChoice }, message: { hub.model.message },
+            applications: { hub.discoverApplications().filter(\.valid) }))
+        controls.acknowledge = { reply in
+            NSApp.activate(ignoringOtherApps: true) // accessory app: the alert would open behind
+            let alert = NSAlert()
+            alert.messageText = "Everyone in this meeting knows it's being recorded"
+            alert.addButton(withTitle: "Record"); alert.addButton(withTitle: "Cancel")
+            reply(alert.runModal() == .alertFirstButtonReturn)
+        }
+        controls.show = { [weak self] in self?.hud.show($0) }
+        controls.hide = { [weak self] in self?.hud.hide() }
+        return controls
+    }
     private var meetingRecording = false
     private var meetingAppleObserver: AnyCancellable?, meetingParakeetObserver: AnyCancellable?
     override init() {
@@ -94,6 +111,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             core.onSourceEnded = { hub?.applicationSourceInvalidated(attempt.consent) }
             return .injected(MeetingSelectedApplicationCapture(binding:attempt.binding,core:.live(core),enabled:true).port)
         }))
+        meetingHub.onNoteEvent = { [weak self] event in MainActor.assumeIsolated { self?.noteControls.handle(event) } }
+        activeNoteObserver = meetingHub.$activeNote.sink { [weak self] value in
+            if value == nil { MainActor.assumeIsolated { self?.noteControls.ended() } }
+        }
+        hud.onNoteStop = { [weak hub = meetingHub] in MainActor.assumeIsolated { hub?.stopNote() } }
+        // ponytail: opens the Notes page; selecting `noteControls.lastSaved` there is lane 07's.
+        hud.onNoteOpen = { [weak self] in
+            guard let self else { return }
+            self.templates.cancel("Form canceled."); self.hubModel.requestedPage = .meetings; self.hubController.show()
+        }
         meetingIndicatorObserver = meetingHub.$model.sink { [weak self] model in
             guard let self else { return }
             let active = model.stoppingAvailable
@@ -901,6 +928,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.pasteWhenModifiersClear(text)
             case .openScratchpad:
                 MainActor.assumeIsolated { self.scratchpad.show() }
+            case .toggleNote:
+                MainActor.assumeIsolated { self.noteControls.toggle() }
             case .dismiss:
                 self.hud.dismiss()
             }
@@ -915,6 +944,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shared guarded physical start preparation; mouse chooses ordinary hold
     /// dictation, keyboard retains shift/selection command semantics.
     func preparePhysicalStart(command: Bool) -> DictationSession.Event? {
+        // S3: one microphone owner. Refused first, so no dictation pill replaces the note's.
+        if MainActor.assumeIsolated({ noteControls.refuseDictation() }) { return nil }
         if !command, let reason = MainActor.assumeIsolated({ localCleanupAdmission.ordinaryBusyReason }) {
             hud.show(.notice(reason)); return nil
         }
@@ -1163,10 +1194,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// store.lastError reflects the most recent load() — refreshed at launch, and on
     /// any dictation or menu open that finds settings.json changed.
     private func showMeetingIndicator() {
-        statusItem.button?.image = NSImage(systemSymbolName:"record.circle.fill",accessibilityDescription:"Meeting recording active")
+        statusItem.button?.image = NSImage(systemSymbolName:"record.circle.fill",accessibilityDescription:"Note recording active")
         statusItem.button?.contentTintColor = .systemRed
         statusItem.button?.title = " Recording"
-        statusItem.button?.toolTip = "Parla is recording a meeting. Open Meetings to stop."
+        statusItem.button?.toolTip = "Parla is recording a note. Use Stop and save in this menu to stop."
     }
     func showIdle() {
         if meetingRecording { showMeetingIndicator(); return }
@@ -1361,5 +1392,126 @@ app.run()
     func release() {
         let acquired = releases; releases = []
         for release in acquired.reversed() {release()}
+    }
+}
+
+/// Lane 03: start and stop a note from the shortcut, menu bar or pill. It drives the meeting
+/// controller only through `startNote`/`stopNote` and its events, and paints the note pill.
+@MainActor final class NoteControls {
+    typealias Choice = MeetingHubController.SourceChoice
+    struct Port {
+        let start: (Choice, UUID?) -> UUID?
+        let stop: () -> Void
+        /// The controller is capturing (a start made elsewhere, such as the Notes page, counts).
+        let recording: () -> Bool
+        let choice: () -> Choice
+        let message: () -> String?
+        let applications: () -> [MeetingHubController.ApplicationSnapshot]
+    }
+    private let store: SettingsStore, port: Port
+    /// Shows "Everyone in this meeting knows it's being recorded" with Record and Cancel (S1: first start only).
+    var acknowledge: (@escaping (Bool) -> Void) -> Void = { $0(false) }
+    var show: (HUDState) -> Void = { _ in }
+    var hide: () -> Void = {}
+    /// Monotonic, display only.
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// The note this pill is showing as recording; nil once it stops.
+    private(set) var note: UUID? { didSet { if (note == nil) != (oldValue == nil) { retime() } } }
+    private(set) var lastSaved: UUID?
+    private var since: TimeInterval?, sources = "", notice: (text: String, until: TimeInterval)?
+    private var timer: Timer?
+    init(store: SettingsStore, port: Port) { self.store = store; self.port = port }
+
+    var recording: Bool { note != nil || port.recording() }
+
+    func toggle() {
+        if recording { port.stop(); return }
+        guard store.load().notesAcknowledgedAt == nil else { begin(); return }
+        acknowledge { [weak self] accepted in
+            guard let self, accepted else { return }
+            var settings = self.store.load(); settings.notesAcknowledgedAt = Date()
+            _ = try? self.store.save(settings) // a failed save only means the next start asks again
+            self.begin()
+        }
+    }
+
+    /// S3: dictation is refused while a note records, and the note pill stays.
+    func refuseDictation() -> Bool {
+        guard recording else { return false }
+        say("Dictation is off while a note is recording."); return true
+    }
+
+    func handle(_ event: MeetingHubController.NoteEvent) {
+        switch event {
+        case .started(let id, _):
+            note = id; since = now(); sources = Self.label(port.choice()); render()
+        case .stopped(let id, let reason):
+            note = nil; lastSaved = id
+            switch reason {
+            case .frameCeiling, .slotExhaustion: // S4: one store's limit; continue in a linked note, no new acknowledgement
+                if resume(port.choice(), after: id) { say("Recording limit reached. Continuing in a new note.") }
+                else { show(.noteNotice("Recording stopped at its limit. Saved.")) }
+            // ponytail: .headroom is the only space-shaped reason; no store path sets it yet, so this rarely shows.
+            case .headroom: show(.noteNotice("Disk is full. Recording stopped. Saved."))
+            default: show(.noteSaved(title: ""))
+            }
+        case .sourceLost(let id, let label):
+            // Already saved. Continue with the mic alone; the remembered source is untouched.
+            if resume(.microphone, after: id) { say("\(label) audio stopped. Continuing with your mic in a new note.") }
+        case .sourceRefused(let label):
+            if resume(.microphone, after: nil) { say("Parla can't record \(label)'s audio. Recording your mic only.") }
+            else { show(.noteNotice(port.message() ?? Self.cannotStart)) }
+        }
+    }
+
+    /// The controller dropped its active note. A start that never captured leaves no note: say why.
+    func ended() {
+        guard note != nil else { return }
+        let captured = since != nil
+        note = nil
+        if captured { hide() } else { show(.noteNotice(port.message() ?? Self.cannotStart)) }
+    }
+
+    func tick() { render() }
+
+    private static let cannotStart = "Recording can't start right now. Try again in a moment."
+    private static func label(_ choice: Choice) -> String {
+        if case .selectedApplication(let app) = choice { return "Mic and \(app.label)" }
+        return "Mic"
+    }
+
+    private func begin() {
+        var choice = Choice.microphone, fallback: String?
+        if case .application(let bundleID, let label) = store.load().notesSource {
+            // Remembered, never guessed: the same app if it is running, else the mic alone.
+            if let app = port.applications().first(where: { $0.bundleID == bundleID }) { choice = .selectedApplication(app) }
+            else { fallback = "\(label) isn't running. Recording your mic only." }
+        }
+        guard resume(choice, after: nil) else { show(.noteNotice(port.message() ?? Self.cannotStart)); return }
+        if let fallback { say(fallback) } else { render() }
+    }
+
+    private func resume(_ choice: Choice, after previous: UUID?) -> Bool {
+        guard let id = port.start(choice, previous) else { return false }
+        note = id; since = nil; notice = nil; return true
+    }
+
+    private func say(_ text: String) {
+        guard note != nil else { show(.noteNotice(text)); return }
+        notice = (text, now() + 6); render()
+    }
+
+    private func render() {
+        guard note != nil else { return }
+        if let notice, now() < notice.until { show(.noteNotice(notice.text)); return }
+        notice = nil
+        // Waiting for an earlier note's processing to let go reads "Starting".
+        show(.noteRecording(elapsed: since.map { now() - $0 } ?? 0, sources: since == nil ? "Starting" : sources))
+    }
+
+    private func retime() {
+        timer?.invalidate(); timer = nil
+        guard note != nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
     }
 }

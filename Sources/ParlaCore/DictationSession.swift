@@ -23,6 +23,12 @@ public enum HUDState: Equatable, Sendable {
     case cancelled      // dictation aborted (key pressed while fn held)
     case error(String)
     case notice(String) // informational, no ⚠️ ("You're up to date")
+    /// A note is recording: red dot, elapsed time, sources ("Mic and Zoom"), Stop.
+    case noteRecording(elapsed: TimeInterval, sources: String)
+    /// Amber, two lines; the pill returns to `.noteRecording` after 6 s.
+    case noteNotice(String)
+    /// Green "Note saved" with Open.
+    case noteSaved(title: String)
 }
 
 public enum MenuBarState: Equatable, Sendable { case idle, recording, busy, warning }

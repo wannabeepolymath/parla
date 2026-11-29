@@ -417,6 +417,45 @@ final class HotkeyTests: XCTestCase {
         XCTAssertEqual(out, [.openScratchpad])
     }
 
+    // MARK: record a note (⌃⌘R)
+
+    func testRecordNoteChordEmitsToggleNoteWhenIdle() {
+        var out: [HotkeyMonitor.Edge] = []
+        let m = monitor(&out)
+        XCTAssertTrue(m.keyDown(keyCode: 15, modifiers: [.ctrl, .cmd], at: 0))
+        XCTAssertEqual(out, [.toggleNote])
+    }
+
+    func testRecordNoteChordEmitsToggleNoteWhileNoteRecording() {
+        var out: [HotkeyMonitor.Edge] = []
+        let admission = CaptureAdmission()
+        let lease = admission.acquire(.meeting)
+        XCTAssertNotNil(lease)
+        let m = HotkeyMonitor(store: SettingsStore(url: URL(fileURLWithPath: "/dev/null/parla-tests"), credentials: testCredentialStore()),
+                              captureAdmission: admission)
+        m.onEdge = { out.append($0) }
+        m.keyIsPhysicallyDown = { _ in false }
+        XCTAssertTrue(m.keyDown(keyCode: 15, modifiers: [.ctrl, .cmd], at: 0))
+        XCTAssertEqual(out, [.toggleNote])
+    }
+
+    func testRecordNoteChordIgnoredWhileDictating() {
+        var out: [HotkeyMonitor.Edge] = []
+        let m = monitor(&out)
+        m.handle(keyCode: 63, modifiers: [.fn], at: 0)
+        XCTAssertFalse(m.keyDown(keyCode: 15, modifiers: [.ctrl, .cmd], at: 0.3)) // passes through
+        XCTAssertFalse(out.contains(.toggleNote))
+        XCTAssertEqual(out, [.down(command: false), .cancel])
+    }
+
+    func testBindingsDecodeWithoutRecordNoteUsesDefault() throws {
+        let json = #"{"hotkeys": {"pasteLast": "ctrl+cmd+v", "openScratchpad": "ctrl+cmd+s"}}"#
+        let s = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+        XCTAssertEqual(s.hotkeys.recordNote, KeyChord(15, [.ctrl, .cmd]))
+        XCTAssertEqual(Settings().hotkeys.recordNote, KeyChord(15, [.ctrl, .cmd]))
+        XCTAssertNil(s.hotkeys.problem())
+    }
+
     func testPlainCmdVIgnored() {
         var out: [HotkeyMonitor.Edge] = []
         let m = monitor(&out)

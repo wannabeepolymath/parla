@@ -170,6 +170,7 @@ public struct HotkeyBindings: Codable, Equatable, Sendable {
     public var pasteLast = KeyChord(9, [.ctrl, .cmd])           // ⌃⌘V
     public var runSelectedPreset: KeyChord? = nil
     public var openScratchpad = KeyChord(1, [.ctrl, .cmd])      // ⌃⌘S
+    public var recordNote = KeyChord(15, [.ctrl, .cmd])         // ⌃⌘R: start or stop a note
     public init() {}
 
     // Tolerant decode, same rule as CleanupSettings: one unparseable chord must
@@ -184,11 +185,12 @@ public struct HotkeyBindings: Codable, Equatable, Sendable {
         handsFree = chord(.handsFree, handsFree)
         pasteLast = chord(.pasteLast, pasteLast)
         openScratchpad = chord(.openScratchpad, openScratchpad)
+        recordNote = chord(.recordNote, recordNote)
         runSelectedPreset = (try? c.decodeIfPresent(KeyChord.self, forKey: .runSelectedPreset)) ?? nil
     }
 
     private var named: [(String, KeyChord)] {
-        [("hands-free", handsFree), ("paste last", pasteLast), ("open Scratchpad", openScratchpad)]
+        [("hands-free", handsFree), ("paste last", pasteLast), ("open Scratchpad", openScratchpad), ("record a note", recordNote)]
             + (runSelectedPreset.map { [("run selected preset", $0)] } ?? [])
     }
 
@@ -263,6 +265,8 @@ public final class HotkeyMonitor {
         /// ⌃⌘S while idle: open the scratchpad.
         case runSelectedPreset
         case openScratchpad
+        /// ⌃⌘R while idle: start a note, or stop the one recording.
+        case toggleNote
         /// Esc while idle: dismiss the HUD toast.
         case dismiss
     }
@@ -524,6 +528,10 @@ public final class HotkeyMonitor {
         }
         if bindings.openScratchpad.matches(keyCode, modifiers) {
             emit(.openScratchpad)
+            return true
+        }
+        if bindings.recordNote.matches(keyCode, modifiers) {
+            emit(.toggleNote)
             return true
         }
         if bindings.runSelectedPreset?.matches(keyCode, modifiers) == true {

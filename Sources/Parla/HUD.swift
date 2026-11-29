@@ -18,6 +18,10 @@ final class HUD: @unchecked Sendable {
     private var hideItem: DispatchWorkItem?
     var canceledCaptureActions: CanceledCaptureHUDActions?
     var onCanceledCaptureDismiss: () -> Void = {}
+    /// The note pill's one control: Stop while recording, Open once saved.
+    var onNoteStop: () -> Void = {}
+    var onNoteOpen: () -> Void = {}
+    private let noteButton = HUDActionButton(frame: .zero)
     private var canceledCaptureView: CanceledCaptureView = .empty
     private var undoButton = CanceledCaptureButton(title: "Undo", target: nil, action: nil)
     private var copyButton = CanceledCaptureButton(title: "Copy", target: nil, action: nil)
@@ -196,6 +200,9 @@ final class HUD: @unchecked Sendable {
         pill.addSubview(label)
 
         installCanceledCaptureButtons()
+        noteButton.bezelStyle = .rounded; noteButton.isHidden = true
+        noteButton.frame = NSRect(x: 196, y: 8, width: 58, height: 28)
+        pill.addSubview(noteButton)
         canceledPreview.textColor = .white; canceledPreview.font = .systemFont(ofSize: 13)
         canceledPreview.maximumNumberOfLines = 7; canceledPreview.lineBreakMode = .byTruncatingTail
         canceledPreview.isSelectable = false; canceledPreview.isHidden = true
@@ -250,6 +257,7 @@ final class HUD: @unchecked Sendable {
         dot.isHidden = true
         waveform.isHidden = true
         label.isHidden = true
+        noteButton.isHidden = true
         let target = (screen ?? currentScreen()).map { dockOrigin(idle: true, on: $0) }
         let frame = idlePillFrame(for: dockEdge)
         let radius = min(idleBarSize.width, idleBarSize.height) / 2
@@ -314,9 +322,22 @@ final class HUD: @unchecked Sendable {
         case .speculativePreview where !isIdle: break
         default: expand()
         }
+        noteButton.isHidden = true
+        label.usesSingleLineMode = true; label.maximumNumberOfLines = 1
+        label.font = .systemFont(ofSize: 13, weight: .medium); label.setAccessibilityLabel(nil)
+        let coral = NSColor(srgbRed: 0.933, green: 0.416, blue: 0.416, alpha: 1)
+        switch state {
+        case .noteNotice: dot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+        case .noteSaved: dot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+        default: dot.layer?.backgroundColor = coral.cgColor
+        }
         switch state {
         case .listening, .handsFree:
             label.frame = NSRect(x: 158, y: 12, width: 92, height: 20)
+        case .noteRecording, .noteSaved:
+            label.frame = NSRect(x: 30, y: 12, width: 160, height: 20)
+        case .noteNotice:
+            label.frame = NSRect(x: 30, y: 4, width: 222, height: 36)
         case .preview, .speculativePreview:
             // Waveform out, dot stays: the moving text is the liveness cue, but
             // the pill must still read as recording. Room left for the dot.
@@ -332,7 +353,7 @@ final class HUD: @unchecked Sendable {
             label.lineBreakMode = .byTruncatingTail
         }
         switch state {
-        case .listening, .handsFree, .transcribing, .polishing, .speculativePreview: showingToast = false
+        case .listening, .handsFree, .transcribing, .polishing, .speculativePreview, .noteRecording: showingToast = false
         default: showingToast = true
         }
         switch state {
@@ -416,7 +437,39 @@ final class HUD: @unchecked Sendable {
             label.stringValue = msg
             panel.orderFrontRegardless()
             scheduleHide()
+        case .noteRecording(let elapsed, let sources):
+            // No timer here: the note controls repaint once a second.
+            dot.isHidden = false
+            waveform.isHidden = true
+            let seconds = max(0, Int(elapsed))
+            label.stringValue = String(format: "%d:%02d", seconds / 60, seconds % 60) + "  " + sources
+            showNoteButton("Stop", accessibility: "Stop and save", action: onNoteStop)
+            panel.orderFrontRegardless()
+        case .noteNotice(let text):
+            dot.isHidden = false
+            waveform.isHidden = true
+            // Two lines: the first sentence, then the rest.
+            label.usesSingleLineMode = false; label.maximumNumberOfLines = 2
+            label.font = .systemFont(ofSize: 11, weight: .medium)
+            if let cut = text.range(of: ". "), cut.upperBound < text.endIndex {
+                label.stringValue = text[..<cut.lowerBound] + ".\n" + text[cut.upperBound...]
+            } else { label.stringValue = text }
+            panel.orderFrontRegardless()
+            scheduleHide(after: 6)
+        case .noteSaved(let title):
+            dot.isHidden = false
+            waveform.isHidden = true
+            label.stringValue = "Note saved"
+            label.setAccessibilityLabel(title.isEmpty ? "Note saved" : "Note saved: \(title)")
+            showNoteButton("Open", accessibility: "Open the note", action: onNoteOpen)
+            panel.orderFrontRegardless()
+            scheduleHide(after: 6)
         }
+    }
+
+    private func showNoteButton(_ title: String, accessibility: String, action: @escaping () -> Void) {
+        noteButton.title = title; noteButton.setAccessibilityLabel(accessibility)
+        noteButton.handler = action; noteButton.isHidden = false
     }
 
     func push(level: Float) { waveform.push(level: level) }
@@ -435,10 +488,10 @@ final class HUD: @unchecked Sendable {
         settle()
     }
 
-    private func scheduleHide() {
+    private func scheduleHide(after delay: TimeInterval = 1.2) {
         let item = DispatchWorkItem { [weak self] in self?.settle() }
         hideItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     /// Panel origin that docks the pill to `dockEdge` at `dockOffset` along it,
@@ -572,6 +625,15 @@ final class DraggablePill: NSView {
 }
 
 private func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { min(hi, max(lo, v)) }
+
+/// A pill button that runs a closure; HUD is not an NSObject, so it can't be the target.
+final class HUDActionButton: NSButton {
+    var handler: () -> Void = {}
+    override init(frame: NSRect) { super.init(frame: frame); target = self; action = #selector(fire) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } // the pill's panel never becomes key
+    @objc private func fire() { handler() }
+}
 
 /// Draws the last ~30 pushed levels as centered vertical bars. No timers —
 /// motion comes only from real pushed values.
