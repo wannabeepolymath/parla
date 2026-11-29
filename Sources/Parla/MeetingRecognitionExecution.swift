@@ -102,7 +102,7 @@ import ParlaCore
             let result = try await FileRecognitionBatch.runResult(request:job.context.configuration.request,operation:job.operation,
                 samples:{ try ImportedAudio.decode(job.bytes,canceled:{!current()}).samples },
                 validate:{ guard authorize(),awaitAuthority(job) else { throw CancellationError() } },active:current,authorize:authorize,
-                rawOnly:true,timed:job.context.configuration.request.selection.engine == .whisper,typedNoSpeech:true,timedFallback:true,enter:enter,load:load)
+                rawOnly:true,timed:job.context.configuration.request.selection.engine == .whisper,typedNoSpeech:true,timedWhenSupported:true,enter:enter,load:load)
             guard authorize(),result.raw.utf8.count <= 65_536 else { throw MeetingSession.Failure.bounds }
             job.put(.success((Data(result.raw.utf8),result.observedIdentity)),segments:result.segments)
         } catch { job.put(.failure(error)) }

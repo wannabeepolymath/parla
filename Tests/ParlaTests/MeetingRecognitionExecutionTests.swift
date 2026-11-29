@@ -207,10 +207,13 @@ extension MeetingRecognitionExecutionTests {
 
 /// Lane 04: Whisper is asked for timed cues; the accepted bytes stay exactly the untimed raw text.
 final class ExecutionLiteralClient: RecognitionClient, @unchecked Sendable {
-    let text: String, cues: [RecognitionSegments.Cue], timing: Bool
+    let text: String, cues: [RecognitionSegments.Cue], timing: Bool, languages: RecognitionCapabilities.ModelLanguages
     private let lock = NSLock(); private var log: [String] = []
     var calls: [String] { lock.withLock { log } }
-    init(text: String,cues: [RecognitionSegments.Cue],timing: Bool = true) { self.text = text; self.cues = cues; self.timing = timing }
+    var capabilities: RecognitionCapabilities { .init(modelLanguages:languages) }
+    init(text: String,cues: [RecognitionSegments.Cue],timing: Bool = true,languages: RecognitionCapabilities.ModelLanguages = .unknown) {
+        self.text = text; self.cues = cues; self.timing = timing; self.languages = languages
+    }
     func transcribe(_ samples: [Float],initialPrompt: String?,language: String?,shouldAbort: (() -> Bool)?) async -> String? {
         lock.withLock { log.append("untimed") }; return text
     }
@@ -232,16 +235,19 @@ extension MeetingRecognitionExecutionTests {
         return bytes
     }
     @MainActor private func execute(_ settings: Settings,_ client: ExecutionLiteralClient) async throws -> (bytes: Data,segments: RecognitionSegments?) {
+        try await execute(settings) { request,_ in
+            if request.selection.engine == .whisper { return try RecognitionHandle(request:request,load:{_ in client}) }
+            let identity = RecognitionIdentity(engine:request.selection.engine,selection:request.selection,artifact:.systemAssetsRevisionUnknown,generation:nil,runtime:nil,unknownRevisionScope:UUID())
+            return RecognitionHandle(owner:RecognitionResident(request:request,identity:identity,instance:UUID(),client:client),capture:UUID())
+        }
+    }
+    @MainActor private func execute(_ settings: Settings,load: @escaping (RecognitionRequest,PendingOperation) async throws -> RecognitionHandle) async throws -> (bytes: Data,segments: RecognitionSegments?) {
         let r = try MeetingHubRig(); defer { r.release() }
         r.settings.current = settings
         let request = RecognitionRequest(settings:settings)
         let context = MeetingRecognitionExecution.Context(session:UUID(),chunk:UUID(),generation:1,intent:UUID(),configuration:.init(settings),selectionEpoch:UUID(),preparationEpoch:nil,authority:.init(),authorize:{true})
         let job = MeetingRecognitionExecution.Job(bytes:Self.wav(),context:context,requested:try MeetingRecognitionExecution.requestedProvenance(request:request,id:UUID(),generation:1),diagnostics:DiagnosticStore())
-        await MeetingRecognitionExecution.execute(job,settings:r.store,enter:{},load:{ request in
-            if request.selection.engine == .whisper { return try RecognitionHandle(request:request,load:{_ in client}) }
-            let identity = RecognitionIdentity(engine:request.selection.engine,selection:request.selection,artifact:.systemAssetsRevisionUnknown,generation:nil,runtime:nil,unknownRevisionScope:UUID())
-            return RecognitionHandle(owner:RecognitionResident(request:request,identity:identity,instance:UUID(),client:client),capture:UUID())
-        })
+        await MeetingRecognitionExecution.execute(job,settings:r.store,enter:{},load:{ try await load($0,job.operation) })
         job.operation.finish()
         return (try job.take().get().0,job.segments)
     }
@@ -264,12 +270,42 @@ extension MeetingRecognitionExecutionTests {
         XCTAssertEqual(client.calls,["untimed"]); XCTAssertNil(result.segments)
         XCTAssertEqual(result.bytes,Data(Self.text.utf8))
     }
-    /// A multilingual Whisper model with no pinned language can't time a file; the chunk still gets its text.
+    /// A multilingual Whisper model with no pinned language can't time a file. It is asked for the untimed pass
+    /// up front, never a timed one first; the chunk still gets its text.
     @MainActor func testWhisperWithoutTimingFallsBackToOneUntimedPass() async throws {
-        var settings = HubSavedSettings().current; settings.recognitionEngine = .whisper
-        let client = ExecutionLiteralClient(text:Self.text,cues:Self.cues,timing:false)
+        var settings = HubSavedSettings().current; settings.recognitionEngine = .whisper; settings.language = nil
+        let client = ExecutionLiteralClient(text:Self.text,cues:Self.cues,timing:false,languages:.multilingual)
         let result = try await execute(settings,client)
-        XCTAssertEqual(client.calls,["timed","untimed"]); XCTAssertNil(result.segments)
+        XCTAssertEqual(client.calls,["untimed"]); XCTAssertNil(result.segments)
         XCTAssertEqual(result.bytes,Data(Self.text.utf8))
+    }
+    /// Fix round 1: under Safe Start a refused first request refuses every later request on that handle, so the
+    /// untimed pass must be the first request. Real preparation owner, factory and Whisper adapter; fake C calls.
+    @MainActor func testMultilingualWhisperUnderSafeStartGetsUntimedTextOnItsFirstRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("parla-prep-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer { try? FileManager.default.removeItem(at:root) }
+        let consent = UUID(), selection = UUID(), build = PreparationBuild(app:UUID(),native:UUID(),architecture:"arm64")
+        let core = RecognitionPreparation(storage:{ try PrivatePreparationStorage(root:root.appendingPathComponent("health")) },build:{ build })
+        try core.prepareConsent(consent); core.configure(enabled:true,consent:consent,selection:selection)
+        let line = strdup("Literal raw text")!; defer { free(line) }
+        let calls = NSLock(); var timedFlags: [Bool] = []
+        var api = WhisperCContext.API(); api.multilingual = true
+        api.knowsLanguage = { $0 == "en" }; api.spokenLanguage = { "en" }
+        api.full = { params,_,_ in calls.withLock { timedFlags.append(!params.no_timestamps) }; return 0 }
+        api.count = { 1 }; api.text = { _ in UnsafePointer(line) }; api.start = { _ in 0 }; api.end = { _ in 50 }
+        var factory = RecognitionFactory(native:{ _,_ in WhisperCContext(api:api) },runtime:{ .init(nativeVersion:"fake",buildScope:"lane04") },
+            metadata:{ _ in nil },admit:{ _,_ in })
+        factory.directory = URL(fileURLWithPath:"/owned"); factory.preparation = core
+        factory.metadata = { _ in .init(bytes:ModelCatalog.default.bytes,modified:7,fileNumber:4) }
+        factory.guardedNative = { _,_,permit in try permit.nativeEntry { WhisperCContext(api:api) } }
+        var settings = HubSavedSettings().current; settings.recognitionEngine = .whisper; settings.language = nil
+        settings.whisperModelPath = "/owned/" + ModelCatalog.default.filename
+        settings.nativePreparationSafeStartEnabled = true; settings.nativePreparationConsent = consent
+        let result = try await execute(settings) { request,operation in
+            try await factory.acquire(request:request,operation:operation,selectionEpoch:selection,preparationEpoch:core.admissionEpoch)
+        }
+        XCTAssertEqual(String(data:result.bytes,encoding:.utf8),"Literal raw text"); XCTAssertNil(result.segments)
+        XCTAssertFalse(calls.withLock { timedFlags }.isEmpty); XCTAssertFalse(calls.withLock { timedFlags }.contains(true), "no timed native call")
     }
 }

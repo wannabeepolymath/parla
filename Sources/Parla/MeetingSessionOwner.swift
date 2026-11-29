@@ -60,6 +60,9 @@ import ParlaCore
         let recognition: RecognitionState, metadata: MeetingSessionStore.Metadata?, pendingStart: Bool, phaseActive: Bool
     }
     private(set) var metadata: MeetingSessionStore.Metadata?
+    /// Lane 04: chunks this owner wrote that are too short or silent for recognition (the FileRecognitionBatch
+    /// floor), so notes skip them before any attempt. Memory only; after a restart they take the attempt path.
+    private(set) var silentChunks: Set<UUID> = []
     var onChange: ((Snapshot) -> Void)?
     private var lastSnapshot: Snapshot?
     var snapshot: Snapshot { .init(state:state,projection:projection,concern:concern,recognition:recognitionState,metadata:metadata,pendingStart:pendingStart,phaseActive:phaseActive) }
@@ -500,6 +503,9 @@ import ParlaCore
                     let b = try await io { try store.chunkB(a,bytes:input.bytes,authorized:authorized) }
                     if !deleteRequested { _ = try await io { try store.chunkC(b,authorized:authorized) } }
                 }
+                // ponytail: decodes the written chunk on the main actor, a few ms per 30 s chunk.
+                if let samples = try? ImportedAudio.decode(input.bytes).samples,
+                   !TextRules.audioWorthTranscribing(sampleCount:samples.count,rms:AudioRecorder.rms(samples)) { silentChunks.insert(input.id) }
                 if !deleteRequested { try await cache() }
                 if let writer { try store.actualExit(writer) }; return .success(())
             } catch {

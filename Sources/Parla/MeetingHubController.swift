@@ -169,6 +169,8 @@ import ParlaCore
     /// The note whose store `owner` holds. One store is open at a time; other notes need none.
     private var ownerNote: UUID?, legacyChecked = false, lostSource: String?, failedStart: UUID?
     private var synced: (note: UUID,kept: Bool,expires: Int64?)?, pendingEvents: [NoteEvent] = []
+    /// Lane 04: chunks known silent this run (copied from each owner after Stop); notes never queue them.
+    private var silentChunks: Set<UUID> = []
     /// Lane 03: the recording stopped because the disk refused a chunk (`.headroom`).
     private var lowSpace = false
     private var housekeeping: Task<Void,Never>?
@@ -914,7 +916,7 @@ import ParlaCore
             catch { activeNote = nil } // the note stays `recording`; startup recovery reopens it
             return
         }
-        activeNote = nil
+        activeNote = nil; silentChunks.formUnion(value.silentChunks)
         if value.metadata?.kept == false { try? await value.setKeep(true) } // S2
         guard let saved = value.metadata else { return }
         reconcile(note,saved)
@@ -1099,10 +1101,14 @@ extension MeetingHubController {
         try await value.openMetadata(); try await value.evaluateExpiry(deleteID:UUID())
         guard authority.current else { throw CancellationError() }
         guard let metadata = value.metadata,value.state == .stopped,!metadata.expired,!metadata.deleting,!metadata.unavailable else { throw MeetingSession.Failure.unavailable }
-        let remaining = metadata.chunks.filter { $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil }
+        // Known silence is skipped first: no attempt, no model, and no need for a ready engine.
+        let silent = silentChunks.union(value.silentChunks)
+        let remaining = metadata.chunks.filter { $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil && !silent.contains($0.id) }
         var cues: [UUID:[NoteTranscript.Cue]] = [:], failed: Set<UUID> = []
-        if !remaining.isEmpty {
-            let step = try chunkStep(value,session:metadata.session,epoch:ownerEpoch,authority:authority,d)
+        let step: (@MainActor (MeetingSessionStore.ChunkMetadata) async throws -> RecognitionSegments?)?
+        do { step = remaining.isEmpty ? nil : try chunkStep(value,session:metadata.session,epoch:ownerEpoch,authority:authority,d) }
+        catch { step = nil; failed = Set(remaining.map(\.id)) } // engine not ready or settings unreadable: gaps, then Retry
+        if let step {
             for chunk in remaining {
                 do { cues[chunk.id] = try await step(chunk)?.cues.map { .init(start:$0.start,end:$0.end,text:$0.text) } }
                 catch is FileRecognitionBatch.NoSpeech {} // silent: nothing to show and nothing missing

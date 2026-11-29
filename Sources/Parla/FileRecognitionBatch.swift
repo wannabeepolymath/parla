@@ -22,7 +22,7 @@ enum FileRecognitionBatch {
     static func runResult(request: RecognitionRequest, operation: PendingOperation,
                           samples read: () throws -> [Float], validate: () throws -> Void, active: @escaping () -> Bool,
                           authorize: () -> Bool, rawOnly: Bool = false, timed: Bool = false,
-                          typedNoSpeech: Bool = false, timedFallback: Bool = false,
+                          typedNoSpeech: Bool = false, timedWhenSupported: Bool = false,
                           enter: () async throws -> Void = {}, load: (RecognitionRequest) async throws -> RecognitionHandle) async throws -> Result {
         guard authorize() else { throw RecordingStore.Failure("Fix settings.json before transcribing.") }
         guard !timed || (rawOnly && request.selection.engine == .whisper) else {
@@ -44,16 +44,12 @@ enum FileRecognitionBatch {
         guard handle.request == request else { throw RecordingStore.Failure("Choose a speech engine in General.") }
         guard authorize() else { throw RecordingStore.Failure("Settings can’t be read. Fix settings.json and try again.") }
         try validate()
-        var recognition = timed
+        // A multilingual Whisper model with no pinned language can't time audio. Choose the untimed pass before the
+        // first request: under Safe Start a refused first request refuses every later request on the handle.
+        let timed = timed && !(timedWhenSupported && request.language == nil && handle.client.capabilities.modelLanguages == .multilingual)
+        let recognition = timed
             ? await handle.timedFileResult(samples: samples, shouldAbort: { operation.shouldAbort || !active() }, diagnostics: operation.diagnostics)
             : await handle.finalResult(samples: samples, window: nil, shouldAbort: { operation.shouldAbort || !active() }, diagnostics: operation.diagnostics, rawOnly: rawOnly)
-        // A model that can't time this audio (multilingual Whisper with no pinned language) still gives text:
-        // one untimed pass on the same handle, no cues.
-        if timed, timedFallback, case .pass(let pass) = recognition.provenance, pass.native == .failed(.unsupportedCapability) {
-            try validate()
-            guard authorize(), !operation.shouldAbort, active() else { throw CancellationError() }
-            recognition = await handle.finalResult(samples: samples, window: nil, shouldAbort: { operation.shouldAbort || !active() }, diagnostics: operation.diagnostics, rawOnly: rawOnly)
-        }
         try validate()
         guard authorize(), !operation.shouldAbort, active() else { throw CancellationError() }
         if typedNoSpeech, recognition.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { throw NoSpeech() }

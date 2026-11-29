@@ -1202,8 +1202,9 @@ extension MeetingHubControllerTests {
         guard await record(r,silentFirst:true),await drained(r) else { return }
         let note = try XCTUnwrap(r.library.list().notes.first?.id), chunks = try XCTUnwrap(r.controller.model.metadata?.chunks)
         XCTAssertEqual(chunks.map(\.stage),[.sealed,.sealed]); XCTAssertEqual(chunks.map(\.frames),[480_000,8000]); guard chunks.count == 2 else { return }
-        XCTAssertEqual(r.enqueues,2); XCTAssertEqual(r.loads,1, "the silent chunk never builds a model")
+        XCTAssertEqual(r.enqueues,1, "the silent chunk is never queued"); XCTAssertEqual(r.loads,1, "the silent chunk never builds a model")
         XCTAssertNil(chunks[0].accepted); XCTAssertNotNil(chunks[1].accepted)
+        XCTAssertNil(chunks[0].lastAttempt, "nothing is written to the ledger for silence"); XCTAssertNotNil(chunks[1].lastAttempt)
         XCTAssertEqual(try r.library.load(note).status,.ready)
         let t = try transcript(r,note)
         XCTAssertEqual(t.lines.map(\.start),[30_000,30_250]); XCTAssertEqual(Set(t.lines.map(\.audio)),[chunks[1].id.uuidString])
@@ -1246,11 +1247,17 @@ extension MeetingHubControllerTests {
                        "cues lived only in memory: the chunk falls back to one line")
     }
     @MainActor func testSilentRecordingBecomesReadyWithEmptyTranscript() async throws {
-        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
-        guard await hubSaved(r,sample:0) else { return }
-        let note = try XCTUnwrap(r.library.list().notes.first?.id)
-        XCTAssertEqual(r.loads,0); XCTAssertEqual(try r.library.load(note).status,.ready)
-        XCTAssertNil(try r.library.load(note).failure)
-        let t = try transcript(r,note); XCTAssertTrue(t.lines.isEmpty); XCTAssertTrue(t.gaps.isEmpty)
+        // Fix round 1: silence is decided before the engine must be ready, so an unready Apple Speech or Parakeet
+        // never turns a silent recording into a failure.
+        for engine in [RecognitionEngine.whisper,.appleSpeech,.parakeet] {
+            let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+            var s = r.settings.current; s.recognitionEngine = engine; s.appleSpeechLocale = "en-US"; r.settings.current = s
+            guard await hubSaved(r,sample:0) else { return }
+            let note = try XCTUnwrap(r.library.list().notes.first?.id)
+            XCTAssertEqual(r.loads,0,"\(engine)"); XCTAssertEqual(r.enqueues,0,"\(engine)")
+            XCTAssertEqual(try r.library.load(note).status,.ready,"\(engine)"); XCTAssertNil(try r.library.load(note).failure)
+            XCTAssertEqual(r.controller.model.metadata?.chunks.map(\.lastAttempt),[nil], "nothing is written to the ledger for silence")
+            let t = try transcript(r,note); XCTAssertTrue(t.lines.isEmpty); XCTAssertTrue(t.gaps.isEmpty)
+        }
     }
 }
