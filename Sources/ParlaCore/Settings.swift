@@ -139,12 +139,22 @@ public struct Settings: Codable, Equatable, Sendable {
     /// When the one-time recording acknowledgement was accepted (S1). nil asks again.
     public var notesAcknowledgedAt: Date? = nil
     public var notesSource: NotesSource = .microphone
+    /// Who writes notes: "onDevice", "provider" (sends transcript text to the AI Cleanup provider) or "off".
+    /// Unset means "onDevice" when Apple Intelligence is available on this device, else "off"; it is
+    /// resolved on read, not saved, so a Mac that gains Apple Intelligence later picks it up.
+    public var notesRoute: String {
+        get { storedNotesRoute ?? (LocalCleanupNative.availability([]) == nil ? "onDevice" : "off") }
+        set { storedNotesRoute = Self.notesRoutes.contains(newValue) ? newValue : nil }
+    }
+    public static let notesRoutes: Set<String> = ["onDevice", "provider", "off"]
+    private var storedNotesRoute: String? = nil
     public init() {}
 
     // Tolerant decode: missing keys fall back to defaults so adding fields
     // never resets a user's settings.json. Encoding explicitly excludes credentials.
     private enum CodingKeys: String, CodingKey {
         case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted, notesAcknowledgedAt, notesSource
+        case storedNotesRoute = "notesRoute"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -193,6 +203,7 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(onboardingCompleted, forKey: .onboardingCompleted)
         try c.encodeIfPresent(notesAcknowledgedAt, forKey: .notesAcknowledgedAt)
         try c.encode(notesSource, forKey: .notesSource)
+        try c.encodeIfPresent(storedNotesRoute, forKey: .storedNotesRoute)
     }
 
     public init(from decoder: Decoder) throws {
@@ -260,6 +271,7 @@ public struct Settings: Codable, Equatable, Sendable {
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? true
         notesAcknowledgedAt = try? c.decodeIfPresent(Date.self, forKey: .notesAcknowledgedAt)
         notesSource = ((try? c.decodeIfPresent(NotesSource.self, forKey: .notesSource)) ?? nil) ?? .microphone
+        storedNotesRoute = ((try? c.decodeIfPresent(String.self, forKey: .storedNotesRoute)) ?? nil).flatMap { Self.notesRoutes.contains($0) ? $0 : nil }
     }
 }
 

@@ -14,7 +14,7 @@ private func environmentKey(settings: Settings, env: [String: String]) -> String
 /// Private request material, never persisted in Settings or History.
 public final class ResolvedCredential: CustomStringConvertible, CustomDebugStringConvertible {
     fileprivate let scope: CredentialScope
-    fileprivate let key: String?
+    let key: String?   // module-internal like CleanupClient.apiKey; NoteModels builds its clients from it
     public var description: String { "Resolved provider credential" }
     public var debugDescription: String { description }
     fileprivate init(scope: CredentialScope, key: String?) { self.scope = scope; self.key = key }
@@ -166,15 +166,20 @@ private struct CredentialSafeProvider: CleanupProviding, DiagnosticModelObservin
         CredentialSafeProvider(base: (base as? DiagnosticModelObserving)?.observing(diagnostics) ?? base, access: access)
     }
     func clean(transcript: String, context: CleanupContext) async throws -> String {
-        do { return try await base.clean(transcript: transcript, context: context) }
-        catch let error as CleanupError {
-            throw CleanupError(description: access.redacting(error.description), userMessage: access.redacting(error.userMessage), statusCode: error.statusCode, stopReason: error.stopReason)
-        } catch let error as URLError { throw URLError(error.code) }
-        catch let error as SegmentedRetryFailure { throw error }
-        catch let error as CleanupFailoverFailure { throw error }
-        catch is CancellationError { throw CancellationError() }
-        catch { throw CredentialFailure("Cleanup request failed.") }
+        try await redactingCredential(access) { try await base.clean(transcript: transcript, context: context) }
     }
+}
+
+/// The redaction `CredentialSafeProvider` applies, shared with note calls (`NoteModels.provider`).
+func redactingCredential<T>(_ access: ResolvedCredential, _ body: () async throws -> T) async throws -> T {
+    do { return try await body() }
+    catch let error as CleanupError {
+        throw CleanupError(description: access.redacting(error.description), userMessage: access.redacting(error.userMessage), statusCode: error.statusCode, stopReason: error.stopReason)
+    } catch let error as URLError { throw URLError(error.code) }
+    catch let error as SegmentedRetryFailure { throw error }
+    catch let error as CleanupFailoverFailure { throw error }
+    catch is CancellationError { throw CancellationError() }
+    catch { throw CredentialFailure("Cleanup request failed.") }
 }
 
 /// Pinned lazy backup access. No status lookup, interactive read or source fallback.
