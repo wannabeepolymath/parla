@@ -33,7 +33,7 @@ class NoteRecorderTest {
 
     private val notes by lazy { NoteStore(File(temporary.root, "notes")) }
     private fun recorder(mic: FakeMic, clock: LongArray, free: () -> Long = { Long.MAX_VALUE }, publish: ((UUID, NoteCapture) -> Unit)? = null) =
-        NoteRecorder(notes, mic, { clock[0] }, free, retryMs = 0, publish = publish ?: notes::writeCapture)
+        NoteRecorder(lazyOf(notes), mic, { clock[0] }, free, retryMs = 0, publish = publish ?: notes::writeCapture)
     private fun samples(id: UUID, index: Int): ShortArray {
         val bytes = File(temporary.root, "notes/${id.toString().uppercase()}/audio/%05d.wav".format(index)).readBytes()
         val pcm = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -105,6 +105,48 @@ class NoteRecorderTest {
         assertEquals(NoteRecorder.CHUNK_FRAMES, samples(id, 1).size)
     }
 
+    @Test fun recoveryAddsASealedChunkTheManifestNeverListed() {
+        val id = notes.begin("off", null)
+        notes.writeChunk(id, 1, ShortArray(NoteRecorder.CHUNK_FRAMES) { 700 }, NoteRecorder.CHUNK_FRAMES)
+        notes.writeCapture(id, NoteCapture("recording", listOf(NoteChunk(1, 0, NoteRecorder.CHUNK_FRAMES)), emptyList()))
+        // Chunk 2 was published; the process died before capture.json listed it. Chunk 3 is not a sealed chunk.
+        notes.writeChunk(id, 2, ShortArray(16_000) { 700 }, 16_000)
+        val audio = File(temporary.root, "notes/${id.toString().uppercase()}/audio")
+        File(audio, "00003.wav").writeBytes(WavHeader.create(64_000) + ByteArray(100))
+        File(audio, "00004.wav").writeBytes(ByteArray(44 + 32_000))
+        NoteStore(File(temporary.root, "notes")).recover()
+        val capture = notes.readCapture(id)!!
+        assertEquals("interrupted", capture.state)
+        assertEquals(listOf(NoteChunk(1, 0, NoteRecorder.CHUNK_FRAMES), NoteChunk(2, 30_000, 16_000)), capture.chunks)
+        assertEquals(listOf(NoteGap(31_000, null)), capture.gaps)
+        assertEquals(NoteStatus.saved, notes.load(id).status)
+        assertEquals(31_000L, notes.load(id).durationMs)
+    }
+
+    @Test fun recoverySavesANoteLeftRecordingAfterFinalisingItsCapture() {
+        // Finalisation wrote capture.json stopped; the process died before note.json said saved.
+        val id = notes.begin("off", null)
+        notes.writeChunk(id, 1, ShortArray(16_000) { 700 }, 16_000)
+        val stopped = NoteCapture("stopped", listOf(NoteChunk(1, 0, 16_000)), listOf(NoteGap(1_000, 4_000)))
+        notes.writeCapture(id, stopped)
+        NoteStore(File(temporary.root, "notes")).recover()
+        assertEquals(NoteStatus.saved, notes.load(id).status)
+        assertEquals(4_000L, notes.load(id).durationMs)
+        assertEquals("a finished capture is left as it is", stopped, notes.readCapture(id))
+    }
+
+    @Test fun recoverySavesANoteLeftRecordingAfterAnEarlierRecovery() {
+        // An earlier recovery wrote capture.json interrupted; the process died before note.json said saved.
+        val id = notes.begin("off", null)
+        val interrupted = NoteCapture("interrupted", listOf(NoteChunk(1, 0, 16_000)), listOf(NoteGap(1_000, null)))
+        notes.writeChunk(id, 1, ShortArray(16_000) { 700 }, 16_000)
+        notes.writeCapture(id, interrupted)
+        NoteStore(File(temporary.root, "notes")).recover()
+        assertEquals(NoteStatus.saved, notes.load(id).status)
+        assertEquals(1_000L, notes.load(id).durationMs)
+        assertEquals("no second open gap", interrupted, notes.readCapture(id))
+    }
+
     @Test fun fourHoursSavesAndContinuesInLinkedPart() {
         assertEquals(4 * 3_600_000L, NoteRecorder.MAX_NOTE_MS)
         val clock = longArrayOf(0)
@@ -114,7 +156,7 @@ class NoteRecorderTest {
             if (!jumped) { jumped = true; clock[0] = NoteRecorder.MAX_NOTE_MS } else r.stop()
         }
         val parts = mutableListOf<UUID>()
-        r = NoteRecorder(notes, mic, { clock[0] }, { Long.MAX_VALUE }, retryMs = 0, onPart = { parts += it })
+        r = NoteRecorder(lazyOf(notes), mic, { clock[0] }, { Long.MAX_VALUE }, retryMs = 0, onPart = { parts += it })
         val first = notes.begin("provider", null)
         val outcome = runBlocking { r.record(first) }
         assertEquals(NoteRecorder.Outcome.stopped, outcome)
@@ -143,12 +185,56 @@ class NoteRecorderTest {
         val clock = longArrayOf(0)
         lateinit var r: NoteRecorder
         val mic = FakeMic(clock, listOf(NoteRecorder.CHUNK_FRAMES * 2 + 16_000)) { r.stop() }
-        r = NoteRecorder(notes, mic, { clock[0] }, { free.also { free = floor - 1 } }, retryMs = 0)
+        r = NoteRecorder(lazyOf(notes), mic, { clock[0] }, { free.also { free = floor - 1 } }, retryMs = 0)
         val id = notes.begin("off", null)
         assertEquals(NoteRecorder.Outcome.storageFull, runBlocking { r.record(id) })
         assertEquals(listOf(NoteChunk(1, 0, NoteRecorder.CHUNK_FRAMES), NoteChunk(2, 30_000, NoteRecorder.CHUNK_FRAMES)), notes.readCapture(id)!!.chunks)
         assertEquals("stopped", notes.readCapture(id)!!.state)
         assertEquals(NoteStatus.saved, notes.load(id).status)
+    }
+
+    @Test fun lowSpaceWhilePausedStopsAndSaves() {
+        val clock = longArrayOf(0)
+        lateinit var r: NoteRecorder
+        val mic = FakeMic(clock, listOf(16_000) + List(5) { NoteMicrophone.SILENCED }) { r.stop() }
+        r = NoteRecorder(lazyOf(notes), mic, { clock[0] }, { NoteAdmission.FREE_FLOOR_BYTES - 1 }, retryMs = 0)
+        val id = notes.begin("off", null)
+        assertEquals(NoteRecorder.Outcome.storageFull, runBlocking { r.record(id) })
+        assertEquals("stopped at the first paused pass, not when the microphone ran out", 4, mic.steps.size)
+        val capture = notes.readCapture(id)!!
+        assertEquals("stopped", capture.state)
+        assertEquals(listOf(NoteChunk(1, 0, 16_000)), capture.chunks)
+        assertEquals(listOf(NoteGap(1_000, 2_000)), capture.gaps)
+        assertEquals(NoteStatus.saved, notes.load(id).status)
+    }
+
+    @Test fun lowSpaceWhileRetryingTheMicrophoneStopsAndSaves() {
+        val clock = longArrayOf(0)
+        lateinit var r: NoteRecorder
+        val mic = FakeMic(clock, listOf(16_000, NoteMicrophone.FAILED)) { r.stop() }
+        var opens = 0
+        // Opens once, then never again; a retry loop would stop itself after a few tries so a broken guard fails instead of hanging.
+        val retrying = object : NoteMicrophone by mic { override fun open(): Boolean { if (++opens > 3) r.stop(); return opens == 1 } }
+        r = NoteRecorder(lazyOf(notes), retrying, { clock[0] }, { NoteAdmission.FREE_FLOOR_BYTES - 1 }, retryMs = 0)
+        val id = notes.begin("off", null)
+        assertEquals(NoteRecorder.Outcome.storageFull, runBlocking { r.record(id) })
+        assertEquals("the closed microphone is not retried under the floor", 1, opens)
+        assertEquals(NoteStatus.saved, notes.load(id).status)
+        assertEquals("stopped", notes.readCapture(id)!!.state)
+    }
+
+    @Test fun lowSpaceAtFourHoursStartsNoLinkedPart() {
+        val clock = longArrayOf(0)
+        lateinit var r: NoteRecorder
+        val mic = FakeMic(clock, listOf(16_000)) { if (clock[0] < NoteRecorder.MAX_NOTE_MS) clock[0] = NoteRecorder.MAX_NOTE_MS else r.stop() }
+        val parts = mutableListOf<UUID>()
+        r = NoteRecorder(lazyOf(notes), mic, { clock[0] }, { NoteAdmission.FREE_FLOOR_BYTES - 1 }, retryMs = 0, onPart = { parts += it })
+        val first = notes.begin("off", null)
+        assertEquals(NoteRecorder.Outcome.storageFull, runBlocking { r.record(first) })
+        assertTrue(parts.isEmpty())
+        assertEquals(1, notes.list().notes.size)
+        assertEquals(NoteStatus.saved, notes.load(first).status)
+        assertEquals(listOf(NoteChunk(1, 0, 16_000)), notes.readCapture(first)!!.chunks)
     }
 
     @Test fun dictationAndMicrophoneTestRefusedWhileNoteRecordsAndReverse() {
@@ -169,6 +255,29 @@ class NoteRecorderTest {
         assertEquals(NoteAdmission.DICTATING, refusal(Phase.PROCESSING))
         assertNull(refusal(Phase.IDLE)); assertNull(refusal(Phase.ERROR))
         assertEquals(NoteAdmission.ALREADY, refusal(Phase.IDLE, recordingNote = true))
+    }
+
+    @Test fun everyNoteStartPassesAdmission() {
+        // The service is not exported: command and recordNote are its only start paths, and command sends a note start to recordNote.
+        assertEquals(Launch.NOTE, ParlaService.launch(ParlaService.RECORD_NOTE) { true })
+        assertEquals(Launch.NOTE, ParlaService.launch(ParlaService.RECORD_NOTE) { false })
+        assertEquals(Launch.SERVICE, ParlaService.launch(ParlaService.STOP_NOTE) { false })
+        assertEquals(Launch.FOREGROUND, ParlaService.launch(ParlaService.SHOW) { true })
+        assertEquals(Launch.SETUP, ParlaService.launch(ParlaService.TOGGLE) { false })
+        assertEquals(Launch.SERVICE, ParlaService.launch(ParlaService.HIDE) { false })
+        // The gate itself: S1 notice, notification permission and free space each refuse.
+        fun refusal(ack: Boolean = true, notify: Boolean = true, free: Long = Long.MAX_VALUE) =
+            NoteAdmission.refusal(true, ack, true, notify, true, free, Phase.IDLE, false)
+        assertEquals("Confirm the recording notice first.", refusal(ack = false))
+        assertEquals("Allow notifications so parla can show that a note is recording.", refusal(notify = false))
+        assertEquals(NoteAdmission.STORAGE, refusal(free = NoteAdmission.FREE_FLOOR_BYTES - 1))
+    }
+
+    @Test fun decliningAccessibilityStopsANoteWithoutTheBubble() {
+        assertTrue(ParlaService.hideOnDecline(armed = false, note = NoteState(recording = true)))
+        assertTrue(ParlaService.hideOnDecline(armed = true, note = NoteState()))
+        assertFalse("nothing runs: no service is started just to stop it", ParlaService.hideOnDecline(armed = false, note = NoteState()))
+        assertFalse(ParlaService.needsAccessibilityConsent(ParlaService.HIDE))
     }
 
     @Test fun noteCommandsAdmittedWithoutAccessibilityConsentOrOverlay() {

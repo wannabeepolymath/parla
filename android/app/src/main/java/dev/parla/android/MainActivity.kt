@@ -280,7 +280,7 @@ private fun ParlaApp() {
         store.setAccessibilityConsent(false)
         // Android's enabled-service setting must also be revoked if saving consent failed.
         ParlaAccessibilityService.instance?.disableSelf()
-        if (armed) ParlaService.command(context, ParlaService.HIDE)
+        if (ParlaService.hideOnDecline(armed, ParlaService.note.value)) ParlaService.command(context, ParlaService.HIDE)
         showAccessibilityDisclosure = false
     }
     if (showAccessibilityDisclosure) AlertDialog(

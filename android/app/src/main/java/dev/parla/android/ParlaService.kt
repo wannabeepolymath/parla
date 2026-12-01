@@ -194,21 +194,21 @@ class ParlaService : Service() {
             runCatching { noteForeground() }
             return
         }
-        mutableNote.value = NoteState(startedAt = SystemClock.elapsedRealtime())
-        val recorder = NoteRecorder(NoteStore.get(this), AndroidNoteMicrophone(), SystemClock::elapsedRealtime, { noBackupFilesDir.usableSpace },
+        mutableNote.value = NoteState(recording = true, startedAt = SystemClock.elapsedRealtime())
+        val recorder = NoteRecorder(lazy { NoteStore.get(this) }, AndroidNoteMicrophone(), SystemClock::elapsedRealtime, { noBackupFilesDir.usableSpace },
             onPart = { id -> mutableNote.update { it.copy(id = id, startedAt = SystemClock.elapsedRealtime(), message = NoteRecorder.CONTINUED) }; updateNotification() },
             onPaused = { paused -> mutableNote.update { it.copy(paused = paused, level = 0f) }; updateNotification() },
             onLevel = { level -> mutableNote.update { it.copy(level = level) } })
         noteRecorder = recorder
-        // A startForegroundService start must reach startForeground before anything may refuse it. With the bubble armed, keep its type.
+        // A startForegroundService start must reach startForeground before anything may refuse it, and before any disk work
+        // (the store's first use runs launch recovery, on the worker below). With the bubble armed, keep its type.
         try { noteForeground() }
         catch (_: Exception) { endNote(recorder, "Couldn't start recording. Open parla and try again."); return }
-        val route = store.data.value.settings.notesRoute
         scope.launch(Dispatchers.IO) {
             var message = ""
             try {
                 check(MicrophoneOwner.acquire(coroutineContext.job)) { "Finish the current dictation or microphone test first." }
-                val id = NoteStore.get(this@ParlaService).begin(route, continues = null)
+                val id = NoteStore.get(this@ParlaService).begin(store.data.value.settings.notesRoute, continues = null)
                 mutableNote.update { it.copy(id = id) }
                 updateNotification()
                 if (recorder.record(id) == NoteRecorder.Outcome.storageFull) message = NoteRecorder.STORAGE_STOPPED
@@ -463,19 +463,30 @@ class ParlaService : Service() {
             val granted = { permission: String -> context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED }
             NoteAdmission.refusal(store.ready, settings.notesAcknowledgedAt != null, granted(Manifest.permission.RECORD_AUDIO),
                 granted(Manifest.permission.POST_NOTIFICATIONS), models.selected(settings)?.let { models.file(it).isFile } == true,
-                context.noBackupFilesDir.usableSpace, status.value.phase, note.value.id != null)?.let { return it }
+                context.noBackupFilesDir.usableSpace, status.value.phase, note.value.recording)?.let { return it }
             context.startForegroundService(Intent(context, ParlaService::class.java).setAction(RECORD_NOTE))
             return null
         }
+        /** How [command] starts the service. The service is not exported, so every note start passes [recordNote]'s admission. */
+        internal fun launch(action: String, consent: () -> Boolean): Launch = when {
+            action == RECORD_NOTE -> Launch.NOTE
+            action != SHOW && action != TOGGLE -> Launch.SERVICE
+            consent() -> Launch.FOREGROUND
+            else -> Launch.SETUP
+        }
+        /** Declining accessibility hides the bubble and stops and saves a recording note, armed or not. */
+        internal fun hideOnDecline(armed: Boolean, note: NoteState) = armed || note.recording
         fun command(context: Context, action: String) {
-            if ((action == SHOW || action == TOGGLE) && !Store.get(context).accessibilityConsentGranted) {
-                context.startActivity(Intent(context, MainActivity::class.java).putExtra("route", "Setup")
+            val intent = { Intent(context, ParlaService::class.java).setAction(action) }
+            when (launch(action) { Store.get(context).accessibilityConsentGranted }) {
+                Launch.NOTE -> recordNote(context)?.let { refusal -> mutableNote.update { it.copy(message = refusal) } }
+                Launch.SETUP -> context.startActivity(Intent(context, MainActivity::class.java).putExtra("route", "Setup")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-                return
+                Launch.FOREGROUND -> context.startForegroundService(intent())
+                Launch.SERVICE -> context.startService(intent())
             }
-            val intent = Intent(context, ParlaService::class.java).setAction(action)
-            if (action == SHOW || action == TOGGLE) context.startForegroundService(intent) else context.startService(intent)
         }
     }
 }
 
+internal enum class Launch { NOTE, SETUP, FOREGROUND, SERVICE }

@@ -64,8 +64,8 @@ internal class AndroidNoteMicrophone : NoteMicrophone {
     }
 }
 
-/** The service's note, for the screens and notification. [id] is null when none records; [message] is the last stop's notice. */
-internal data class NoteState(val id: UUID? = null, val startedAt: Long = 0, val paused: Boolean = false, val level: Float = 0f, val message: String = "")
+/** The service's note, for the screens and notification. [recording] from start to end; [id] is null until the note exists; [message] is the last stop's notice. */
+internal data class NoteState(val recording: Boolean = false, val id: UUID? = null, val startedAt: Long = 0, val paused: Boolean = false, val level: Float = 0f, val message: String = "")
 
 /** Who may start a note. No accessibility consent, overlay or editor: notes never touch another app's text. */
 internal object NoteAdmission {
@@ -93,17 +93,19 @@ internal object NoteAdmission {
  * continues in a linked part (S4). A killed process loses at most the unsealed chunk ([NoteStore.recover]).
  */
 internal class NoteRecorder(
-    private val store: NoteStore,
+    notes: Lazy<NoteStore>,
     private val microphone: NoteMicrophone,
     private val clock: () -> Long,
     private val freeBytes: () -> Long,
     private val retryMs: Long = 500,
-    private val publish: (UUID, NoteCapture) -> Unit = store::writeCapture,
+    private val publish: (UUID, NoteCapture) -> Unit = { id, capture -> notes.value.writeCapture(id, capture) },
     private val onPart: (UUID) -> Unit = {},
     private val onPaused: (Boolean) -> Unit = {},
     private val onLevel: (Float) -> Unit = {},
 ) {
     enum class Outcome { stopped, storageFull }
+    // Lazy: the service reaches startForeground before the store's first use, which runs launch recovery on disk.
+    private val store by notes
     private val stopped = AtomicBoolean(false)
     fun stop() = stopped.set(true)
 
@@ -118,6 +120,7 @@ internal class NoteRecorder(
         var open = true; var paused = false
         var outcome = Outcome.stopped
         fun elapsed() = clock() - started
+        fun lowSpace() = (freeBytes() < NoteAdmission.FREE_FLOOR_BYTES).also { if (it) { outcome = Outcome.storageFull; stop() } }
         fun seal() {
             if (filled == 0) return
             val sealed = NoteChunk((chunks.lastOrNull()?.index ?: 0) + 1, chunkStart, filled)
@@ -135,7 +138,11 @@ internal class NoteRecorder(
         try {
             while (!stopped.get()) {
                 currentCoroutineContext().ensureActive()
+                // Seals check free space below. Paused or retrying writes nothing, but the disk can still fill.
+                // ponytail: one statfs per paused pass (about ten a second); throttle if it ever shows in a profile.
+                if (paused && lowSpace()) continue
                 if (elapsed() >= MAX_NOTE_MS) {
+                    if (lowSpace()) continue // never start another part under the floor
                     seal(); finish(elapsed())
                     val next = store.begin(store.load(id).route, continues = id)
                     id = next; started = clock(); chunks = mutableListOf(); gaps = mutableListOf(); audioEnd = 0
@@ -161,7 +168,7 @@ internal class NoteRecorder(
                             audioEnd = chunkStart + filled * 1000L / WavRecorder.SAMPLE_RATE
                             if (filled == CHUNK_FRAMES) {
                                 seal()
-                                if (freeBytes() < NoteAdmission.FREE_FLOOR_BYTES) { outcome = Outcome.storageFull; stop() }
+                                lowSpace()
                             }
                         }
                         for (i in 0 until count) squares += samples[i].toDouble() * samples[i]

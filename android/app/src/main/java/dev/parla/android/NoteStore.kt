@@ -170,18 +170,48 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
         Files.delete(files.root.toPath())
     }
 
-    /** First use in a process: notes an earlier process left recording become interrupted, keeping every sealed chunk. */
+    /**
+     * First use in a process: notes an earlier process left recording become interrupted, keeping every sealed chunk.
+     * A crash can land between any two writes (chunk then capture.json, capture.json then note.json), so each step is
+     * repaired on its own: a capture still recording is finalised, and a note still recording beside a finished capture is saved.
+     */
     @Synchronized fun recover() {
         for (record in list().notes) runCatching {
-            val capture = readCapture(record.id) ?: NoteCapture(NoteCapture.RECORDING, emptyList(), emptyList()).takeIf { record.status == NoteStatus.recording }
-            if (capture == null || capture.state != NoteCapture.RECORDING) return@runCatching
-            val end = maxOf(capture.chunks.lastOrNull()?.endMs ?: 0, capture.gaps.lastOrNull()?.endMs ?: 0)
-            // The unsealed chunk is lost: say so with a gap that has no end.
-            val gaps = if (capture.gaps.lastOrNull()?.let { it.endMs == null } == true) capture.gaps else capture.gaps + NoteGap(end, null)
-            writeCapture(record.id, capture.copy(state = NoteCapture.INTERRUPTED, gaps = gaps))
-            if (record.status == NoteStatus.recording) update(record.id) { it.copy(status = NoteStatus.saved, durationMs = maxOf(it.durationMs, end)) }
+            var capture = readCapture(record.id) ?: NoteCapture(NoteCapture.RECORDING, emptyList(), emptyList()).takeIf { record.status == NoteStatus.recording }
+                ?: return@runCatching
+            if (capture.state == NoteCapture.RECORDING) {
+                capture = unlisted(record.id, capture)
+                // The unsealed chunk is lost: say so with a gap that has no end.
+                val gaps = if (capture.gaps.lastOrNull()?.let { it.endMs == null } == true) capture.gaps else capture.gaps + NoteGap(capture.end(), null)
+                capture = capture.copy(state = NoteCapture.INTERRUPTED, gaps = gaps)
+                writeCapture(record.id, capture)
+            }
+            if (record.status == NoteStatus.recording) update(record.id) { it.copy(status = NoteStatus.saved, durationMs = maxOf(it.durationMs, capture.end())) }
         }
     }
+
+    /** A chunk is published before capture.json lists it: complete WAVs after the last listed chunk are added, placed after the last known audio. */
+    private fun unlisted(id: UUID, capture: NoteCapture): NoteCapture {
+        val audio = audio(id) ?: return capture
+        var result = capture
+        for (name in audio.names(MAX_ENTRIES).sorted()) {
+            val index = name.removeSuffix(".wav").toIntOrNull() ?: continue
+            if (NoteChunk(index, 0, 0).file != name || index <= (result.chunks.lastOrNull()?.index ?: 0)) continue
+            val frames = runCatching { sealedFrames(audio, audio.file(name)) }.getOrNull() ?: continue
+            result = result.copy(chunks = result.chunks + NoteChunk(index, result.end(), frames))
+        }
+        return result
+    }
+
+    /** Frames of a chunk the recorder sealed: its header is exactly what [writeChunk] writes for its size, at most 30 seconds. Else null. */
+    private fun sealedFrames(audio: PrivateFiles, file: File): Int? {
+        val data = audio.attributes(file, 44L + CHUNK_BYTES).size() - 44
+        if (data <= 0 || data % 2 != 0L) return null
+        val header = audio.channel(file, 44L + CHUNK_BYTES).use { c -> ByteBuffer.allocate(44).also { b -> while (b.hasRemaining() && c.read(b) >= 0) Unit }.array() }
+        return if (header.contentEquals(WavHeader.create(data))) (data / 2).toInt() else null
+    }
+
+    private fun NoteCapture.end() = maxOf(chunks.lastOrNull()?.endMs ?: 0, gaps.lastOrNull()?.endMs ?: 0)
 
     private fun expire(record: NoteRecord): NoteRecord {
         val due = record.audioExpires ?: return record
@@ -229,6 +259,7 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
         const val CAPTURE_BYTES = 262_144
         const val AUDIO_RETENTION_MS = 7 * 86_400_000L
         private const val MAX_ENTRIES = 10_000
+        private const val CHUNK_BYTES = NoteRecorder.CHUNK_FRAMES * 2L
         private const val AUDIO = "audio"
         private const val NOTES = "notes.json"
         private const val NEXT = "notes.next.json"
