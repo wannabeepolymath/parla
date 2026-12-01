@@ -193,9 +193,35 @@ class NoteProcessorTest {
         assertEquals("meeting", notes.load(id).kindChosen)
         assertTrue(notes.restorePreviousNotes(id)); assertArrayEquals(first, notes.readNotes(id))
         val failing = processor(route = { "provider" }, writer = { throw ApiFailure("sk-test-123 rejected") })
+        val shown = notes.readNotes(id)
         val error = runCatching { failing.regenerate(id, null) }.exceptionOrNull()!!
         assertEquals("Notes couldn't be written.", error.message)
-        assertEquals("meeting", notes.load(id).kindChosen) // a failed switch changes nothing
+        assertArrayEquals("a failed switch keeps the notes", shown, notes.readNotes(id))
+        assertNull("and the choice (Auto), for its Retry", notes.load(id).kindChosen)
+    }
+
+    @Test fun removeCancelsAKindSwitchAndWaitsForItsModelCall() = runBlocking {
+        val id = stoppedNote(listOf(1))
+        val firstCall = AtomicBoolean(true); val inCall = CountDownLatch(1); val release = CountDownLatch(1)
+        val p = processor({ TimedTranscript(long, it.size, null) }, route = { "provider" }, writer = writerOf({ _, _ ->
+            if (!firstCall.getAndSet(false)) { inCall.countDown(); release.await() } // a blocking call that ignores cancellation
+            reply
+        }))
+        p.kick(id); p.drain()
+        val switch = scope.async { p.regenerate(id, "lecture") }
+        assertTrue(inCall.await(5, TimeUnit.SECONDS))
+        assertEquals(setOf(id), p.regenerating.value)
+        assertEquals("one switch per note at a time", "Notes can't be written for this recording right now.",
+            runCatching { p.regenerate(id, "journal") }.exceptionOrNull()?.message)
+        val removal = scope.async { p.remove(id) }
+        delay(300)
+        assertFalse("the note stays until the switch has finished", removal.isCompleted)
+        assertNotNull(notes.load(id))
+        release.countDown()
+        removal.await()
+        assertTrue("the switch was cancelled", runCatching { switch.await() }.exceptionOrNull() is CancellationException)
+        assertTrue("then the note is gone", runCatching { notes.load(id) }.isFailure)
+        assertEquals(emptySet<UUID>(), p.regenerating.value)
     }
 
     // --- Recognition of one chunk: LocalSpeech's note entry point, with a fake native library ---

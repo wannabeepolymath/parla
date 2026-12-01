@@ -9,6 +9,8 @@ import android.provider.Settings as AndroidSettings
 import android.widget.EditText
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -159,6 +161,7 @@ private fun ParlaApp() {
         if (ready && !ParlaService.armed.value) runCatching { ParlaService.command(context, ParlaService.SHOW) }
             .onFailure { message("Could not start parla. Check microphone and overlay permissions.") }
     }
+    val backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val tabs = listOf("Notes", "Home", "Dictionary", "Style", "Snippets")
     val dashboard = route in tabs && !setup
     BackHandler(enabled = setup || !dashboard || drawerState.isOpen) {
@@ -195,7 +198,7 @@ private fun ParlaApp() {
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = PageGray),
                 ) else CenterAlignedTopAppBar(
                     title = { Text(screenLabel(route), style = ScreenTitleStyle) },
-                    navigationIcon = { IconButton(onClick = { route = if (route == "Note") "Notes" else if (route in listOf("Settings", "Account", "Practice", "Report an issue", "Share feedback")) "Home" else "Settings" }) { Icon(painterResource(R.drawable.ic_arrow_back), "Back", tint = Ink) } },
+                    navigationIcon = { IconButton(onClick = { if (route == "Note") backDispatcher?.onBackPressed() ?: run { route = "Notes" } /* as system Back: an open proof closes first */ else route = if (route in listOf("Settings", "Account", "Practice", "Report an issue", "Share feedback")) "Home" else "Settings" }) { Icon(painterResource(R.drawable.ic_arrow_back), "Back", tint = Ink) } },
                     actions = {
                         if (route == "parla Bubble Size" || route == "parla Bubble Opacity") TextButton(onClick = {
                             store.update { it.copy(settings = if (route == "parla Bubble Size") it.settings.copy(bubbleSize = .85f) else it.settings.copy(bubbleOpacity = .8f)) }
@@ -638,13 +641,15 @@ private fun SettingsScreen(data: LocalData, apiSummary: String, notesProvider: S
 @Composable
 private fun NotesSettings(settings: Settings, provider: String?, onSettings: (Settings) -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // One toggle node: TalkBack reads "Write notes", the route and the switch state.
+        Row(Modifier.toggleable(settings.notesRoute == "provider", enabled = provider != null || settings.notesRoute == "provider", role = Role.Switch) {
+            onSettings(settings.copy(notesRoute = if (it) "provider" else "off"))
+        }, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Write notes", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp)
                 Text(NotesModel.routeLabel(settings, provider), color = Muted, fontSize = 15.sp, lineHeight = 20.sp)
             }
-            Switch(settings.notesRoute == "provider", { onSettings(settings.copy(notesRoute = if (it) "provider" else "off")) },
-                enabled = provider != null || settings.notesRoute == "provider")
+            Switch(settings.notesRoute == "provider", null, enabled = provider != null || settings.notesRoute == "provider")
         }
         Text(provider?.let { "Sends the transcript text to $it. Audio stays on this phone." } ?: "Add an AI provider in API connection to write notes. Audio stays on this phone.",
             color = Muted, fontSize = 13.sp, lineHeight = 20.sp)

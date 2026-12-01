@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -23,6 +24,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +43,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,7 +54,8 @@ internal data class NoteGroup(val title: String, val rows: List<NoteRow>)
 internal data class NoteProof(val lines: List<NoteTranscript.Line>, val audio: String, val from: Long, val to: Long, val position: ClosedFloatingPointRange<Double>)
 internal data class NoteBanner(val title: String, val detail: String? = null, val retry: Boolean = false)
 /** One read of a note's files, made off the main thread. [lost] holds the starts of lost chunks whose audio is still on disk. */
-internal data class LoadedNote(val note: NoteRecord, val transcript: NoteTranscript?, val document: NoteDocument?, val previous: Boolean, val lost: Set<Long>)
+internal data class LoadedNote(val note: NoteRecord, val transcript: NoteTranscript?, val document: NoteDocument?, val previous: Boolean, val lost: Set<Long>,
+                               val interrupted: Boolean = false)
 
 /** Lane 14: what the Notes tab, the recording screen and the note screen show (lane 07's rules, on the phone). */
 internal object NotesModel {
@@ -58,6 +63,8 @@ internal object NotesModel {
     const val KIND_FAILED = "Notes couldn't be written. The previous notes are kept."
     const val TOO_LONG = "Too long to share. Export instead."
     const val INTERRUPTED = "Recording stopped when the app was closed."
+    /** Lane 07's coverage wording, for an open gap that capture recovery did not leave (the transcript line cap). */
+    const val MISSING = "Part of this recording may be missing."
     private const val UNFINISHED = "This note couldn't be finished."
 
     /** Newest first; Today, Yesterday, the weekday within the last week, then the date. Later parts of a long recording
@@ -129,6 +136,10 @@ internal object NotesModel {
         return NoteProof(lines, first.audio, first.offset, to, first.start / total..end / total)
     }
 
+    /** A quote's speaker label: the speaker of its first cited line; none on a single-track (phone) note. */
+    fun speaker(item: NoteDocument.Item, transcript: NoteTranscript): String? =
+        item.lines.minOrNull()?.let { l -> transcript.lines.firstOrNull { it.id.toLong() == l } }?.let { transcript.speakers.getOrNull(it.track) }
+
     /** TalkBack: the item's text, then "at 12 minutes 4 seconds, has source". */
     fun spoken(item: NoteDocument.Item, starts: Map<Long, Long>): String {
         val seconds = (NoteExport.start(item, starts) ?: 0) / 1000
@@ -159,12 +170,15 @@ internal object NotesModel {
     }
 
     /** Banners above the sections, in lane 07's order, with this phone's texts. [provider] is the configured provider's name, or null. */
-    fun banners(note: NoteRecord, transcript: NoteTranscript?, document: NoteDocument?, audioGone: Boolean, route: String, provider: String?, lost: Set<Long>): List<NoteBanner> {
+    /** [interrupted]: capture recovery marked the capture interrupted. [kindFailed]: the last kind switch failed; its Retry writes the saved choice. */
+    fun banners(note: NoteRecord, transcript: NoteTranscript?, document: NoteDocument?, audioGone: Boolean, route: String, provider: String?, lost: Set<Long>,
+                interrupted: Boolean = false, kindFailed: Boolean = false): List<NoteBanner> {
         if (note.status != NoteStatus.ready && note.status != NoteStatus.failed) return emptyList()
         val chunks = if (audioGone) emptySet() else lost
         val retry = retryStep(note, transcript, document, chunks)
         val out = mutableListOf<NoteBanner>()
-        if (note.status == NoteStatus.failed) out += NoteBanner(note.failure ?: UNFINISHED, retry = retry != null)
+        if (kindFailed) out += NoteBanner(KIND_FAILED, retry = true)
+        if (note.status == NoteStatus.failed) out += NoteBanner(note.failure ?: UNFINISHED, retry = retry != null && !kindFailed)
         val gaps = transcript?.gaps.orEmpty()
         val retried = if (note.status == NoteStatus.ready && retry == NoteStatus.saved) gaps.indexOfFirst { retranscribable(it, chunks) } else -1
         gaps.forEachIndexed { index, gap ->
@@ -172,8 +186,8 @@ internal object NotesModel {
             out += NoteBanner("Not captured, ${NoteExport.clock(gap.start)} to ${NoteExport.clock(end)}.",
                 if (gap.track == 1) "The other side's audio stopped and came back." else "Your microphone stopped and came back.", index == retried)
         }
-        // On the phone only launch recovery leaves a gap without an end (lane 12).
-        if (gaps.any { it.end == null }) out += NoteBanner(INTERRUPTED)
+        // An open gap is launch recovery's (lane 12) only when the capture says interrupted; else the line cap's, and coverage is unknown.
+        if (gaps.any { it.end == null }) out += NoteBanner(if (interrupted) INTERRUPTED else MISSING)
         document?.incompleteWindows?.takeIf { it.isNotEmpty() }?.let { windows ->
             out += NoteBanner("Notes are missing for ${windows.joinToString(", ") { "${NoteExport.clock(it.start)} to ${NoteExport.clock(it.end)}" }}.",
                 retry = note.status == NoteStatus.ready && retry == NoteStatus.writing)
@@ -191,6 +205,12 @@ internal object NotesModel {
         return note.audioExpires?.let { it <= nowMs * 1_000_000 } ?: true
     }
 
+    /** This note is recording or being processed (transcription, a Retry, writing notes or a kind switch): Keep audio and Delete wait. */
+    fun processing(note: NoteRecord, regenerating: Boolean) = regenerating || (note.status != NoteStatus.ready && note.status != NoteStatus.failed)
+
+    /** Details menu, worded as the Mac's. */
+    fun dropped(document: NoteDocument?): String? = document?.dropped?.takeIf { it > 0 }?.let { "$it ${if (it == 1) "line" else "lines"} left out because they had no source." }
+
     /** Playing would be heard by a recording note's microphone, so Play waits while any note records. */
     fun canPlay(note: NoteRecord, audioGone: Boolean, recordingAny: Boolean) =
         !recordingAny && !audioGone && (note.status == NoteStatus.ready || note.status == NoteStatus.failed)
@@ -204,11 +224,12 @@ internal object NotesModel {
     fun provider(store: Store, settings: Settings): String? =
         runCatching { settings.endpoint() }.getOrNull()?.takeIf { it.custom || store.hasKey(it.scope) }?.label
 
-    /** Lane 06 kind switch; null is Auto. The choice is saved first, so a failed switch keeps it for Retry; the old notes stay. */
-    suspend fun switchKind(store: NoteStore, id: UUID, kind: String?, regenerate: suspend (UUID, String?) -> Unit): String? {
-        store.update(id) { it.copy(kindChosen = kind) }
-        return try { regenerate(id, kind); null } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { KIND_FAILED }
-    }
+    /** Lane 06 kind switch; null is Auto. [regenerate] saves the choice first, so a failed switch keeps it for Retry; the old notes stay. */
+    suspend fun switchKind(id: UUID, kind: String?, regenerate: suspend (UUID, String?) -> Unit): String? =
+        try { regenerate(id, kind); null } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { KIND_FAILED }
+
+    /** The failed switch's Retry: writes the saved choice again. */
+    suspend fun retryKind(store: NoteStore, id: UUID, regenerate: suspend (UUID, String?) -> Unit): String? = switchKind(id, store.load(id).kindChosen, regenerate)
 
     /** Single use: the previous notes come back and the file is gone. */
     fun restorePrevious(store: NoteStore, id: UUID): Boolean {
@@ -222,7 +243,7 @@ internal object NotesModel {
     }
 
     /** Re-queues by the Retry table; the caller kicks the processor. No Retry replaces notes.previous.json. */
-    fun retry(store: NoteStore, id: UUID, step: NoteStatus) {
+    fun retry(store: NoteStore, id: UUID, step: NoteStatus) = synchronized(store) { // one step, so expiry never sees the chunks queued but the note idle
         if (step == NoteStatus.saved) store.retryLostChunks(id)
         store.update(id) { it.copy(status = step, failure = null, failedStep = null) }
     }
@@ -231,8 +252,9 @@ internal object NotesModel {
         val note = runCatching { store.load(id) }.getOrNull() ?: return null
         val transcript = runCatching { store.readTranscript(id)?.let { NoteTranscript.decode(it.toString(Charsets.UTF_8)) } }.getOrNull()
         val document = runCatching { store.readNotes(id)?.let { NoteDocument.decode(it.toString(Charsets.UTF_8)) } }.getOrNull()
-        val lost = runCatching { lostChunks(store.readCapture(id), store.audioChunks(id)) }.getOrDefault(emptySet())
-        return LoadedNote(note, transcript, document, runCatching { store.hasPreviousNotes(id) }.getOrDefault(false), lost)
+        val capture = runCatching { store.readCapture(id) }.getOrNull()
+        val lost = runCatching { lostChunks(capture, store.audioChunks(id)) }.getOrDefault(emptySet())
+        return LoadedNote(note, transcript, document, runCatching { store.hasPreviousNotes(id) }.getOrDefault(false), lost, capture?.state == NoteCapture.INTERRUPTED)
     }
 
     // ponytail: reads every note's files per query, off the main thread; fine to a few hundred notes, index them if search lags.
@@ -248,6 +270,22 @@ internal object NotesModel {
     /** The last two lines heard so far, for the recording screen. */
     fun lastHeard(capture: NoteCapture?): List<String> = capture?.chunks.orEmpty()
         .flatMap { c -> c.heard?.cues?.map { it.text } ?: listOfNotNull(c.heard?.text) }.map { it.swiftTrim() }.filter { it.isNotEmpty() }.takeLast(2)
+
+    /**
+     * Reserves and writes a playable clip off the main thread. The caller owns the returned file; if the caller is cancelled at any
+     * point, including as the IO block returns, the clip is released here (deleted and dropped from [CaptureAudio]'s active set).
+     */
+    suspend fun clip(directory: File, read: () -> ByteArray?, fromMs: Long, toMs: Long?): File? {
+        var made: File? = null
+        try {
+            withContext(Dispatchers.IO) {
+                val bytes = runCatching(read).getOrNull() ?: return@withContext
+                runCatching { CaptureAudio.reserve(directory).also { made = it }.writeBytes(slice(bytes, fromMs, toMs)) }
+                    .onFailure { made?.let(CaptureAudio::release); made = null }
+            }
+            return made.also { made = null }
+        } finally { made?.let(CaptureAudio::release) }
+    }
 
     /** The played span, cut from a chunk's 16 kHz PCM16 WAV and kept inside it; [toMs] null is the chunk's end. */
     fun slice(wav: ByteArray, fromMs: Long, toMs: Long?): ByteArray {
@@ -420,7 +458,10 @@ private enum class NoteTab { Notes, Transcript }
     }
     var tab by rememberSaveable(id) { mutableStateOf(NoteTab.Notes) }
     var open by rememberSaveable(id) { mutableStateOf<String?>(null) }
-    var switching by remember(id) { mutableStateOf(false) }
+    var switching by remember(id) { mutableStateOf(false) } // from the tap until the processor lists the switch
+    val processor = produceState<NoteProcessor?>(null) { value = withContext(Dispatchers.IO) { ParlaService.noteProcessor(context) } }.value
+    val regenerating by remember(processor) { processor?.regenerating ?: MutableStateFlow(emptySet()) }.collectAsStateWithLifecycle()
+    val kindFailures by remember(processor) { processor?.kindFailed ?: MutableStateFlow(emptySet()) }.collectAsStateWithLifecycle()
     var rename by remember { mutableStateOf<String?>(null) }
     var delete by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
@@ -447,9 +488,20 @@ private enum class NoteTab { Notes, Transcript }
     LaunchedEffect(gone) { if (gone) stop() }
     val canPlay = NotesModel.canPlay(note, gone, live.recording)
     val starts = NoteExport.starts(transcript)
-    val banners = NotesModel.banners(note, transcript, document, gone, settings.notesRoute, provider, state.lost)
+    val switchBusy = switching || id in regenerating
+    val kindFailed = id in kindFailures
+    val processing = NotesModel.processing(note, switchBusy)
+    val banners = NotesModel.banners(note, transcript, document, gone, settings.notesRoute, provider, state.lost, state.interrupted, kindFailed)
     val retryStep = NotesModel.retryStep(note, transcript, document, if (gone) emptySet() else state.lost)
-    val canSwitch = !switching && settings.notesRoute != "off" && transcript?.lines?.isNotEmpty() == true &&
+    fun switchKind(run: suspend (NoteProcessor) -> String?) {
+        val p = processor ?: return
+        switching = true
+        scope.launch {
+            val failed = try { withContext(Dispatchers.IO) { run(p) } } finally { switching = false }
+            if (failed != null && id !in p.kindFailed.value) message(failed) // a failed switch has its banner; this is one that could not start
+        }
+    }
+    val canSwitch = !switchBusy && settings.notesRoute != "off" && transcript?.lines?.isNotEmpty() == true &&
         (note.status == NoteStatus.ready || (note.status == NoteStatus.failed && note.failedStep == "notes"))
     fun io(block: suspend (NoteStore) -> Unit) { val s = store ?: return; scope.launch { withContext(Dispatchers.IO) { runCatching { block(s) } } } }
 
@@ -458,12 +510,7 @@ private enum class NoteTab { Notes, Transcript }
         val s = store ?: return
         stop(); playing = key
         scope.launch {
-            val file = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = s.readChunk(id, NoteChunk(audio.removeSuffix(".wav").toInt(), 0, 0)) ?: error("No audio")
-                    CaptureAudio.reserve(File(context.cacheDir, "audio")).also { f -> runCatching { f.writeBytes(NotesModel.slice(bytes, from, to)) }.onFailure { CaptureAudio.release(f); throw it } }
-                }.getOrNull()
-            }
+            val file = NotesModel.clip(File(context.cacheDir, "audio"), { s.readChunk(id, NoteChunk(audio.removeSuffix(".wav").toInt(), 0, 0)) }, from, to)
             if (playing != key || file == null) { file?.let(CaptureAudio::release); if (playing == key) { playing = null; message("Couldn't play this audio.") }; return@launch }
             clip = file
             runCatching { player.play(file) { if (clip === file) stop() } }.onFailure { stop(); message("Couldn't play this audio.") }
@@ -483,7 +530,7 @@ private enum class NoteTab { Notes, Transcript }
             Text(NoteExport.title(note), Modifier.fillMaxWidth().clickable(onClickLabel = "Rename") { rename = NoteExport.title(note) }.padding(top = 6.dp, bottom = 4.dp),
                 fontSize = 23.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = NoteInk)
             Text(NotesModel.facts(note, document, nowMs, zone).joinToString("   "), color = NoteSoft, fontSize = 13.sp, lineHeight = 18.sp)
-            if (switching) Text("Writing notes…", color = NoteSoft, fontSize = 13.sp)
+            if (switchBusy) Text("Writing notes…", color = NoteSoft, fontSize = 13.sp)
             else if (note.status != NoteStatus.ready && note.status != NoteStatus.failed) NotesModel.status(note)?.let { Text("$it…", color = NoteSoft, fontSize = 13.sp) }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
@@ -493,12 +540,7 @@ private enum class NoteTab { Notes, Transcript }
                     DropdownMenu(kinds, { kinds = false }) {
                         (listOf<NoteKind?>(null) + NoteKind.all).forEach { kind ->
                             DropdownMenuItem(text = { Text((kind?.name ?: "Auto") + if (note.kindChosen == kind?.id) "  ✓" else "") }, onClick = {
-                                kinds = false; val s = store ?: return@DropdownMenuItem
-                                switching = true
-                                scope.launch {
-                                    val failed = withContext(Dispatchers.IO) { NotesModel.switchKind(s, id, kind?.id, ParlaService.noteProcessor(context)::regenerate) }
-                                    switching = false; failed?.let(message)
-                                }
+                                kinds = false; switchKind { p -> NotesModel.switchKind(id, kind?.id, p::regenerate) }
                             })
                         }
                     }
@@ -516,12 +558,15 @@ private enum class NoteTab { Notes, Transcript }
                     IconButton(onClick = { details = true }) { Icon(painterResource(R.drawable.ic_bar_menu), "More options", Modifier.size(24.dp), tint = M3Gray) }
                     DropdownMenu(details, { details = false }) {
                         DropdownMenuItem(text = { Text("Export") }, onClick = { details = false; export.launch(NoteExport.title(note).replace(Regex("[^A-Za-z0-9 ,._-]"), "").trim().ifEmpty { "Note" }.take(80) + ".md") })
-                        if (!gone && note.status != NoteStatus.recording) DropdownMenuItem(text = { Text("Keep audio") },
-                            trailingIcon = { Checkbox(note.audioKept, null) }, onClick = { details = false; stop(); io { it.setKeepAudio(id, !note.audioKept) } })
+                        // Keep audio and Delete wait while this note records or is processed in any way.
+                        if (!gone) DropdownMenuItem(text = { Text("Keep audio") }, enabled = !processing,
+                            trailingIcon = { Checkbox(note.audioKept, null, enabled = !processing) }, onClick = { details = false; stop(); io { it.setKeepAudio(id, !note.audioKept) } })
+                        if (processing) DropdownMenuItem(text = { Text(NotesModel.WAIT) }, onClick = {}, enabled = false)
                         if (!gone && !note.audioKept) note.audioExpires?.let { DropdownMenuItem(text = { Text("Audio is removed on " + NoteExport.format(it, "d MMM yyyy", zone)) }, onClick = {}, enabled = false) }
-                        NotesModel.writtenBy(document).forEach { DropdownMenuItem(text = { Text(it) }, onClick = {}, enabled = false) }
-                        if (state.previous && !switching) DropdownMenuItem(text = { Text("Restore previous") }, onClick = { details = false; io { NotesModel.restorePrevious(it, id) } })
-                        if (note.status != NoteStatus.recording) DropdownMenuItem(text = { Text("Delete note", color = MaterialTheme.colorScheme.error) }, onClick = { details = false; delete = true })
+                        (NotesModel.writtenBy(document) + listOfNotNull(NotesModel.dropped(document))).forEach { DropdownMenuItem(text = { Text(it) }, onClick = {}, enabled = false) }
+                        if (state.previous && !switchBusy) DropdownMenuItem(text = { Text("Restore previous") }, onClick = { details = false; io { NotesModel.restorePrevious(it, id) } })
+                        DropdownMenuItem(text = { Text("Delete note", color = if (processing) NoteSoft else MaterialTheme.colorScheme.error) }, enabled = !processing,
+                            onClick = { details = false; delete = true })
                     }
                 }
             }
@@ -532,9 +577,10 @@ private enum class NoteTab { Notes, Transcript }
                     Text(banner.title, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = NoteInk)
                     banner.detail?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = NoteInk) }
                 }
-                if (banner.retry && retryStep != null) TextButton(onClick = {
-                    io { NotesModel.retry(it, id, retryStep); ParlaService.noteProcessor(context).kick(id) }
-                }, enabled = !switching) { Text("Retry") }
+                if (banner.retry && (banner.title == NotesModel.KIND_FAILED || retryStep != null)) TextButton(onClick = {
+                    if (banner.title == NotesModel.KIND_FAILED) store?.let { s -> switchKind { p -> NotesModel.retryKind(s, id, p::regenerate) } }
+                    else retryStep?.let { step -> io { NotesModel.retry(it, id, step); ParlaService.noteProcessor(context).kick(id) } }
+                }, enabled = !switchBusy) { Text("Retry") }
             }
         }
         item {
@@ -553,7 +599,7 @@ private enum class NoteTab { Notes, Transcript }
                 items(section.items) { item -> Column {
                     val key = "${section.id}-${item.id}"
                     val proof = if (open == key) transcript?.let { NotesModel.proof(item, it, note.durationMs) } else null
-                    NoteItemRow(item, starts, open == key, checked = item.id in note.checked, onToggle = {
+                    NoteItemRow(item, starts, transcript?.let { NotesModel.speaker(item, it) }, open == key, checked = item.id in note.checked, onToggle = {
                         io { s -> s.update(id) { r -> r.copy(checked = if (item.id in r.checked) r.checked - item.id else r.checked + item.id) } }
                     }, onOpen = { open = if (open == key) null else key })
                     if (proof != null) ProofCard(proof, transcript?.approximate == true, playing == key, canPlay, gone, live.recording, note.durationMs) {
@@ -592,20 +638,40 @@ private enum class NoteTab { Notes, Transcript }
         dismissButton = { TextButton(onClick = { delete = false }) { Text("Cancel", color = M3Gray) } })
 }
 
-@Composable private fun NoteItemRow(item: NoteDocument.Item, starts: Map<Long, Long>, open: Boolean, checked: Boolean, onToggle: () -> Unit, onOpen: () -> Unit) = Column {
+/** Lane 06's item types: prose as paragraphs, points and questions as bullet lines, quotes in the serif face under their speaker,
+ *  tasks as checkbox lines with owner and due after them. Every item keeps its time and opens its proof. */
+@Composable private fun NoteItemRow(item: NoteDocument.Item, starts: Map<Long, Long>, speaker: String?, open: Boolean, checked: Boolean, onToggle: () -> Unit, onOpen: () -> Unit) = Column {
+    val prose = item.type == "prose"; val quote = item.type == "quote"; val done = item.type == "task" && checked
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (item.type == "task") Checkbox(checked, { onToggle() }, Modifier.size(36.dp))
-        Row(Modifier.weight(1f).clickable(onClickLabel = if (open) "Close source" else "Open source", onClick = onOpen).padding(vertical = 8.dp)
+        when (item.type) {
+            // One toggle node: TalkBack reads the task, "checkbox" and its state.
+            "task" -> Box(Modifier.size(36.dp).toggleable(checked, role = Role.Checkbox, onValueChange = { onToggle() }).semantics { contentDescription = item.text },
+                contentAlignment = Alignment.Center) { Checkbox(checked, null) }
+            "point", "question" -> { Box(Modifier.size(5.dp).clip(CircleShape).background(NoteInk)); Spacer(Modifier.width(10.dp)) }
+        }
+        Row(Modifier.weight(1f).clickable(onClickLabel = if (open) "Close source" else "Open source", onClick = onOpen).padding(vertical = if (prose) 6.dp else 9.dp)
             .clearAndSetSemantics { contentDescription = NotesModel.spoken(item, starts); role = Role.Button }, verticalAlignment = Alignment.CenterVertically) {
-            val extra = listOfNotNull(item.owner, item.due).joinToString(", ")
-            Text((if (item.type == "quote") "“${item.text}”" else item.text) + if (extra.isEmpty()) "" else " ($extra)", Modifier.weight(1f), fontSize = 15.sp, lineHeight = 20.sp, color = NoteInk)
+            Column(Modifier.weight(1f)) {
+                if (quote && speaker != null) Text(speaker, color = NoteSoft, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                val said = "Not said."
+                val text = androidx.compose.ui.text.buildAnnotatedString {
+                    if (quote) append("“${item.text}”")
+                    else if (item.type == "question" && item.text.endsWith(said)) {
+                        append(item.text.dropLast(said.length)); withStyle(SpanStyle(color = NoteSoft)) { append(said) }
+                    } else append(item.text)
+                }
+                Text(text, fontFamily = if (quote) Garamond else null, fontSize = if (prose || quote) 15.5.sp else 14.5.sp, lineHeight = if (prose || quote) 23.sp else 20.sp,
+                    color = if (done) NoteSoft else NoteInk, textDecoration = if (done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null)
+                val who = listOfNotNull(item.owner, item.due).joinToString(", ")
+                if (item.type == "task" && who.isNotEmpty()) Text(who, color = NoteSoft, fontSize = 12.sp, lineHeight = 16.sp)
+            }
             Spacer(Modifier.width(10.dp))
             Text("▶ " + NoteExport.clock(NoteExport.start(item, starts) ?: 0), Modifier.clip(RoundedCornerShape(11.dp)).background(if (open) NoteInk else Color.Transparent)
                 .border(1.dp, if (open) NoteInk else NoteLine, RoundedCornerShape(11.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
                 color = if (open) Color.White else NoteSoft, fontSize = 11.5.sp)
         }
     }
-    HorizontalDivider(color = NoteLine)
+    if (!prose) HorizontalDivider(color = NoteLine)
 }
 
 @Composable private fun ProofCard(proof: NoteProof, approximate: Boolean, playing: Boolean, canPlay: Boolean, gone: Boolean, recording: Boolean, durationMs: Long, onPlay: () -> Unit) {

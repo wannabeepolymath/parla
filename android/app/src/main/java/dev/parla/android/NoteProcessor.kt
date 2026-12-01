@@ -6,11 +6,16 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
@@ -37,7 +42,14 @@ internal class NoteProcessor(
     // Lazy: the service creates this before its first startForeground; the store's first use runs launch recovery on disk.
     private val store by notes
     private val pending = LinkedHashSet<UUID>()
-    private val regenerating = mutableSetOf<UUID>()
+    private val regenerations = mutableMapOf<UUID, Deferred<Unit>>()
+    private val switching = MutableStateFlow(emptySet<UUID>())
+    private val switchFailed = MutableStateFlow(emptySet<UUID>())
+    /** Notes whose kind switch is running (at most one per note). */
+    val regenerating = switching.asStateFlow()
+    // ponytail: kept in memory like the Mac's message; a restart drops the banner, not the saved choice.
+    /** Notes whose last kind switch failed: they show [NOTES_FAILED]'s banner with a Retry of the saved choice until one succeeds. */
+    val kindFailed = switchFailed.asStateFlow()
     private var work: Job? = null
     private var again = false
     private var active: UUID? = null
@@ -73,26 +85,45 @@ internal class NoteProcessor(
 
     /** Deletes a note. Work on it is cancelled first, and its folder goes only once a cancelled native call has really exited. */
     suspend fun remove(id: UUID) {
-        synchronized(this) { pending -= id; work.takeIf { active == id } }?.cancelAndJoin()
+        val (job, switch) = synchronized(this) { pending -= id; Pair(work.takeIf { active == id }, regenerations[id]) }
+        job?.cancelAndJoin(); switch?.cancelAndJoin() // a kind switch's model call has returned before the folder goes
+        switchFailed.update { it - id }
         NativeTasks.run {} // the serial native executor: an abandoned recognition on this note's audio has returned
         store.remove(id)
         kick()
     }
 
-    /** Lane 06 kind switch (null is Auto). On success the old notes become notes.previous.json; on failure nothing changes. */
+    /**
+     * Lane 06 kind switch (null is Auto), as the Mac's regenerateNote. Needs only the transcript, so it runs while another note
+     * records. The choice is saved first, so a failure keeps it for Retry. On success the old notes become notes.previous.json;
+     * on failure the notes files are untouched. It runs in the processor's scope, so [remove] can cancel and wait for it.
+     */
     suspend fun regenerate(id: UUID, kind: String?) {
         val record = store.load(id); val route = route()
         val transcript = runCatching { store.readTranscript(id)?.let { NoteTranscript.decode(it.toString(Charsets.UTF_8)) } }.getOrNull()
         val allowed = (record.status == NoteStatus.ready || (record.status == NoteStatus.failed && record.failedStep == "notes")) &&
             route == PROVIDER && transcript != null && transcript.lines.isNotEmpty()
-        check(allowed && synchronized(this) { regenerating.add(id) }) { "Notes can't be written for this recording right now." }
-        try {
-            val document = generate(transcript!!, kind, route)
-            store.writeNotes(id, document.encode().toByteArray(), keepPrevious = true)
-            store.update(id) { adopt(it.copy(kindChosen = kind, route = route), document) }
-        } catch (cancelled: CancellationException) { throw cancelled
-        } catch (_: Exception) { throw IllegalStateException(NOTES_FAILED) // fixed text: provider replies and keys never reach the UI
-        } finally { synchronized(this) { regenerating -= id } }
+        val job = synchronized(this) {
+            check(allowed && id !in regenerations) { "Notes can't be written for this recording right now." }
+            scope.async(Dispatchers.IO, CoroutineStart.LAZY) {
+                store.hold(id, true)
+                try {
+                    store.update(id) { it.copy(kindChosen = kind, route = route) }
+                    val document = generate(transcript!!, kind, route)
+                    currentCoroutineContext().ensureActive()
+                    store.writeNotes(id, document.encode().toByteArray(), keepPrevious = true)
+                    store.update(id) { adopt(it, document) }
+                    switchFailed.update { it - id }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (_: Exception) {
+                    switchFailed.update { it + id }
+                    throw IllegalStateException(NOTES_FAILED) // fixed text: provider replies and keys never reach the UI
+                } finally { store.hold(id, false) }
+            }.also { regenerations[id] = it; switching.value = regenerations.keys.toSet() }
+        }
+        job.invokeOnCompletion { synchronized(this) { if (regenerations[id] === job) regenerations -= id; switching.value = regenerations.keys.toSet() } }
+        job.start()
+        job.await()
     }
 
     private suspend fun run() {

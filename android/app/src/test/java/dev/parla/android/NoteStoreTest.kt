@@ -129,7 +129,7 @@ class NoteStoreTest {
         assertNull(begun.audioExpires)
         assertEquals(NoteStatus.recording, begun.status)
         s.writeChunk(id, 1, ShortArray(1600) { 500 }, 1600)
-        s.update(id) { it.copy(status = NoteStatus.saved) }
+        s.update(id) { it.copy(status = NoteStatus.ready) } // a note being processed never expires (lane 14)
         s.writeTranscript(id, "words".toByteArray())
         store(now = created + 30 * day).list() // kept audio never expires
         assertTrue(store().audioChunks(id).isNotEmpty())

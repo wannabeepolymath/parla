@@ -10,6 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -69,12 +72,13 @@ class NotesScreensTest {
         val lines = listOf(line(1, 0), line(2, 900_000))
         val ready = note(0)
         fun banners(t: NoteTranscript?, d: NoteDocument?, note: NoteRecord = ready, gone: Boolean = false, route: String = "provider",
-                    provider: String? = "Anthropic", lost: Set<Long> = emptySet()) = NotesModel.banners(note, t, d, gone, route, provider, lost)
+                    provider: String? = "Anthropic", lost: Set<Long> = emptySet(), interrupted: Boolean = false) = NotesModel.banners(note, t, d, gone, route, provider, lost, interrupted)
         val gap = NoteTranscript.Gap(0, 842_000, 880_000)
         assertEquals(listOf(NoteBanner("Not captured, 14:02 to 14:40.", "Your microphone stopped and came back.", retry = false)),
             banners(transcript(lines, listOf(gap)), document()))
         assertTrue("a gap whose chunk can be transcribed again offers Retry", banners(transcript(lines, listOf(gap)), document(), lost = setOf(842_000)).single().retry)
-        assertEquals(listOf(NoteBanner("Recording stopped when the app was closed.")), banners(transcript(lines, listOf(NoteTranscript.Gap(0, 60_000, null))), document()))
+        assertEquals(listOf(NoteBanner("Recording stopped when the app was closed.")),
+            banners(transcript(lines, listOf(NoteTranscript.Gap(0, 60_000, null))), document(), interrupted = true))
         assertEquals(listOf(NoteBanner("Add an AI provider in Settings to get notes. The transcript is below.")),
             banners(transcript(lines), null, route = "off", provider = null))
         assertEquals(listOf(NoteBanner("Notes are off. Turn on notes in Settings to get a summary.")), banners(transcript(lines), null, route = "off"))
@@ -86,7 +90,7 @@ class NotesScreensTest {
         assertEquals(listOf(NoteBanner("Notes couldn't be written.", retry = true)), banners(transcript(lines), null, failed))
         assertEquals("nothing until the note is finished", emptyList<NoteBanner>(), banners(transcript(lines), null, note(0, status = NoteStatus.transcribing)))
         // Lane 07's order: gaps, missing coverage, missing notes, audio, notes off.
-        val all = banners(transcript(lines, listOf(gap, NoteTranscript.Gap(0, 950_000, null))), document(listOf(NoteDocument.MissingWindow(0, 60_000))), gone = true)
+        val all = banners(transcript(lines, listOf(gap, NoteTranscript.Gap(0, 950_000, null))), document(listOf(NoteDocument.MissingWindow(0, 60_000))), gone = true, interrupted = true)
         assertEquals(listOf("Not captured, 14:02 to 14:40.", "Recording stopped when the app was closed.", "Notes are missing for 0:00 to 1:00.",
             "Audio is no longer kept. The words are still here."), all.map { it.title })
     }
@@ -170,7 +174,7 @@ class NotesScreensTest {
         store.writeNotes(id, first.encode().toByteArray(), keepPrevious = false)
         fun kind() = NoteDocument.decode(store.readNotes(id)!!.toString(Charsets.UTF_8)).kind
 
-        assertNull(NotesModel.switchKind(store, id, "lecture", processor(lecture)::regenerate))
+        assertNull(NotesModel.switchKind(id, "lecture", processor(lecture)::regenerate))
         assertEquals("lecture", kind()); assertEquals("lecture", store.load(id).kindChosen)
         assertTrue("Restore previous is offered", store.hasPreviousNotes(id))
         assertTrue(NotesModel.restorePrevious(store, id))
@@ -179,10 +183,98 @@ class NotesScreensTest {
         assertFalse(NotesModel.restorePrevious(store, id))
 
         // A failed switch keeps the old notes and the user's choice, so Retry writes the chosen kind; Auto clears it.
-        assertEquals(NotesModel.KIND_FAILED, NotesModel.switchKind(store, id, "journal", processor(null)::regenerate))
+        assertEquals(NotesModel.KIND_FAILED, NotesModel.switchKind(id, "journal", processor(null)::regenerate))
         assertEquals("meeting", kind()); assertEquals("journal", store.load(id).kindChosen)
-        NotesModel.switchKind(store, id, null, processor(null)::regenerate)
+        NotesModel.switchKind(id, null, processor(null)::regenerate)
         assertNull(store.load(id).kindChosen)
+    }
+
+    @Test fun openGapSaysInterruptedOnlyAfterCaptureRecovery() {
+        val lines = transcript(listOf(line(1, 0)), listOf(NoteTranscript.Gap(0, 60_000, null)))
+        fun titles(interrupted: Boolean) = NotesModel.banners(note(0), lines, null, false, "off", null, emptySet(), interrupted).map { it.title }
+        assertTrue("recovery marked the capture interrupted", NotesModel.INTERRUPTED in titles(true))
+        assertFalse(NotesModel.MISSING in titles(true))
+        assertTrue("the line cap's open gap: lane 07's coverage wording", "Part of this recording may be missing." in titles(false))
+        assertFalse(NotesModel.INTERRUPTED in titles(false))
+
+        // The flag comes from capture.json's state, read with the note.
+        val store = NoteStore(File(temporary.root, "notes"))
+        val id = store.begin("off", null)
+        assertFalse(NotesModel.load(store, id)!!.interrupted)
+        store.writeCapture(id, NoteCapture(NoteCapture.INTERRUPTED, emptyList(), listOf(NoteGap(0, null))))
+        assertTrue(NotesModel.load(store, id)!!.interrupted)
+    }
+
+    @Test fun failedKindSwitchShowsRetryThatWritesTheSavedChoice() = runBlocking {
+        val store = NoteStore(File(temporary.root, "notes"))
+        val id = UUID.randomUUID()
+        store.create(NoteRecord(id, 1, listOf(NoteSource("Microphone", "microphone")), NoteStatus.ready, "provider", true, kind = "meeting", title = "Launch"))
+        val t = transcript(listOf(line(1, 0, text = "We agreed to move the launch to Friday if legal approves the copy. ".repeat(3))))
+        store.writeTranscript(id, t.encode().toByteArray())
+        val first = NoteDocument("meeting", "Launch", listOf(NoteDocument.Section("decisions", listOf(NoteDocument.Item("point", "Launch moves to Friday", null, null, listOf(1L))))),
+            "provider", "m", 0, 0, emptyList())
+        store.writeNotes(id, first.encode().toByteArray(), keepPrevious = false)
+        fun shown() = NoteDocument.decode(store.readNotes(id)!!.toString(Charsets.UTF_8))
+        // The model answers "meeting"; only a switch that passes the saved choice (lecture) as the fixed kind turns it into a lecture.
+        var reply: String? = null
+        val model: NoteModel = { _, _ -> reply ?: throw ApiFailure("rejected") }
+        val p = NoteProcessor(lazy { store }, scope, recognize = { null }, route = { "provider" }, writer = { Pair(model, "m") })
+
+        assertEquals(NotesModel.KIND_FAILED, NotesModel.switchKind(id, "lecture", p::regenerate))
+        assertArrayEquals("the old notes stay", first.encode().toByteArray(), store.readNotes(id))
+        assertTrue(id in p.kindFailed.value)
+        val banner = NotesModel.banners(store.load(id), t, shown(), false, "provider", "Anthropic", emptySet(), kindFailed = id in p.kindFailed.value).first()
+        assertEquals(NoteBanner(NotesModel.KIND_FAILED, retry = true), banner)
+
+        reply = """{"kind":"meeting","title":"Launch talk","sections":[{"id":"ideas","items":[{"type":"point","text":"Launch depends on legal","lines":[1]}]}]}"""
+        assertNull(NotesModel.retryKind(store, id, p::regenerate))
+        assertEquals("Retry wrote the saved choice", "lecture", shown().kind)
+        assertEquals("lecture", store.load(id).kindChosen)
+        assertFalse("the banner goes once a switch succeeds", id in p.kindFailed.value)
+        assertTrue("Restore previous brings back the old notes", store.hasPreviousNotes(id))
+    }
+
+    @Test fun keepAudioAndDeleteWaitWhileTheNoteIsProcessed() {
+        listOf(NoteStatus.recording, NoteStatus.saved, NoteStatus.transcribing, NoteStatus.writing).forEach {
+            assertTrue(it.name, NotesModel.processing(note(0, status = it), regenerating = false))
+        }
+        assertFalse(NotesModel.processing(note(0), regenerating = false))
+        assertFalse(NotesModel.processing(note(0, status = NoteStatus.failed), regenerating = false))
+        assertTrue("a kind switch", NotesModel.processing(note(0), regenerating = true))
+
+        // Expired audio is never removed while the note is processed; it goes once that ends.
+        val store = NoteStore(File(temporary.root, "notes"), clock = { now })
+        val id = store.begin("off", null)
+        store.writeChunk(id, 0, ShortArray(16_000), 16_000)
+        for (status in listOf(NoteStatus.saved, NoteStatus.transcribing, NoteStatus.writing)) {
+            store.update(id) { it.copy(status = status, audioKept = false, audioExpires = 1) }
+            store.list()
+            assertEquals(status.name, listOf("00000.wav"), store.audioChunks(id))
+        }
+        store.update(id) { it.copy(status = NoteStatus.ready) }
+        store.hold(id, true); store.list()
+        assertEquals("held by a kind switch", listOf("00000.wav"), store.audioChunks(id))
+        store.hold(id, false); store.list()
+        assertEquals(emptyList<String>(), store.audioChunks(id))
+        assertNull(store.load(id).audioExpires)
+    }
+
+    @Test fun cancelledPlaybackPreparationLeavesNoClip() = runBlocking {
+        val directory = temporary.newFolder("audio")
+        val wav = WavHeader.create(32_000) + ByteArray(32_000)
+        assertNotNull(NotesModel.clip(directory, { wav }, 0, 500)?.also(CaptureAudio::release))
+        val reading = CountDownLatch(1); val release = CountDownLatch(1)
+        val preparing = launch(Dispatchers.Default) { NotesModel.clip(directory, { reading.countDown(); release.await(); wav }, 0, 500) }
+        assertTrue(reading.await(5, TimeUnit.SECONDS))
+        preparing.cancel() // cancelled while the IO block runs: the clip is written, then withContext throws as it returns
+        release.countDown(); preparing.join()
+        assertEquals(emptyList<String>(), directory.list()!!.toList())
+    }
+
+    @Test fun detailsMenuCountsDroppedLines() {
+        assertNull(NotesModel.dropped(document()))
+        assertEquals("1 line left out because they had no source.", NotesModel.dropped(document().copy(dropped = 1)))
+        assertEquals("3 lines left out because they had no source.", NotesModel.dropped(document().copy(dropped = 3)))
     }
 
     @Test fun shareOverCapOffersExport() {
