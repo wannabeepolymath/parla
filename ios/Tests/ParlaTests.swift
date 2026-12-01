@@ -541,3 +541,194 @@ final class NotesHomeTests: XCTestCase {
         for route in ["Scratchpad", "Notes", "Home", "unknown"] { XCTAssertEqual(RootView.screen(route), .notes, route) }
     }
 }
+@MainActor final class NoteRecorderTests: XCTestCase {
+    private final class Fake { var ms: Int64 = 0; var free: Int64 = 1 << 40; var starts = 0; var stops = 0 }
+    private var root: URL!
+    private var store: SessionStore!
+    private let fake = Fake()
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        store = SessionStore(file: ProtectedFile(url: root.appendingPathComponent("session.json"), initial: { SessionEnvelope() }))
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+    private func recorder() -> NoteRecorder {
+        let fake = fake, store = store!
+        return NoteRecorder(root: root, sessions: { store }, source: .init(start: { _ in fake.starts += 1 }, stop: { fake.stops += 1 }),
+                            clock: { fake.ms }, freeSpace: { fake.free })
+    }
+    private func capture(_ id: UUID) throws -> NoteCapture { try NoteCapture.load(NoteRecorder.folder(root, id)) }
+    private func audio(_ id: UUID, _ name: String) -> URL { NoteRecorder.folder(root, id).appendingPathComponent("audio/\(name)") }
+    private func record(_ id: UUID) throws -> NoteRecord { try NoteLibrary(root: root, legacyRecordingRoot: nil).load(id) }
+    private func speech(_ count: Int) -> [Float] { (0..<count).map { Float(sin(Double($0) / 9)) * 0.2 } }
+
+    func testChunkSealsAtThirtySecondsAndManifestListsIt() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        XCTAssertEqual(try record(id).status, .recording); XCTAssertTrue(try record(id).audioKept, "S2: new notes keep their audio")
+        notes.append(speech(NoteRecorder.chunkFrames + 100))
+        let manifest = try capture(id)
+        XCTAssertEqual(manifest.state, .recording)
+        XCTAssertEqual(manifest.chunks, [.init(index: 1, startMs: 0, frames: 480_000)])
+        XCTAssertEqual(try Eval.loadSamples(url: audio(id, "00001.wav")).count, 480_000)
+        XCTAssertEqual(notes.bufferedFrames, 100)
+    }
+    func testMemoryNeverHoldsMoreThanOneChunk() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        let piece = speech(1_024)
+        for _ in 0..<(NoteRecorder.chunkFrames * 2 / 1_024 + 10) {
+            notes.append(piece); XCTAssertLessThanOrEqual(notes.bufferedFrames, NoteRecorder.chunkFrames)
+        }
+        notes.append(speech(NoteRecorder.chunkFrames * 2))
+        XCTAssertLessThan(notes.bufferedFrames, NoteRecorder.chunkFrames)
+        XCTAssertEqual(try capture(id).chunks.map(\.index), [1, 2, 3, 4])
+        XCTAssertEqual(try capture(id).chunks.map(\.startMs), [0, 30_000, 60_000, 90_000], "Rollover chunks are contiguous")
+    }
+    func testInterruptionSealsPartialChunkAndRecordsGap() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(160_000)); fake.ms = 10_000
+        notes.interruptionBegan()
+        XCTAssertTrue(notes.paused); XCTAssertEqual(notes.notice, "Paused by a call")
+        XCTAssertEqual(try capture(id).chunks, [.init(index: 1, startMs: 0, frames: 160_000)])
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 10_000, endMs: nil)])
+        notes.append(speech(16_000))
+        XCTAssertEqual(notes.bufferedFrames, 0, "Nothing is captured while paused")
+        XCTAssertTrue(notes.recording)
+    }
+    func testResumeAfterInterruptionClosesGapAndStartsNewChunk() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(160_000)); fake.ms = 10_000
+        notes.interruptionBegan(); fake.ms = 25_000
+        notes.interruptionEnded(shouldResume: true)
+        XCTAssertFalse(notes.paused); XCTAssertNil(notes.notice); XCTAssertEqual(fake.starts, 2, "The tap is reinstalled")
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 10_000, endMs: 25_000)])
+        notes.append(speech(16_000)); fake.ms = 26_000
+        notes.stop()
+        let manifest = try capture(id)
+        XCTAssertEqual(manifest.state, .stopped)
+        XCTAssertEqual(manifest.chunks.last, .init(index: 2, startMs: 25_000, frames: 16_000))
+        XCTAssertEqual(try record(id).status, .transcribing); XCTAssertEqual(try record(id).durationMs, 26_000)
+    }
+    func testNoResumeLeavesOpenGapAndStateInterruptedOnRecovery() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(160_000)); fake.ms = 10_000
+        notes.interruptionBegan()
+        notes.interruptionEnded(shouldResume: false)
+        XCTAssertTrue(notes.paused); XCTAssertEqual(fake.starts, 1)
+        // The app is killed while paused; the next launch recovers.
+        XCTAssertEqual(recorder().recover(), [id])
+        let manifest = try capture(id)
+        XCTAssertEqual(manifest.state, .interrupted)
+        XCTAssertEqual(manifest.gaps, [.init(startMs: 10_000, endMs: nil)], "One open gap, not a second one")
+    }
+    func testRecoveryKeepsSealedChunksAndMarksInterrupted() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(NoteRecorder.chunkFrames * 3 / 2))
+        XCTAssertEqual(try store.read()?.phase, .recording)
+        XCTAssertEqual(recorder().recover(), [id])
+        let manifest = try capture(id)
+        XCTAssertEqual(manifest.state, .interrupted)
+        XCTAssertEqual(manifest.chunks, [.init(index: 1, startMs: 0, frames: 480_000)])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio(id, "00001.wav").path))
+        XCTAssertEqual(manifest.gaps, [.init(startMs: 30_000, endMs: nil)], "The unsealed tail is lost and says so")
+        XCTAssertEqual(try record(id).status, .transcribing); XCTAssertEqual(try record(id).durationMs, 30_000)
+        XCTAssertNotEqual(try store.read()?.active, true, "The keyboard is no longer refused")
+        XCTAssertEqual(recorder().recover(), [], "Recovery runs once")
+    }
+    func testStopsAtFourHours() async throws {
+        let notes = recorder()
+        let first = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = NoteRecorder.maximumMs
+        notes.append(speech(16_000))
+        XCTAssertEqual(try capture(first).state, .stopped)
+        XCTAssertEqual(try record(first).status, .transcribing)
+        XCTAssertEqual(try capture(first).chunks.map(\.frames), [32_000])
+        let second = try XCTUnwrap(notes.current)
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(try record(second).continues, first, "S4: the recording continues in a linked part 2")
+        XCTAssertEqual(notes.notice, "Four hours reached. Saved, and recording goes on as part 2.")
+        XCTAssertEqual(try store.read()?.phase, .recording, "The keyboard stays refused across parts")
+        fake.ms += 1_000; notes.append(speech(16_000)); notes.stop()
+        XCTAssertEqual(try capture(second).chunks, [.init(index: 1, startMs: 0, frames: 16_000)])
+    }
+    func testRefusesStartUnderFreeSpaceFloor() async throws {
+        fake.free = NoteRecorder.freeSpaceFloor - 1
+        do { _ = try await recorder().start(route: "off"); XCTFail("Must refuse") }
+        catch { XCTAssertEqual(error.localizedDescription, NoteRecorder.lowSpace) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("notes").path))
+        XCTAssertNil(try store.read()); XCTAssertEqual(fake.starts, 0)
+        // Space running out while recording stops and saves.
+        fake.free = 1 << 40
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        fake.free = NoteRecorder.freeSpaceFloor - 1
+        notes.append(speech(NoteRecorder.chunkFrames))
+        XCTAssertFalse(notes.recording)
+        XCTAssertEqual(try capture(id).state, .stopped); XCTAssertEqual(try capture(id).chunks.count, 1)
+        XCTAssertEqual(notes.notice, "Storage is almost full, so recording stopped. Saved.")
+    }
+    func testManifestWriteFailureStopsRecordingAndKeepsEarlierChunks() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(NoteRecorder.chunkFrames))
+        let manifest = NoteRecorder.folder(root, id).appendingPathComponent("capture.json")
+        let saved = try Data(contentsOf: manifest)
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false) // an atomic replace now fails
+        notes.append(speech(NoteRecorder.chunkFrames))
+        XCTAssertFalse(notes.recording)
+        XCTAssertEqual(notes.notice, NoteRecorder.saveFailed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio(id, "00001.wav").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio(id, "00002.wav").path), "An unlisted chunk is not left behind")
+        XCTAssertNotEqual(try store.read()?.active, true)
+        try FileManager.default.removeItem(at: manifest); try saved.write(to: manifest)
+        XCTAssertEqual(try capture(id).chunks.count, 1)
+    }
+    func testDictationRefusedWhileNoteRecording() async throws {
+        let notes = recorder()
+        _ = try await notes.start(route: "off")
+        XCTAssertThrowsError(try store.request(destination: .app)) { XCTAssertEqual($0.localizedDescription, NoteRecorder.dictationRefused) }
+        XCTAssertThrowsError(try store.request(destination: .note)) { XCTAssertEqual($0.localizedDescription, NoteRecorder.dictationRefused) }
+        notes.stop()
+        XCTAssertNoThrow(try store.request(destination: .app), "Dictation behaves as before once the note stops")
+    }
+    func testKeyboardRequestRefusedWhileNoteSessionActive() async throws {
+        let notes = recorder()
+        _ = try await notes.start(route: "off")
+        XCTAssertThrowsError(try store.request(destination: .keyboard, document: UUID(), instance: UUID())) {
+            XCTAssertEqual($0.localizedDescription, NoteRecorder.dictationRefused)
+        }
+        do { _ = try await notes.start(route: "off"); XCTFail("One note at a time") } catch {}
+    }
+    func testNoteSessionDoesNotExpireAtRecordingLifetime() async throws {
+        let notes = recorder()
+        _ = try await notes.start(route: "off")
+        let session = try XCTUnwrap(try store.read())
+        XCTAssertEqual(session.kind, .note)
+        XCTAssertEqual(try store.read(now: Date().addingTimeInterval(331))?.phase, .recording)
+        XCTAssertEqual(try store.read(now: Date().addingTimeInterval(5 * 3600))?.phase, .recording)
+        notes.poll()
+        XCTAssertTrue(notes.recording)
+    }
+    func testStopIntentStopsNoteRecorderAndCancelIntentAlsoSaves() async throws {
+        let notes = recorder()
+        for command in [SessionCommand.stop, .cancel] {
+            let id = try await notes.start(route: "off")
+            notes.append(speech(16_000))
+            let session = try XCTUnwrap(try store.read())
+            try store.command(command, id: session.id, generation: session.generation)
+            XCTAssertEqual(try store.read()?.phase, .recording, "\(command): a note is never thrown away from the lock screen")
+            notes.poll()
+            XCTAssertFalse(notes.recording, "\(command)")
+            XCTAssertEqual(try capture(id).state, .stopped)
+            XCTAssertEqual(try capture(id).chunks.map(\.frames), [16_000], "\(command) saves")
+            XCTAssertEqual(try record(id).status, .transcribing)
+            XCTAssertNotEqual(try store.read()?.phase, .cancelled)
+        }
+    }
+}
