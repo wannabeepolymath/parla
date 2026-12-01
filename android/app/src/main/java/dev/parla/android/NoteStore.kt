@@ -265,7 +265,12 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
 
     /** Notes the processor works on now (its worker's note or a kind switch), counted per holder; their audio does not expire meanwhile. */
     private val held = mutableMapOf<UUID, Int>()
-    @Synchronized fun hold(id: UUID, on: Boolean) { val n = (held[id] ?: 0) + if (on) 1 else -1; if (n > 0) held[id] = n else held -= id }
+    /** The last release runs [list]'s expiry for this note at once, so audio past its date while held goes now, not at the next listing. */
+    @Synchronized fun hold(id: UUID, on: Boolean) {
+        val n = (held[id] ?: 0) + if (on) 1 else -1
+        if (n > 0) held[id] = n else held -= id
+        if (!on && n == 0) runCatching { expire(load(id)) }
+    }
 
     /**
      * S2: never while the note records or is held (actively worked on); it expires once that ends. A note only queued expires on

@@ -143,6 +143,21 @@ class NoteStoreTest {
         assertNull(store().load(id).audioExpires)
     }
 
+    @Test fun audioPastItsDateGoesWhenTheLastHoldIsReleased() {
+        val s = store(now = 10 * 86_400_000L)
+        val id = s.begin(route = "off", continues = null)
+        s.writeChunk(id, 1, ShortArray(1600) { 500 }, 1600)
+        s.update(id) { it.copy(status = NoteStatus.ready, audioKept = false, audioExpires = 1) } // Keep off, date passed
+        s.hold(id, true); s.hold(id, true)
+        s.list()
+        assertEquals("held: kept", listOf("00001.wav"), s.audioChunks(id))
+        s.hold(id, false)
+        assertEquals("one holder is left", listOf("00001.wav"), s.audioChunks(id))
+        s.hold(id, false)
+        assertEquals("gone at the last release, before any listing", emptyList<String>(), s.audioChunks(id))
+        assertNull(s.load(id).audioExpires)
+    }
+
     @Test fun notesSettingsDefaultOffAndRoundTrip() {
         assertEquals("off", Settings().notesRoute)
         assertNull(Settings().notesAcknowledgedAt)

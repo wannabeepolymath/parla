@@ -291,8 +291,9 @@ class NoteProcessorTest {
         val switch = scope.async { p.regenerate(id, "meeting") }
         try {
             assertTrue(withContext(Dispatchers.IO) { inCall.await(5, TimeUnit.SECONDS) })
-            NotesModel.retry(notes, id, NoteStatus.writing); p.kick(id); p.drain() // Retry while the switch's model call runs
-            assertEquals("the worker leaves a note a switch has queued", 3, calls.get())
+            assertEquals("Retry waits while the switch's model call runs", NotesModel.WAIT, p.retry(id)); p.drain()
+            assertEquals(NoteStatus.failed, notes.load(id).status)
+            assertEquals("the worker never had the note", 3, calls.get())
             assertTrue("a running switch keeps the service in the foreground", p.busy)
             idles.set(0)
         } finally { release.countDown() }
@@ -302,6 +303,29 @@ class NoteProcessorTest {
         assertEquals("only one of them called the model and published", 3, calls.get())
         assertFalse(notes.hasPreviousNotes(id))
         assertEquals(NoteStatus.ready, notes.load(id).status); assertEquals("meeting", notes.load(id).kindChosen)
+    }
+
+    @Test fun aChunkRetryDuringAKindSwitchWaitsAndChangesNothingThenRunsAfterIt() = runBlocking {
+        val id = stoppedNote(listOf(1, 2))
+        val firstTry = AtomicBoolean(true); val calls = AtomicInteger(); val inCall = CountDownLatch(1); val release = CountDownLatch(1)
+        val p = processor({ if (index(it) == 2 && firstTry.getAndSet(false)) error("lost"); TimedTranscript(if (index(it) == 1) long else "chunk 2", it.size, null) },
+            route = { "provider" }, writer = writerOf({ _, _ -> if (calls.incrementAndGet() == 2) { inCall.countDown(); release.await(10, TimeUnit.SECONDS) }; reply }))
+        p.kick(id); p.drain()
+        assertEquals(NoteStatus.ready, notes.load(id).status)
+        assertEquals("chunk 2 is a gap with its audio still here", listOf(NoteTranscript.Gap(0, 1_000, 2_000)), transcript(id).gaps)
+        val capture = notes.readCapture(id); val record = notes.load(id)
+        val switch = scope.async { p.regenerate(id, "meeting") }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { inCall.await(5, TimeUnit.SECONDS) })
+            assertEquals(NotesModel.WAIT, p.retry(id))
+            assertEquals("nothing changed", capture, notes.readCapture(id)); assertEquals(record.copy(kindChosen = "meeting"), notes.load(id))
+        } finally { release.countDown() }
+        switch.await(); p.drain()
+        assertEquals(NoteStatus.ready, notes.load(id).status)
+        assertNull("after the switch, Retry runs", p.retry(id)); p.drain()
+        assertEquals("chunk 2 was transcribed again", "chunk 2", transcript(id).lines.last().text)
+        assertEquals(emptyList<NoteTranscript.Gap>(), transcript(id).gaps)
+        assertEquals(NoteStatus.ready, notes.load(id).status)
     }
 
     @Test fun aKindSwitchWaitsWhileTheWorkerHasTheNote() = runBlocking {

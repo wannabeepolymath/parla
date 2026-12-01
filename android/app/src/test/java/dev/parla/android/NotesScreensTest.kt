@@ -117,7 +117,8 @@ class NotesScreensTest {
         store.update(id) { it.copy(status = NoteStatus.failed, failedStep = "transcript", failure = NoteProcessor.UNTRANSCRIBED) }
         val lost = NotesModel.lostChunks(store.readCapture(id), store.audioChunks(id))
         assertEquals(setOf(30_000L), lost)
-        NotesModel.retry(store, id, NoteStatus.saved)
+        val idle = CoroutineScope(SupervisorJob()).apply { cancel() } // no worker starts, so the queued state is seen as Retry left it
+        assertNull(NoteProcessor(lazyOf(store), idle, recognize = { null }, route = { "off" }, writer = { error("unused") }).retry(id))
         val after = store.load(id)
         assertEquals(NoteStatus.saved, after.status); assertNull(after.failure); assertNull(after.failedStep)
         assertEquals(listOf(true, false), store.readCapture(id)!!.chunks.map { it.transcribed })

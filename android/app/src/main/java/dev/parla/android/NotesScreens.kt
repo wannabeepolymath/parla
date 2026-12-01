@@ -242,12 +242,6 @@ internal object NotesModel {
         return true
     }
 
-    /** Re-queues by the Retry table; the caller kicks the processor. No Retry replaces notes.previous.json. */
-    fun retry(store: NoteStore, id: UUID, step: NoteStatus) = synchronized(store) { // one step, so expiry never sees the chunks queued but the note idle
-        if (step == NoteStatus.saved) store.retryLostChunks(id)
-        store.update(id) { it.copy(status = step, failure = null, failedStep = null) }
-    }
-
     fun load(store: NoteStore, id: UUID): LoadedNote? {
         val note = runCatching { store.load(id) }.getOrNull() ?: return null
         val transcript = runCatching { store.readTranscript(id)?.let { NoteTranscript.decode(it.toString(Charsets.UTF_8)) } }.getOrNull()
@@ -580,7 +574,7 @@ private enum class NoteTab { Notes, Transcript }
                 }
                 if (banner.retry && (banner.title == NotesModel.KIND_FAILED || retryStep != null)) TextButton(onClick = {
                     if (banner.title == NotesModel.KIND_FAILED) store?.let { s -> switchKind { p -> NotesModel.retryKind(s, id, p::regenerate) } }
-                    else retryStep?.let { step -> io { NotesModel.retry(it, id, step); ParlaService.noteProcessor(context).kick(id) } }
+                    else processor?.let { p -> scope.launch { withContext(Dispatchers.IO) { p.retry(id) }?.let(message) } }
                 }, enabled = !switchBusy) { Text("Retry") }
             }
         }

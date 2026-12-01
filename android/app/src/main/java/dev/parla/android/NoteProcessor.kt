@@ -139,6 +139,29 @@ internal class NoteProcessor(
         job.await()
     }
 
+    /**
+     * Lane 07's Retry, by the Retry table read again from disk. It runs under the processor lock with no claim on the note, so a
+     * kind switch or the worker can't take it meanwhile; while one of them has it, nothing changes and the caller shows [NotesModel.WAIT].
+     * A note no longer eligible (already queued, nothing to retry) is left alone. No Retry replaces notes.previous.json.
+     */
+    fun retry(id: UUID): String? {
+        synchronized(this) {
+            if (id in claims) return NotesModel.WAIT
+            // ponytail: disk reads under the processor lock; Retry is a tap, and the store lock is always taken after this one.
+            val loaded = NotesModel.load(store, id) ?: return null
+            val step = NotesModel.retryStep(loaded.note, loaded.transcript, loaded.document, loaded.lost) ?: return null
+            runCatching {
+                synchronized(store) { // one step, so expiry never sees the chunks queued but the note idle
+                    if (step == NoteStatus.saved) store.retryLostChunks(id)
+                    store.update(id) { it.copy(status = step, failure = null, failedStep = null) }
+                }
+            }.onFailure { return null }
+            pending += id
+        }
+        kick()
+        return null
+    }
+
     private suspend fun run() {
         try {
             do {
