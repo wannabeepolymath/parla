@@ -144,6 +144,20 @@ import ParlaCore
         guard authorized(),try store.metadata() == frozen else { throw MeetingSession.Failure.stale }
         return texts
     }
+    /// Lane 07: one sealed chunk's verified WAV, for playing a proof. Authorization is captured once before the read
+    /// is entered (the `openAcceptedText` rule), so a page change during the read cannot fail the store.
+    func readSource(chunk: UUID,authorized: @escaping @Sendable () -> Bool) async throws -> Data {
+        guard state == .stopped,!pendingStart,!phaseActive,explicitOutput == nil,protectionOperation == nil,let frozen = metadata,
+              !frozen.expired,!frozen.deleting,!frozen.unavailable else { throw MeetingSession.Failure.held }
+        let store = store
+        let data = try await io {
+            let entered = authorized()
+            guard entered else { throw CancellationError() }
+            return try store.readSource(session:frozen.session,chunk:chunk,authorized:{entered})
+        }
+        guard authorized(),metadata == frozen else { throw MeetingSession.Failure.stale }
+        return data
+    }
     func beginExplicitOutput(_ value: VerifiedText) throws -> OutputToken {
         guard state == .stopped,!quitIntent,!phaseActive,!pendingStart,explicitOutput == nil,protectionOperation == nil,
               metadata == value.metadata,!value.metadata.expired,!value.metadata.deleting else { throw MeetingSession.Failure.held }
