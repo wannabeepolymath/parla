@@ -253,7 +253,10 @@ struct NotesHomeView: View {
     }
     func loadRecords() async {
         let root = store.root
-        do { recorded = try await Task.detached(priority: .userInitiated) { try NotesHome.scan(root: root) }.value }
-        catch { store.error = error.localizedDescription }
+        // ponytail: a superseded scan finishes but never publishes; forward cancellation into scan if large libraries make the wasted work matter.
+        do {
+            let result = try await Task.detached(priority: .userInitiated) { try NotesHome.scan(root: root) }.value
+            if !Task.isCancelled { recorded = result }
+        } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
     }
 }
