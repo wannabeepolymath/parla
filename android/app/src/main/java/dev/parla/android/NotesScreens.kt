@@ -205,8 +205,8 @@ internal object NotesModel {
         return note.audioExpires?.let { it <= nowMs * 1_000_000 } ?: true
     }
 
-    /** This note is recording or being processed (transcription, a Retry, writing notes or a kind switch): Keep audio and Delete wait. */
-    fun processing(note: NoteRecord, regenerating: Boolean) = regenerating || (note.status != NoteStatus.ready && note.status != NoteStatus.failed)
+    /** This note records or the processor works on it now (its worker or a kind switch): Keep audio and Delete wait. A note only queued waits for neither. */
+    fun processing(note: NoteRecord, working: Boolean) = working || note.status == NoteStatus.recording
 
     /** Details menu, worded as the Mac's. */
     fun dropped(document: NoteDocument?): String? = document?.dropped?.takeIf { it > 0 }?.let { "$it ${if (it == 1) "line" else "lines"} left out because they had no source." }
@@ -226,7 +226,7 @@ internal object NotesModel {
 
     /** Lane 06 kind switch; null is Auto. [regenerate] saves the choice first, so a failed switch keeps it for Retry; the old notes stay. */
     suspend fun switchKind(id: UUID, kind: String?, regenerate: suspend (UUID, String?) -> Unit): String? =
-        try { regenerate(id, kind); null } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { KIND_FAILED }
+        try { regenerate(id, kind); null } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) { if (e.message == WAIT) WAIT else KIND_FAILED }
 
     /** The failed switch's Retry: writes the saved choice again. */
     suspend fun retryKind(store: NoteStore, id: UUID, regenerate: suspend (UUID, String?) -> Unit): String? = switchKind(id, store.load(id).kindChosen, regenerate)
@@ -462,6 +462,7 @@ private enum class NoteTab { Notes, Transcript }
     val processor = produceState<NoteProcessor?>(null) { value = withContext(Dispatchers.IO) { ParlaService.noteProcessor(context) } }.value
     val regenerating by remember(processor) { processor?.regenerating ?: MutableStateFlow(emptySet()) }.collectAsStateWithLifecycle()
     val kindFailures by remember(processor) { processor?.kindFailed ?: MutableStateFlow(emptySet()) }.collectAsStateWithLifecycle()
+    val working by remember(processor) { processor?.working ?: MutableStateFlow(emptySet()) }.collectAsStateWithLifecycle()
     var rename by remember { mutableStateOf<String?>(null) }
     var delete by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
@@ -490,7 +491,7 @@ private enum class NoteTab { Notes, Transcript }
     val starts = NoteExport.starts(transcript)
     val switchBusy = switching || id in regenerating
     val kindFailed = id in kindFailures
-    val processing = NotesModel.processing(note, switchBusy)
+    val processing = NotesModel.processing(note, switchBusy || id in working)
     val banners = NotesModel.banners(note, transcript, document, gone, settings.notesRoute, provider, state.lost, state.interrupted, kindFailed)
     val retryStep = NotesModel.retryStep(note, transcript, document, if (gone) emptySet() else state.lost)
     fun switchKind(run: suspend (NoteProcessor) -> String?) {
@@ -558,7 +559,7 @@ private enum class NoteTab { Notes, Transcript }
                     IconButton(onClick = { details = true }) { Icon(painterResource(R.drawable.ic_bar_menu), "More options", Modifier.size(24.dp), tint = M3Gray) }
                     DropdownMenu(details, { details = false }) {
                         DropdownMenuItem(text = { Text("Export") }, onClick = { details = false; export.launch(NoteExport.title(note).replace(Regex("[^A-Za-z0-9 ,._-]"), "").trim().ifEmpty { "Note" }.take(80) + ".md") })
-                        // Keep audio and Delete wait while this note records or is processed in any way.
+                        // Keep audio and Delete wait while this note records or is worked on now; a queued note's Delete leaves the queue first.
                         if (!gone) DropdownMenuItem(text = { Text("Keep audio") }, enabled = !processing,
                             trailingIcon = { Checkbox(note.audioKept, null, enabled = !processing) }, onClick = { details = false; stop(); io { it.setKeepAudio(id, !note.audioKept) } })
                         if (processing) DropdownMenuItem(text = { Text(NotesModel.WAIT) }, onClick = {}, enabled = false)

@@ -234,26 +234,20 @@ class NotesScreensTest {
         assertTrue("Restore previous brings back the old notes", store.hasPreviousNotes(id))
     }
 
-    @Test fun keepAudioAndDeleteWaitWhileTheNoteIsProcessed() {
-        listOf(NoteStatus.recording, NoteStatus.saved, NoteStatus.transcribing, NoteStatus.writing).forEach {
-            assertTrue(it.name, NotesModel.processing(note(0, status = it), regenerating = false))
+    @Test fun keepAudioAndDeleteWaitOnlyWhileTheNoteRecordsOrIsWorkedOn() {
+        assertTrue(NotesModel.processing(note(0, status = NoteStatus.recording), working = false))
+        listOf(NoteStatus.saved, NoteStatus.transcribing, NoteStatus.writing, NoteStatus.ready, NoteStatus.failed).forEach {
+            assertFalse("only queued: ${it.name}", NotesModel.processing(note(0, status = it), working = false))
+            assertTrue("worked on now: ${it.name}", NotesModel.processing(note(0, status = it), working = true))
         }
-        assertFalse(NotesModel.processing(note(0), regenerating = false))
-        assertFalse(NotesModel.processing(note(0, status = NoteStatus.failed), regenerating = false))
-        assertTrue("a kind switch", NotesModel.processing(note(0), regenerating = true))
 
-        // Expired audio is never removed while the note is processed; it goes once that ends.
+        // A held note (the worker's or a kind switch's) keeps expired audio until every holder lets go.
         val store = NoteStore(File(temporary.root, "notes"), clock = { now })
         val id = store.begin("off", null)
         store.writeChunk(id, 0, ShortArray(16_000), 16_000)
-        for (status in listOf(NoteStatus.saved, NoteStatus.transcribing, NoteStatus.writing)) {
-            store.update(id) { it.copy(status = status, audioKept = false, audioExpires = 1) }
-            store.list()
-            assertEquals(status.name, listOf("00000.wav"), store.audioChunks(id))
-        }
-        store.update(id) { it.copy(status = NoteStatus.ready) }
-        store.hold(id, true); store.list()
-        assertEquals("held by a kind switch", listOf("00000.wav"), store.audioChunks(id))
+        store.update(id) { it.copy(status = NoteStatus.ready, audioKept = false, audioExpires = 1) }
+        store.hold(id, true); store.hold(id, true); store.hold(id, false); store.list()
+        assertEquals("held", listOf("00000.wav"), store.audioChunks(id))
         store.hold(id, false); store.list()
         assertEquals(emptyList<String>(), store.audioChunks(id))
         assertNull(store.load(id).audioExpires)

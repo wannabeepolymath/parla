@@ -263,15 +263,17 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
 
     private fun NoteCapture.end() = maxOf(chunks.lastOrNull()?.endMs ?: 0, gaps.maxOfOrNull { it.endMs ?: it.startMs } ?: 0)
 
-    /** Notes being processed outside their status (a kind switch); their audio does not expire meanwhile. */
-    private val held = mutableSetOf<UUID>()
-    @Synchronized fun hold(id: UUID, on: Boolean) { if (on) held += id else held -= id }
+    /** Notes the processor works on now (its worker's note or a kind switch), counted per holder; their audio does not expire meanwhile. */
+    private val held = mutableMapOf<UUID, Int>()
+    @Synchronized fun hold(id: UUID, on: Boolean) { val n = (held[id] ?: 0) + if (on) 1 else -1; if (n > 0) held[id] = n else held -= id }
 
-    /** Never while the note records or is processed (transcription, a Retry, writing notes, a kind switch): it expires once that ends. */
+    /**
+     * S2: never while the note records or is held (actively worked on); it expires once that ends. A note only queued expires on
+     * its date: the processor later turns its chunks that have no audio into lost gaps and finishes from what was heard.
+     */
     private fun expire(record: NoteRecord): NoteRecord {
         val due = record.audioExpires ?: return record
-        val processing = (record.status != NoteStatus.ready && record.status != NoteStatus.failed) || record.id in held
-        if (record.audioKept || processing || due > clock() * 1_000_000) return record
+        if (record.audioKept || record.status == NoteStatus.recording || record.id in held || due > clock() * 1_000_000) return record
         return runCatching { removeAudio(record.id); update(record.id) { it.copy(audioExpires = null) } }.getOrDefault(record)
     }
 

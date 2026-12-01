@@ -45,8 +45,8 @@ class NoteProcessorTest {
     private fun index(samples: FloatArray) = Math.round(samples[0] * 32_768 / 1_000f)
     private fun processor(recognize: suspend (FloatArray) -> TimedTranscript? = { TimedTranscript("chunk ${index(it)}", it.size, null) },
                           route: () -> String = { "off" }, writer: () -> Pair<NoteModel, String> = { error("no provider in this test") },
-                          recording: () -> Boolean = { false }, mayTranscribe: () -> Boolean = { true }) =
-        NoteProcessor(lazyOf(notes), scope, recognize, route, writer, recording, mayTranscribe, now = { 7 })
+                          recording: () -> Boolean = { false }, mayTranscribe: () -> Boolean = { true }, onIdle: () -> Unit = {}, scope: CoroutineScope = this.scope) =
+        NoteProcessor(lazyOf(notes), scope, recognize, route, writer, recording, mayTranscribe, onIdle, now = { 7 })
     private fun writerOf(model: NoteModel, name: String = "m"): () -> Pair<NoteModel, String> = { Pair(model, name) }
     private fun transcript(id: UUID) = NoteTranscript.decode(notes.readTranscript(id)!!.toString(Charsets.UTF_8))
 
@@ -222,6 +222,122 @@ class NoteProcessorTest {
         assertTrue("the switch was cancelled", runCatching { switch.await() }.exceptionOrNull() is CancellationException)
         assertTrue("then the note is gone", runCatching { notes.load(id) }.isFailure)
         assertEquals(emptySet<UUID>(), p.regenerating.value)
+    }
+
+    // --- S2 expiry protects work in progress, not a queue ---
+
+    private fun expiring(id: UUID) = notes.update(id) { it.copy(audioKept = false, audioExpires = 1) } // Keep off, date passed
+
+    @Test fun anIdleQueuedNotePastItsDateExpires() = runBlocking {
+        val paused = processor(mayTranscribe = { false }) // hot phone: the notes stay queued with no worker on them
+        for (status in listOf(NoteStatus.saved, NoteStatus.transcribing, NoteStatus.writing)) {
+            val id = stoppedNote(listOf(1, 2))
+            notes.update(id) { it.copy(status = status) }; expiring(id)
+            if (status != NoteStatus.writing) { paused.kick(id); paused.drain(); assertEquals(NoteStatus.transcribing, notes.load(id).status) }
+            assertEquals(emptySet<UUID>(), paused.working.value)
+            notes.list()
+            assertEquals(status.name, emptyList<String>(), notes.audioChunks(id))
+            assertNull(status.name, notes.load(id).audioExpires)
+        }
+    }
+
+    @Test fun anActivelyProcessedNoteDoesNotExpire() = runBlocking {
+        val id = stoppedNote(listOf(1, 2)); expiring(id)
+        val inCall = CountDownLatch(1); val release = CountDownLatch(1)
+        val p = processor({ if (index(it) == 1) { inCall.countDown(); release.await(10, TimeUnit.SECONDS) }; TimedTranscript("chunk ${index(it)}", it.size, null) })
+        try {
+            p.kick(id)
+            assertTrue(withContext(Dispatchers.IO) { inCall.await(5, TimeUnit.SECONDS) })
+            assertEquals(setOf(id), p.working.value)
+            notes.list()
+            assertEquals("the worker's note keeps its audio", listOf("00001.wav", "00002.wav"), notes.audioChunks(id))
+        } finally { release.countDown() }
+        p.drain()
+        assertEquals(listOf("chunk 1", "chunk 2"), transcript(id).lines.map { it.text })
+        assertEquals(emptySet<UUID>(), p.working.value)
+        notes.list()
+        assertEquals("once the work ends it expires", emptyList<String>(), notes.audioChunks(id))
+    }
+
+    @Test fun processingAfterExpiryFinishesTheNote() = runBlocking {
+        val id = stoppedNote(listOf(1, 2), state = NoteCapture.INTERRUPTED)
+        assertTrue(notes.markTranscribed(id, 1, NoteHeard("said before it expired", null)))
+        notes.update(id) { it.copy(status = NoteStatus.transcribing) }; expiring(id)
+        notes.list()
+        assertEquals(emptyList<String>(), notes.audioChunks(id))
+        val p = processor({ fail("no audio is left to transcribe"); null })
+        p.resume(); p.drain()
+        assertEquals(NoteStatus.ready, notes.load(id).status)
+        val t = transcript(id)
+        assertEquals(listOf("said before it expired"), t.lines.map { it.text })
+        assertEquals("the chunk with no audio is a lost gap", listOf(NoteTranscript.Gap(0, 1_000, 2_000)), t.gaps)
+        assertFalse(p.busy)
+    }
+
+    // --- One claim per note: Retry's work and a kind switch ---
+
+    @Test fun retryAndAKindSwitchRacingOnOneNotePublishOnce() = runBlocking {
+        val id = stoppedNote(listOf(1))
+        val calls = AtomicInteger(); val inCall = CountDownLatch(1); val release = CountDownLatch(1); val idles = AtomicInteger()
+        val p = processor({ TimedTranscript(long, it.size, null) }, route = { "provider" }, onIdle = { idles.incrementAndGet() }, writer = writerOf({ _, _ ->
+            when (calls.incrementAndGet()) {
+                1, 2 -> throw ApiFailure("down") // both tries fail: failed notes, so Retry and a kind switch are both offered
+                3 -> { inCall.countDown(); release.await(10, TimeUnit.SECONDS) }
+            }
+            reply
+        }))
+        p.kick(id); p.drain()
+        assertEquals(NoteStatus.failed, notes.load(id).status)
+        val switch = scope.async { p.regenerate(id, "meeting") }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { inCall.await(5, TimeUnit.SECONDS) })
+            NotesModel.retry(notes, id, NoteStatus.writing); p.kick(id); p.drain() // Retry while the switch's model call runs
+            assertEquals("the worker leaves a note a switch has queued", 3, calls.get())
+            assertTrue("a running switch keeps the service in the foreground", p.busy)
+            idles.set(0)
+        } finally { release.countDown() }
+        switch.await()
+        withTimeout(5_000) { while (p.busy || idles.get() == 0) delay(10) } // the switch's end reports idle
+        p.drain()
+        assertEquals("only one of them called the model and published", 3, calls.get())
+        assertFalse(notes.hasPreviousNotes(id))
+        assertEquals(NoteStatus.ready, notes.load(id).status); assertEquals("meeting", notes.load(id).kindChosen)
+    }
+
+    @Test fun aKindSwitchWaitsWhileTheWorkerHasTheNote() = runBlocking {
+        val id = stoppedNote(listOf(1))
+        val inCall = CountDownLatch(1); val release = CountDownLatch(1); val calls = AtomicInteger()
+        val p = processor({ TimedTranscript(long, it.size, null) }, route = { "provider" }, writer = writerOf({ _, _ ->
+            if (calls.incrementAndGet() == 1) { inCall.countDown(); release.await(10, TimeUnit.SECONDS) }
+            reply
+        }))
+        try {
+            p.kick(id)
+            assertTrue(withContext(Dispatchers.IO) { inCall.await(5, TimeUnit.SECONDS) })
+            assertEquals(NotesModel.WAIT, runCatching { p.regenerate(id, "meeting") }.exceptionOrNull()?.message)
+            assertEquals(NotesModel.WAIT, NotesModel.switchKind(id, "meeting", p::regenerate))
+        } finally { release.countDown() }
+        p.drain()
+        assertEquals(1, calls.get()); assertEquals(NoteStatus.ready, notes.load(id).status); assertNull(notes.load(id).kindChosen)
+    }
+
+    @Test fun aSwitchCancelledWhileWaitingForTheStoreLockWritesNothing() = runBlocking {
+        val id = stoppedNote(listOf(1))
+        processor({ TimedTranscript(long, it.size, null) }, route = { "provider" }, writer = writerOf({ _, _ -> reply })).apply { kick(id); drain() }
+        val shown = notes.readNotes(id)!!
+        val returned = CountDownLatch(1); val held = CountDownLatch(1); val release = CountDownLatch(1)
+        val holder = Thread { synchronized(notes) { held.countDown(); release.await(10, TimeUnit.SECONDS) } }
+        val own = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val p = processor(route = { "provider" }, scope = own, writer = writerOf({ _, _ -> holder.start(); held.await(); returned.countDown(); reply }))
+        val switch = async(Dispatchers.IO) { runCatching { p.regenerate(id, "lecture") } }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { returned.await(5, TimeUnit.SECONDS) })
+            delay(500) // the switch waits for the store lock
+            own.cancel()
+        } finally { release.countDown() }
+        assertTrue(switch.await().exceptionOrNull() is CancellationException)
+        holder.join()
+        assertArrayEquals("no notes were written", shown, notes.readNotes(id)); assertFalse(notes.hasPreviousNotes(id))
     }
 
     // --- Recognition of one chunk: LocalSpeech's note entry point, with a fake native library ---
