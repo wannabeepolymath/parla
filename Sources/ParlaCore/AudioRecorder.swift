@@ -818,9 +818,7 @@ public final class AudioRecorder {
             let format = input.outputFormat(forBus:0)
             let shape = MeetingAudioIngress.InputShape(rate:format.sampleRate,channels:Int(format.channelCount),frames:0)
             guard shape.valid,format.commonFormat == .pcmFormatFloat32,!format.isInterleaved else { throw RecorderError.noInputFormat }
-            input.installTap(onBus:0,bufferSize:4096,format:format) { [gate] buffer,when in
-                gate.receive(buffer,hostMicros:MeetingRecorderRun.hostMicros(when.hostTime,valid:when.isHostTimeValid))
-            }; tap = true
+            input.installTap(onBus:0,bufferSize:4096,format:format) { [gate] buffer,_ in gate.receive(buffer) }; tap = true
             observer = NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,object:fresh,queue:nil) { [gate] _ in gate.changed() }
             try fresh.start() // synchronous PCM followed by throw still belongs to the actual task
         }

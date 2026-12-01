@@ -50,7 +50,6 @@ public final class MeetingSessionStore: @unchecked Sendable {
     public struct ChunkMetadata: Equatable, Sendable {
         public let id: UUID, generation: UInt64, source: UUID, sourceGeneration: UInt64
         public let track: Int, sequence: UInt64, canonicalStart: UInt64, frames: UInt64
-        public let timing: MeetingSession.Timing // lane 08: validated when the source gave host times
         public let audioRemoved: Bool
         public let stage: MeetingSession.Stage, accepted: AcceptedMetadata?, lastAttempt: UInt64?
     }
@@ -61,7 +60,6 @@ public final class MeetingSessionStore: @unchecked Sendable {
         public let terminal: MeetingSession.Reason?, unknownCoverage: Bool, expired: Bool, deleting: Bool, unavailable: Bool
         public let kept: Bool, rawExpires: Int64?
         public let retirement: Retirement
-        public let gaps: [MeetingSession.Gap] // lane 08: measured dropouts
     }
     /// Exclusion facts only; neither a payload grant nor reusable file authority.
     public struct Protection {
@@ -103,13 +101,13 @@ public final class MeetingSessionStore: @unchecked Sendable {
                         requested:l.provenance[r.requested].id,observed:l.provenance[r.observed].id)
                 }
                 return .init(id:c.id,generation:c.generation,source:l.tracks[c.track].selection.instance,sourceGeneration:c.sourceGeneration,
-                    track:c.track,sequence:c.sequence,canonicalStart:c.start,frames:c.frames,timing:c.timing,audioRemoved:c.audioRemoved,stage:c.stage,accepted:accepted,lastAttempt:c.attempt?.state.rawValue)
+                    track:c.track,sequence:c.sequence,canonicalStart:c.start,frames:c.frames,audioRemoved:c.audioRemoved,stage:c.stage,accepted:accepted,lastAttempt:c.attempt?.state.rawValue)
             }
             return .init(session:l.session,owner:l.owner,revision:l.revision,created:l.admitted,expires:l.expires,
                 selections:l.tracks.map(\.selection),chunks:chunks,provenance:l.provenance,terminal:l.terminal?.reason,
                 unknownCoverage:l.terminal.map { $0.mask != 0 } ?? false,expired:expired,
                 deleting:l.state == .deleting || l.state == .authorityDead,unavailable:issue || interruptionPending,
-                kept:l.retention?.keep ?? false,rawExpires:try rawDeadline(l),retirement:l.extra.map { $0.kind == .retired ? .retired : .candidateUnavailable } ?? .none,gaps:l.gaps)
+                kept:l.retention?.keep ?? false,rawExpires:try rawDeadline(l),retirement:l.extra.map { $0.kind == .retired ? .retired : .candidateUnavailable } ?? .none)
         }
     }
     @discardableResult public func retireAcceptedReplacementIfNeeded(authorized: () -> Bool) throws -> Receipt? {

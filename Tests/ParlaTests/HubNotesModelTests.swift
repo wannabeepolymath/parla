@@ -59,7 +59,7 @@ extension HubNotesModelTests {
     /// A sealed chunk with no text: what a failed recognition leaves in the store.
     private static func chunk(start ms: UInt64, track: Int = 0, stage: MeetingSession.Stage = .sealed, removed: Bool = false) -> MeetingSessionStore.ChunkMetadata {
         .init(id:UUID(),generation:1,source:UUID(),sourceGeneration:1,track:track,sequence:0,canonicalStart:ms * 16,frames:480_000,
-              timing:.init(pts:0,denominator:1,sample:0,rate:16_000,epoch:UUID(),mapping:.unknown),audioRemoved:removed,stage:stage,accepted:nil,lastAttempt:nil)
+              audioRemoved:removed,stage:stage,accepted:nil,lastAttempt:nil)
     }
     private final class Saved { var source = NotesSource.microphone; var copies: [String] = [] }
     @MainActor private func page(_ r: MeetingHubRig,_ saved: Saved = Saved(),select id: UUID? = nil) async -> HubNotesModel {
