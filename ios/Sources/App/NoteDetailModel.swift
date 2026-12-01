@@ -22,6 +22,7 @@ import ParlaCore
     enum Tab: Hashable { case notes, transcript }
     static let playWaitText = "Available when the recording stops."
     static let dictationWaitText = "Available when the current dictation finishes."
+    static let noteWaitText = "Available when the current note finishes."
     static let switchFailedText = "Notes couldn't be written. The previous notes are kept."
     static let removeNowText = "Remove this recording now? The words stay."
     static let keptText = "Audio kept until you delete the note"
@@ -210,7 +211,8 @@ import ParlaCore
         }
     }
     var retryStep: Retry? { record.flatMap { Self.retryStep($0, document: document, capture: capture, sealed: sealed) } }
-    var canRetry: Bool { retryStep != nil && !busy && !switchingKind }
+    /// A claimed note still offers Retry; the tap says to wait.
+    var canRetry: Bool { retryStep != nil && !waiting && !processor.pending.contains(id) }
 
     /// The failed kind switch's Retry: the same switch again, with the saved choice.
     var canRetrySwitch: Bool { record?.status == .ready && processor.switchFailed.contains(id) && canSwitchKind }
@@ -219,20 +221,14 @@ import ParlaCore
         await switchKind(record?.kindChosen)
     }
 
-    /// Hands the note back to `NoteProcessor`, which re-runs the step and writes notes with `keepPrevious: false`.
+    /// Hands the note back to `NoteProcessor`, which decides under the note's claim and re-runs the step.
     func retry() async {
-        guard canRetry, let step = retryStep else { return }
         generation += 1
-        let folder = NoteRecorder.folder(root, id)
-        do {
-            if case .chunks(let indices) = step {
-                var capture = try NoteCapture.load(folder)
-                for i in capture.chunks.indices where indices.contains(capture.chunks[i].index) { capture.chunks[i].transcribed = false; capture.chunks[i].heard = nil }
-                try capture.save(folder)
-            }
-            try library.update(id) { $0.status = step == .notes ? .writing : .transcribing; $0.failure = nil; $0.failedStep = nil }
-            processor.finish(id)
-        } catch { message = "Couldn't retry. Try again." }
+        switch processor.retry(id) {
+        case .wait: message = Self.noteWaitText
+        case .failed: message = "Couldn't retry. Try again."
+        case .started, .ineligible: break
+        }
         await load()
     }
 
@@ -325,6 +321,7 @@ import ParlaCore
                     $0.kind = restored.kind; $0.kindChosen = restored.kind; $0.status = .ready; $0.failure = nil; $0.failedStep = nil
                     if !$0.titleEdited { $0.title = restored.title }
                 }
+                processor.restored(id)
             }
         } catch { message = "Couldn't restore the previous notes." }
         await load()

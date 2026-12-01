@@ -16,7 +16,7 @@ import ParlaCore
     /// Stopped notes this run will finish.
     @Published private(set) var pending: [UUID] = []
     /// The note a worker is transcribing or writing right now.
-    @Published private(set) var active: UUID?
+    @Published private(set) var active: UUID? { didSet { if let old = oldValue, old != active { expireIfDue(old) } } }
     /// Ready notes whose last kind switch failed; their notes are the previous ones, and Retry switches again.
     @Published private(set) var switchFailed: Set<UUID> = []
     /// Kind switches in flight. Held here, not by the screen, so Delete can cancel one and wait for it.
@@ -177,9 +177,35 @@ import ParlaCore
             } catch { if !Task.isCancelled { switchFailed.insert(id) }; throw error }
         }
         regenerations[id] = task
-        defer { if regenerations[id] == task { regenerations[id] = nil } }
+        defer { if regenerations[id] == task { regenerations[id] = nil; expireIfDue(id) } }
         try await task.value
     }
+
+    enum RetryResult: Equatable { case started, wait, ineligible, failed }
+    /// Lane 07's Retry, by the Retry table read again from disk, under the claim: while the note is claimed (recording, the
+    /// worker, a kind switch, a delete) nothing changes and the screen says to wait. A note already queued or with nothing to
+    /// retry is left alone. The worker writes with `keepPrevious: false`, so no Retry replaces `notes.previous.json`.
+    func retry(_ id: UUID) -> RetryResult {
+        if claimed(id) { return .wait }
+        guard !pending.contains(id) else { return .ineligible }
+        // ponytail: the read (it also lists the library for parts) runs on main so nothing takes the claim before the change; a tap.
+        let loaded = NoteDetailModel.read(root: root, id: id), folder = NoteRecorder.folder(root, id)
+        guard let record = loaded.record,
+              let step = NoteDetailModel.retryStep(record, document: loaded.document, capture: loaded.capture, sealed: loaded.sealed)
+        else { return .ineligible }
+        do {
+            if case .chunks(let indices) = step {
+                var capture = try NoteCapture.load(folder)
+                for i in capture.chunks.indices where indices.contains(capture.chunks[i].index) { capture.chunks[i].transcribed = false; capture.chunks[i].heard = nil }
+                try capture.save(folder)
+            }
+            try library.update(id) { $0.status = step == .notes ? .writing : .transcribing; $0.failure = nil; $0.failedStep = nil }
+        } catch { return .failed }
+        finish(id)
+        return .started
+    }
+    /// Restore previous put back the notes from before the failed switch, so its banner goes.
+    func restored(_ id: UUID) { switchFailed.remove(id) }
 
     /// Deletes a note. Whatever holds its claim is cancelled first, and the folder goes only once that work has returned,
     /// so nothing is written into a deleted note. A note that is recording is refused.
@@ -205,7 +231,13 @@ import ParlaCore
     }
     /// Expired by their own record (nanoseconds since 1970). Call off the main actor.
     nonisolated static func expiredAudio(root: URL, at nanoseconds: Int64) -> [NoteRecord] {
-        ((try? NoteLibrary(root: root, legacyRecordingRoot: nil).list().notes) ?? []).filter { !$0.audioKept && ($0.audioExpires ?? .min) <= nanoseconds }
+        ((try? NoteLibrary(root: root, legacyRecordingRoot: nil).list().notes) ?? []).filter { expired($0, at: nanoseconds) }
+    }
+    nonisolated static func expired(_ record: NoteRecord, at nanoseconds: Int64) -> Bool { !record.audioKept && (record.audioExpires ?? .min) <= nanoseconds }
+    /// The sweep for one note, run as its last claim goes: audio that passed its date while held goes now, not at the next list load.
+    private func expireIfDue(_ id: UUID) {
+        guard let record = try? library.load(id), Self.expired(record, at: Int64(Date().timeIntervalSince1970 * 1_000_000_000)) else { return }
+        removeExpiredAudio([record])
     }
     /// Skips a claimed note, and one whose record changed since `snapshot` (Keep turned on, a Retry started); the next sweep
     /// looks again. An idle queued note expires: processing that reaches the missing audio makes those chunks lost gaps.

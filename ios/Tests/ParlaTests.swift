@@ -1256,8 +1256,13 @@ final class NotesHomeTests: XCTestCase {
         await detail.switchKind("lecture")
         XCTAssertEqual(detail.document?.kind, "lecture"); XCTAssertEqual(detail.record?.kindChosen, "lecture")
         XCTAssertTrue(detail.hasPrevious, "Restore previous is offered after a kind switch")
+        fake.reply = "not notes"
+        await detail.switchKind("meeting")
+        XCTAssertTrue(detail.processor.switchFailed.contains(id)); XCTAssertTrue(detail.hasPrevious)
         await detail.restorePrevious()
         XCTAssertEqual(detail.document?.kind, "meeting"); XCTAssertEqual(detail.record?.kind, "meeting")
+        XCTAssertFalse(detail.processor.switchFailed.contains(id), "A successful restore clears the failed switch")
+        XCTAssertFalse(detail.banners.contains(where: \.regenerate))
         XCTAssertFalse(detail.hasPrevious, "Restore previous is single use")
         XCTAssertFalse(try library.hasPreviousNotes(id))
     }
@@ -1408,6 +1413,44 @@ final class NotesHomeTests: XCTestCase {
         fake.released = true; await switching.value
         XCTAssertFalse(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).path), "Nothing was written after the delete")
         XCTAssertFalse(processor.claimed(id))
+    }
+    /// Holds a kind switch on `id` until `fake.released`.
+    private func holdSwitch(_ id: UUID, _ processor: NoteProcessor) async throws -> Task<Void, Never> {
+        let fake = fake
+        fake.reply = Self.lecture
+        fake.hold = { fake.started = true; while !Task.isCancelled && !fake.released { try? await Task.sleep(for: .milliseconds(5)) } }
+        let switching = Task { _ = try? await processor.regenerate(id: id, kind: "lecture") }
+        while !fake.started { try await Task.sleep(for: .milliseconds(5)) }
+        return switching
+    }
+    func testOverdueAudioGoesWhenTheKindSwitchHoldingItEnds() async throws {
+        let id = try note(audioKept: false, audioExpires: Self.created + 1)
+        let (_, processor) = pair()
+        let switching = try await holdSwitch(id, processor)
+        await processor.removeExpiredAudio(now: now)
+        XCTAssertTrue(audioExists(id), "The sweep skips a claimed note")
+        fake.released = true; await switching.value
+        XCTAssertFalse(processor.claimed(id))
+        XCTAssertFalse(audioExists(id), "Released with its audio overdue, so it goes at once")
+    }
+    func testRetryDuringAKindSwitchWaitsAndChangesNothing() async throws {
+        var lost = Self.capture; lost.chunks[1].heard = .init(lost: true)
+        let id = try note(capture: lost) // the whole transcript, so the kind switch reaches the model
+        let pair = pair()
+        let detail = await model(id, pair)
+        let switching = try await holdSwitch(id, pair.1)
+        let record = try library.load(id), capture = try NoteCapture.load(NoteRecorder.folder(root, id))
+        XCTAssertTrue(detail.canRetry, "Retry stays tappable so it can say why it waits")
+        XCTAssertEqual(pair.1.retry(id), .wait)
+        await detail.retry()
+        XCTAssertEqual(detail.message, "Available when the current note finishes.")
+        XCTAssertEqual(try library.load(id), record); XCTAssertEqual(try NoteCapture.load(NoteRecorder.folder(root, id)), capture)
+        XCTAssertEqual(pair.1.pending, [])
+        fake.released = true; await switching.value; fake.hold = nil
+        detail.message = nil; await detail.load()
+        await detail.retry(); await pair.1.drain(); await detail.load()
+        XCTAssertNil(detail.message)
+        XCTAssertEqual(try NoteCapture.load(NoteRecorder.folder(root, id)).chunks[1].heard?.text, "heard again", "After the switch, Retry runs")
     }
     func testReadInFlightDoesNotUndoATick() async throws {
         let detail = await model(try note())
