@@ -148,7 +148,7 @@ notes": On this Mac / \<provider\> / Off, with the provider line reading "Sends 
 to \<provider\>. Audio stays on this Mac."; "Recording notice accepted on \<date\>" with Reset.
 
 **Details and actions (a small menu):** Keep audio (toggle; calls the existing keep), audio expiry
-date, engine used, Restore previous (when present), Delete note (asks once: "Delete this note and
+date, who wrote the notes ("on this Mac" or the provider), Restore previous (when present, single use), Delete note (asks once: "Delete this note and
 its recording? This can't be undone.").
 
 ## Export
