@@ -105,11 +105,33 @@ final class NoteEvalTests: XCTestCase {
             XCTAssertThrowsError(try NoteEval.score(sheet: csv), csv)
         }
         let full = header + "a,x,L1,yes,\n\nreference,covered\nr,yes\n"
-        XCTAssertEqual(try NoteEval.score(sheet: full, stats: stats()), NoteEval.Sheet(supported: 1, covered: 1))
+        XCTAssertEqual(try NoteEval.score(sheet: full, stats: stats(), reference: ["r"]), NoteEval.Sheet(supported: 1, covered: 1))
         // A sheet cut short loses item rows; the stats still know how many there were.
-        XCTAssertThrowsError(try NoteEval.score(sheet: header + "\nreference,covered\nr,yes\n", stats: stats())) {
+        XCTAssertThrowsError(try NoteEval.score(sheet: header + "\nreference,covered\nr,yes\n", stats: stats(), reference: ["r"])) {
             XCTAssertTrue(String(describing: $0).contains("0 item rows, but the notes had 1"), "\($0)")
         }
+    }
+
+    func testReferenceRowsMustMatchReferenceMd() throws {
+        let reference = NoteEval.referenceLines("# Wanted\n- Ship Friday\n- Sam sends the draft\n")
+        let filled = "section,text,cited,supported,comment\ndecisions,x,L1,yes,\n\nreference,covered\nShip Friday,yes\nSam sends the draft,yes\n"
+        XCTAssertEqual(try NoteEval.score(sheet: filled, stats: stats(), reference: reference), NoteEval.Sheet(supported: 1, covered: 2))
+        // Cut after the first covered reference: counts still match the notes, so only reference.md can tell.
+        let cut = filled.components(separatedBy: "\n").prefix { !$0.contains("Sam sends") }.joined(separator: "\n") + "\n"
+        XCTAssertEqual(try NoteEval.score(sheet: cut), NoteEval.Sheet(supported: 1, covered: 1))
+        for (sheet, why) in [(cut, "1 rows, 2 lines"), (filled.replacingOccurrences(of: "Ship Friday", with: "Ship Monday"), "row 1 differs")] {
+            XCTAssertThrowsError(try NoteEval.score(sheet: sheet, stats: stats(), reference: reference)) {
+                XCTAssertTrue("\($0)".contains("reference.md (\(why))"), "\($0)")
+            }
+        }
+    }
+
+    func testFailureFilesHoldOnlyKindAndStatus() {
+        let body = CleanupError(description: "HTTP 429: {\"error\":\"slow down, transcript said hello\"}", statusCode: 429)
+        XCTAssertEqual(NoteEval.failureSummary(lastModelError: body, calls: 3), "provider error 429")
+        XCTAssertEqual(NoteEval.failureSummary(lastModelError: CleanupError(description: "cleanup response refused: no way"), calls: 1), "provider error")
+        XCTAssertEqual(NoteEval.failureSummary(lastModelError: nil, calls: 2), "notJSON after 2 attempts")
+        XCTAssertEqual(NoteEval.failureSummary(lastModelError: URLError(.timedOut), calls: 1), "network error \(URLError.Code.timedOut.rawValue)")
     }
 
     func testEmptyTotalsAndMissingRecordingsGiveNoVerdict() {

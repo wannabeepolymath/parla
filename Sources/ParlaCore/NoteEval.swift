@@ -125,13 +125,32 @@ public enum NoteEval {
         return sheet
     }
 
-    /// `score(sheet:)`, then the item rows must match the items the notes had.
-    public static func score(sheet csv: String, stats: Stats) throws -> Sheet {
+    /// `score(sheet:)`, then the item rows must match the items the notes had, and the reference rows must be
+    /// `reference` (the recording's `referenceLines`) exactly, so a sheet cut inside its reference block cannot score.
+    public static func score(sheet csv: String, stats: Stats, reference: [String]) throws -> Sheet {
         let sheet = try score(sheet: csv)
         guard sheet.items == stats.items else {
             throw InvalidSheet(description: "\(sheet.items) item rows, but the notes had \(stats.items) items")
         }
+        let rows = try rows(csv).filter { !$0.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+        let block = rows.drop { !($0.first == "reference" && $0.count >= 2 && $0[1] == "covered") }.dropFirst().map { $0[0] }
+        guard block == reference else {
+            let at = zip(block, reference).enumerated().first { $1.0 != $1.1 }.map { "row \($0.offset + 1) differs" } ?? "\(block.count) rows, \(reference.count) lines"
+            throw InvalidSheet(description: "reference rows do not match reference.md (\(at))")
+        }
         return sheet
+    }
+
+    /// What `failed.<route>.txt` and the console get when no notes came back: the failure kind and HTTP status only.
+    /// Provider bodies and refusal text are untrusted and never written. nil `lastModelError`: every reply was unusable.
+    public static func failureSummary(lastModelError: Error?, calls: Int) -> String {
+        switch lastModelError {
+        case nil: return "notJSON after \(calls) attempt\(calls == 1 ? "" : "s")"
+        case let error as CleanupError:
+            return "provider error" + (error.statusCode.map { " \($0)" } ?? "") + (error.stopReason.map { " (\($0.rawValue))" } ?? "")
+        case let error as URLError: return "network error \(error.code.rawValue)"
+        case let error?: return String(describing: type(of: error))
+        }
     }
 
     /// `--route provider` chooses from the environment only, never settings.json: ANTHROPIC_API_KEY, else

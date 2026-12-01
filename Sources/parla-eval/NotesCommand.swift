@@ -26,9 +26,9 @@ private struct NoKeychain: CredentialBackend {
 
 private final class CallLog: @unchecked Sendable {
     private let lock = NSLock()
-    private var count = 0, last: String?
-    func record(_ error: Error?) { lock.withLock { count += 1; if let error { last = String(describing: error) } } }
-    var snapshot: (calls: Int, lastError: String?) { lock.withLock { (count, last) } }
+    private var count = 0, last: Error?
+    func record(_ error: Error?) { lock.withLock { count += 1; if let error { last = error } } }
+    var snapshot: (calls: Int, lastError: Error?) { lock.withLock { (count, last) } }
 }
 
 private func fail(_ message: String) -> Int32 {
@@ -73,7 +73,8 @@ private func score(_ subfolders: [URL]) -> Int32 {
             guard exists(urls[0]) else { missing[arrangement, default: []].append("\(name): no review.\(arrangement).csv"); continue }
             do {
                 let stats = try JSONDecoder().decode(NoteEval.Stats.self, from: Data(contentsOf: urls[1]))
-                let sheet = try NoteEval.score(sheet: String(contentsOf: urls[0], encoding: .utf8), stats: stats)
+                let reference = NoteEval.referenceLines(try String(contentsOf: dir.appendingPathComponent("reference.md"), encoding: .utf8))
+                let sheet = try NoteEval.score(sheet: String(contentsOf: urls[0], encoding: .utf8), stats: stats, reference: reference)
                 scored[arrangement, default: []].append(.init(name: name, sheet: sheet, stats: stats))
             } catch {
                 missing[arrangement, default: []].append("\(name): \(urls[0].lastPathComponent) unreadable: \(error)")
@@ -144,8 +145,8 @@ private func generate(_ subfolders: [URL], route: String?, model chosenModel: St
                 document = try await NoteGenerator.generate(transcript: transcript, kinds: NoteKind.all, fixedKind: nil, windowBytes: windowBytes,
                     route: arrangement, modelName: name, now: Int64(Date().timeIntervalSince1970 * 1_000_000_000), model: counted)
             } catch {
-                // Provider errors arrive already redacted by NoteModels; nothing here prints a key.
-                failed("no notes (\(error)); last model error: \(log.snapshot.lastError ?? "none")"); continue
+                // Kind and status only: a provider body or refusal text never reaches the file or the console.
+                failed("no notes: " + NoteEval.failureSummary(lastModelError: log.snapshot.lastError, calls: log.snapshot.calls)); continue
             }
             let elapsed = started.duration(to: clock.now)
             let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
