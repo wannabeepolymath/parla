@@ -7,19 +7,35 @@ struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var menu = false
     @State private var setup = false
-    let destinations = [("Home", "house"), ("Scratchpad", "note.text"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Models", "cpu"), ("Settings", "gearshape"), ("Local account", "person.crop.circle")]
+    enum Screen { case notes, history, dictionary, snippets, models, settings, account }
+    static let destinations = [("Notes", "note.text"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Models", "cpu"), ("Settings", "gearshape"), ("Local account", "person.crop.circle")]
+    /// "Home" (the default) and "Scratchpad" (older shortcuts and intents) both open Notes; so does an unknown route.
+    static func screen(_ route: String) -> Screen {
+        switch route {
+        case "History": .history
+        case "Dictionary": .dictionary
+        case "Snippets": .snippets
+        case "Models": .models
+        case "Settings": .settings
+        case "Local account": .account
+        default: .notes
+        }
+    }
     var body: some View {
+        let screen = Self.screen(coordinator.route)
         NavigationStack {
             VStack(spacing: 0) {
                 if ["Dictionary", "Snippets", "Models"].contains(coordinator.route) {
                     HStack {
-                        Button { coordinator.route = "Home" } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }.accessibilityLabel("Back to Home")
+                        Button { coordinator.route = "Notes" } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }.accessibilityLabel("Back to Notes")
                         Spacer(); Text(coordinator.route).fontWeight(.semibold); Spacer(); Color.clear.frame(width: 44, height: 44)
                     }.padding(.horizontal, 16).padding(.bottom, 8)
                 } else {
                 HStack {
                     Button { menu = true } label: { Image(systemName: "line.3.horizontal").font(.title3).frame(width: 44, height: 44) }.accessibilityLabel("Open menu")
                     Spacer(); ParlaMark(size: 25); Spacer()
+                    // The large button is the only record control on Notes.
+                    if screen == .notes { Color.clear.frame(width: 44, height: 44) } else {
                     Button {
                         if coordinator.recording { coordinator.stop() }
                         else if coordinator.busy { coordinator.cancel() }
@@ -28,18 +44,20 @@ struct RootView: View {
                         Image(systemName: coordinator.recording ? "stop.fill" : "mic.fill").frame(width: 44, height: 44)
                             .background(coordinator.recording ? Color.lavender : Color("neutral100")).clipShape(Circle())
                     }.accessibilityLabel(coordinator.recording ? "Stop recording" : coordinator.busy ? "Cancel dictation" : "Start dictation")
+                    }
                 }.padding(.horizontal, 16).padding(.bottom, 8)
                 }
-                if coordinator.busy || coordinator.session?.phase == .requested { SessionBanner() }
+                // Notes shows its own timer while recording a note; the banner returns for transcribing.
+                if (coordinator.busy || coordinator.session?.phase == .requested) && !(screen == .notes && coordinator.recording && coordinator.session?.destination == .note) { SessionBanner() }
                 Group {
-                    switch coordinator.route {
-                    case "Scratchpad": NotesView()
-                    case "Dictionary": DictionaryView()
-                    case "Snippets": PairsView(kind: .snippets)
-                    case "Models": ModelsView()
-                    case "Settings": SettingsView()
-                    case "Local account": LocalAccountView()
-                    default: HistoryView()
+                    switch screen {
+                    case .notes: NotesHomeView()
+                    case .history: HistoryView()
+                    case .dictionary: DictionaryView()
+                    case .snippets: PairsView(kind: .snippets)
+                    case .models: ModelsView()
+                    case .settings: SettingsView()
+                    case .account: LocalAccountView()
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }.background(Color.paper).foregroundStyle(Color.ink)
@@ -50,7 +68,7 @@ struct RootView: View {
                         List {
                             Section { ParlaMark(size: 35).padding(.vertical, 20).listRowBackground(Color.clear) }
                             Section {
-                                ForEach(destinations, id: \.0) { name, symbol in
+                                ForEach(Self.destinations, id: \.0) { name, symbol in
                                     Button { coordinator.route = name; menu = false } label: { Label(name, systemImage: symbol).foregroundStyle(Color.ink).padding(.vertical, 6) }
                                 }
                             }

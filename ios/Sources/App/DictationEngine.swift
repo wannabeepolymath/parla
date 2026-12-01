@@ -139,13 +139,23 @@ enum AppleSpeechSetup {
 struct CleanupHTTP: HTTPPosting {
     static let maximumResponseBytes = 256 * 1024
     var configuration: () -> URLSessionConfiguration = { .ephemeral }
+    var limit: TimeInterval = 15
     func post(_ request: URLRequest) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         let transfer = CleanupTransfer()
-        var request = request; request.timeoutInterval = min(15, request.timeoutInterval)
+        var request = request; request.timeoutInterval = min(limit, request.timeoutInterval)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { transfer.start(request, configuration: configuration(), continuation: $0) }
         } onCancel: { transfer.cancel() }
+    }
+}
+
+/// Notes send a whole transcript window and may wait a minute for the reply: the same transfer (no redirects,
+/// cookies or caches, 256 KiB reply cap) with 90 seconds instead of 15.
+struct NotesHTTP: HTTPPosting {
+    var configuration: () -> URLSessionConfiguration = { .ephemeral }
+    func post(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try await CleanupHTTP(configuration: configuration, limit: NoteModels.providerTimeout).post(request)
     }
 }
 

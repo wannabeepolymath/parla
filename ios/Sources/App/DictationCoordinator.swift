@@ -10,6 +10,8 @@ import ParlaCore
     let library = LibraryStore()
     let settings: AppSettings
     let models = ModelDownloads()
+    let notes: NoteRecorder
+    let processor: NoteProcessor
     @Published private(set) var session: DictationSession?
     @Published private(set) var isStarting = false
     @Published var message: String?
@@ -36,14 +38,20 @@ import ParlaCore
     var inputName: String { capture.inputName }
     private init() {
         settings = AppSettings(root: library.root)
+        notes = NoteRecorder(root: library.root, source: .microphone { [library] in library.library.preferences.microphoneID }, live: true)
+        processor = NoteProcessor(root: library.root, recorder: notes, settings: { [settings] in settings.current },
+                                  acquire: { try await NoteProcessor.recognizer($0) },
+                                  writer: { [settings] in try NoteProcessor.writer($0, credentials: settings.store.credentials) })
         do {
             try library.prepareDirectories(); try library.sweepAudio()
-            if let stale = try SessionStore().read(), [.recording, .processing].contains(stale.phase) {
+            notes.recover() // before the dictation check below, which must not fail a note's session
+            processor.resume()
+            if let stale = try SessionStore().read(), stale.kind != .note, [.recording, .processing].contains(stale.phase) {
                 try SessionStore().update(id: stale.id, generation: stale.generation) {
                     $0.phase = .failed; $0.error = "The previous dictation ended when Parla closed. Start a new dictation."; $0.result = nil
                 }
             }
-            session = try SessionStore().read()
+            session = try Self.dictationSession()
         } catch { message = error.localizedDescription }
         let staleActivities = Activity<RecordingActivity>.activities
         Task { for activity in staleActivities { await activity.end(nil, dismissalPolicy: .immediate) } }
@@ -55,17 +63,23 @@ import ParlaCore
             self.stop(warning: warning)
             self.message = warning
         }
+        // Transcription waits while the phone is hot or in Low Power Mode; look again when either changes.
+        for name in [ProcessInfo.thermalStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.processor.kick() } }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
     }
     func foreground() {
         settings.reload()
         do { try library.reload(); try library.sweepAudio() }
         catch { message = error.localizedDescription }
+        processor.resume()
         tick()
     }
     func start(destination: DeliveryDestination = .app, pending: DictationSession? = nil, requiresActivity: Bool = false) {
         guard UIApplication.shared.applicationState == .active else { message = ParlaError.unavailable.localizedDescription; return }
         guard !busy, work == nil, !isManagingSpeechAssets else { return }
+        guard !notes.recording else { message = NoteRecorder.dictationRefused; return }
         do {
             if let issue = DictationEngine.recognitionIssue(settings.current) { route = "Models"; throw ParlaError.message(issue) }
             let store = try SessionStore()
@@ -144,7 +158,7 @@ import ParlaCore
         // Keep the cancelled task until its cleanup returns; a new capture cannot overlap it.
         // Retain the old request identity until its cancelled Task has finished cleanup.
         // Otherwise the next poll could cancel a replacement request it does not own.
-        if work == nil { session = try? SessionStore().read() }
+        if work == nil { session = try? Self.dictationSession() }
         else { session?.phase = .cancelled; session?.result = nil }
         message = reason
         endActivity(); endBackgroundTask()
@@ -258,7 +272,7 @@ import ParlaCore
         } catch { if let savedAudio { try? FileManager.default.removeItem(at: savedAudio) }; throw error }
     }
     private func cleanupOperation() {
-        started = nil; work = nil; session = try? SessionStore().read()
+        started = nil; work = nil; session = try? Self.dictationSession()
         endActivity(); endBackgroundTask()
     }
     /// A processing session left behind by a failed shared write would block Start until it expires; tick retries until storage recovers.
@@ -269,19 +283,25 @@ import ParlaCore
         } catch { unretired = request }
     }
     private func fail(_ request: DictationSession, error: Error) {
-        guard !(error is CancellationError) else { session = try? SessionStore().read(); return }
+        guard !(error is CancellationError) else { session = try? Self.dictationSession(); return }
         message = error.localizedDescription
         _ = try? SessionStore().update(id: request.id, generation: request.generation) { $0.phase = .failed; $0.error = error.localizedDescription; $0.result = nil }
-        session = try? SessionStore().read()
+        session = try? Self.dictationSession()
+    }
+    /// The shared session unless a note recording holds it; dictation never adopts a note's session.
+    private static func dictationSession() throws -> DictationSession? {
+        let current = try SessionStore().read()
+        return current?.kind == .note ? nil : current
     }
     private func tick() {
+        notes.poll()
         if let resultExpires, Date() >= resultExpires { lastResult = ""; self.resultExpires = nil }
         do {
             // Bound capture independently of shared-session identity or availability.
             if recording, capture.conversionFailed { cancel(reason: "Microphone audio could not be converted for recognition. Start again."); return }
             if recording, capture.limitReached || Date().timeIntervalSince(started ?? Date()) >= 300 { stop(); return }
             if !busy, let unretired { retireShared(unretired) }
-            let current = try SessionStore().read()
+            let current = try Self.dictationSession()
             if busy {
                 // session remains the local operation's identity until teardown completes.
                 guard let own = session, let current, own.id == current.id,
@@ -313,6 +333,16 @@ import ParlaCore
         try Task.checkCancellation()
         guard recording else { throw ParlaError.message(message ?? "Recording did not start.") }
     }
+    /// A tap on the record button: the dictation its touch-down began (in case it was a hold) gives way to a note.
+    func yieldToNote() async {
+        if busy { cancel() }
+        while let running = work { await running.value }
+    }
+    func startNote() async {
+        guard !busy, !notes.recording else { return }
+        if let issue = DictationEngine.recognitionIssue(settings.current) { route = "Models"; message = issue; return }
+        do { try await notes.start(route: settings.current.notesRoute) } catch { message = error.localizedDescription }
+    }
     func openNoteEditor(_ note: Note) {
         draft.open(note)
     }
@@ -330,7 +360,7 @@ struct NoteEditorDraft {
     mutating func open(_ note: Note) { text = note.text; id = note.id; isOpen = true }
     mutating func close() { text = ""; id = nil; isOpen = false }
     func noteToSave() throws -> Note {
-        guard isOpen else { throw ParlaError.message("Open a note in Scratchpad before saving the current note.") }
+        guard isOpen else { throw ParlaError.message("Open a note in Notes before saving the current note.") }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ParlaError.message("Write a note first.") }
         return Note(id: id ?? UUID(), text: text)
     }

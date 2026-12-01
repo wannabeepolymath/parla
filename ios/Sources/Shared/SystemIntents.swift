@@ -20,7 +20,8 @@ struct StopRecordingIntent: LiveActivityIntent {
         try store.command(.stop, id: session.id, generation: session.generation)
         #if PARLA_APP
         DictationCoordinator.shared.foreground()
-        if DictationCoordinator.shared.recording { DictationCoordinator.shared.stop() }
+        if session.kind == .note { DictationCoordinator.shared.notes.stop() }
+        else if DictationCoordinator.shared.recording { DictationCoordinator.shared.stop() }
         #endif
         return .result()
     }
@@ -34,9 +35,10 @@ struct CancelRecordingIntent: LiveActivityIntent {
     @MainActor func perform() async throws -> some IntentResult {
         let store = try SessionStore()
         if let session = try store.read(), session.id.uuidString == sessionID, session.generation.uuidString == generation {
+            // For a note, SessionStore turns Cancel into Stop: it saves, never discards.
             try store.command(.cancel, id: session.id, generation: session.generation)
             #if PARLA_APP
-            DictationCoordinator.shared.cancel()
+            if session.kind == .note { DictationCoordinator.shared.notes.stop() } else { DictationCoordinator.shared.cancel() }
             #endif
         }
         return .result()
@@ -83,7 +85,7 @@ struct DictateToClipboardIntent: AudioRecordingIntent {
     }
 }
 struct DictateToNotesIntent: AudioRecordingIntent {
-    static var title: LocalizedStringResource = "Quick dictation to Scratchpad"
+    static var title: LocalizedStringResource = "Quick dictation to Notes"
     static var openAppWhenRun: Bool { true }
     @MainActor func perform() async throws -> some IntentResult {
         #if PARLA_APP
@@ -96,7 +98,7 @@ struct DictateToNotesIntent: AudioRecordingIntent {
     }
 }
 struct OpenNotesIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open Parla Scratchpad"
+    static var title: LocalizedStringResource = "Open Parla Notes"
     static var openAppWhenRun: Bool { true }
     @MainActor func perform() async throws -> some IntentResult {
         #if PARLA_APP
@@ -140,7 +142,7 @@ struct ParlaShortcuts: AppShortcutsProvider {
         AppShortcut(intent: StopRecordingIntent(), phrases: ["Stop recording with \(.applicationName)"], shortTitle: "Stop recording", systemImageName: "stop.fill")
         AppShortcut(intent: DictateToClipboardIntent(), phrases: ["Dictate to clipboard with \(.applicationName)"], shortTitle: "Dictate to clipboard", systemImageName: "doc.on.clipboard")
         AppShortcut(intent: DictateToNotesIntent(), phrases: ["Dictate a note with \(.applicationName)"], shortTitle: "Dictate a note", systemImageName: "note.text")
-        AppShortcut(intent: OpenNotesIntent(), phrases: ["Open \(.applicationName) notes"], shortTitle: "Open Scratchpad", systemImageName: "note.text")
+        AppShortcut(intent: OpenNotesIntent(), phrases: ["Open \(.applicationName) notes"], shortTitle: "Open Notes", systemImageName: "note.text")
     }
 }
 #endif

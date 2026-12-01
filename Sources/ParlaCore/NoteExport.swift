@@ -4,21 +4,21 @@ import Foundation
 public enum NoteExport {
     /// Title, facts line, sections as `##`, then `## Transcript`. Every generated or user text is kept literal.
     public static func markdown(record: NoteRecord, document: NoteDocument?, transcript: NoteTranscript?,
-                                timeZone: TimeZone = .current) -> String {
+                                timeZone: TimeZone = .current, device: String = "Mac") -> String {
         let plain = transcript.map { t in
             NoteTranscript(lines: t.lines.map { .init(id: $0.id, track: $0.track, start: $0.start, end: $0.end, text: literal($0.text),
                                                       audio: $0.audio, offset: $0.offset) },
                            gaps: t.gaps, approximate: t.approximate, speakers: t.speakers.map(literal)).plainText
         }
-        return notes(record:record,document:document,transcript:transcript,timeZone:timeZone)
+        return notes(record:record,document:document,transcript:transcript,timeZone:timeZone,device:device)
             + "\n## Transcript\n\n" + (plain ?? "") + "\n"
     }
 
     /// The notes part only: what Copy puts on the clipboard.
     public static func notes(record: NoteRecord, document: NoteDocument?, transcript: NoteTranscript?,
-                             timeZone: TimeZone = .current) -> String {
+                             timeZone: TimeZone = .current, device: String = "Mac") -> String {
         var out = "# \(literal(record.title))\n\n" + [date(record.created,timeZone:timeZone),length(record.durationMs),
-                                                       sources(record.sources),processed(document)]
+                                                       sources(record.sources),processed(document,device:device)]
             .compactMap { $0.map(literal) }.joined(separator:" · ") + "\n"
         let starts = Dictionary((transcript?.lines ?? []).map { ($0.id,$0.start) },uniquingKeysWith:{ a,_ in a })
         for section in visibleSections(document,starts:starts) {
@@ -87,8 +87,9 @@ public enum NoteExport {
 
     /// Where the shown notes were written, from notes.json alone; nil without notes. No historical claim: a record's
     /// route is overwritten by later attempts, and notes.json does not record the provider, so it is never named.
-    public static func processed(_ document: NoteDocument?) -> String? {
-        document.map { $0.route == "provider" ? "Notes written by your AI provider" : "Notes written on this Mac" }
+    /// `device` names where on-device notes ran: "Mac" or "iPhone".
+    public static func processed(_ document: NoteDocument?, device: String = "Mac") -> String? {
+        document.map { $0.route == "provider" ? "Notes written by your AI provider" : "Notes written on this \(device)" }
     }
 
     /// "28 Nov 2026, 3:10 PM".
