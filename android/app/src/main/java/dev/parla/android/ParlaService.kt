@@ -12,6 +12,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import java.io.File
 
 /**
@@ -36,6 +37,7 @@ class ParlaService : Service() {
     private var stopping = false
     private var anchorOwner: ParlaAccessibilityService? = null
     private var capturedAnchor: EditorAnchor? = null
+    private var noteRecorder: NoteRecorder? = null
     // Only this service creates the kept original, so it owns its suspend-safe expiry (see OriginalCopyOwner.screenChanged).
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { OriginalCopy.screenChanged(intent.action == Intent.ACTION_SCREEN_OFF) }
@@ -52,11 +54,17 @@ class ParlaService : Service() {
         )
         registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }, RECEIVER_NOT_EXPORTED)
         OriginalCopy.interactive = getSystemService(android.os.PowerManager::class.java).isInteractive
+        scope.launch(Dispatchers.IO) { runCatching { NoteStore.get(this@ParlaService) } } // finalises notes a killed process left recording
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action != HIDE && intent?.action != CANCEL && !requireAccessibilityConsent()) return START_NOT_STICKY
         when (intent?.action) {
+            RECORD_NOTE -> { startNote(); return START_NOT_STICKY }
+            STOP_NOTE -> { noteRecorder.let { if (it != null) it.stop() else stopIfIdle() }; return START_NOT_STICKY }
+        }
+        if (needsAccessibilityConsent(intent?.action) && !requireAccessibilityConsent()) return START_NOT_STICKY
+        when (intent?.action) {
+            // A recording note is stopped and saved by onDestroy, never discarded.
             HIDE -> { cancelSession(); stopSelf() }
             CANCEL -> cancelSession()
             STOP -> stopRecording()
@@ -72,7 +80,7 @@ class ParlaService : Service() {
         if (bubble != null) return true
         if (!AndroidSettings.canDrawOverlays(this) || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             fail("Allow microphone and display over apps in parla setup.")
-            stopSelf()
+            stopIfIdle()
             return false
         }
         return try {
@@ -106,7 +114,7 @@ class ParlaService : Service() {
             true
         } catch (_: Exception) {
             fail("Could not show the voice control. Open parla to check permissions, then try again.")
-            stopSelf()
+            stopIfIdle()
             false
         }
     }
@@ -179,8 +187,52 @@ class ParlaService : Service() {
         else if (local.settings.noHistory) local else local.copy(history = listOf(entry) + local.history)
     }
 
+    /** A note runs without the bubble, accessibility or overlay. Foreground type microphone, or the bubble's existing foreground. */
+    private fun startNote() {
+        if (noteRecorder != null) {
+            // Each startForegroundService start, even a repeated tap, must reach startForeground.
+            runCatching { noteForeground() }
+            return
+        }
+        mutableNote.value = NoteState(startedAt = SystemClock.elapsedRealtime())
+        val recorder = NoteRecorder(NoteStore.get(this), AndroidNoteMicrophone(), SystemClock::elapsedRealtime, { noBackupFilesDir.usableSpace },
+            onPart = { id -> mutableNote.update { it.copy(id = id, startedAt = SystemClock.elapsedRealtime(), message = NoteRecorder.CONTINUED) }; updateNotification() },
+            onPaused = { paused -> mutableNote.update { it.copy(paused = paused, level = 0f) }; updateNotification() },
+            onLevel = { level -> mutableNote.update { it.copy(level = level) } })
+        noteRecorder = recorder
+        // A startForegroundService start must reach startForeground before anything may refuse it. With the bubble armed, keep its type.
+        try { noteForeground() }
+        catch (_: Exception) { endNote(recorder, "Couldn't start recording. Open parla and try again."); return }
+        val route = store.data.value.settings.notesRoute
+        scope.launch(Dispatchers.IO) {
+            var message = ""
+            try {
+                check(MicrophoneOwner.acquire(coroutineContext.job)) { "Finish the current dictation or microphone test first." }
+                val id = NoteStore.get(this@ParlaService).begin(route, continues = null)
+                mutableNote.update { it.copy(id = id) }
+                updateNotification()
+                if (recorder.record(id) == NoteRecorder.Outcome.storageFull) message = NoteRecorder.STORAGE_STOPPED
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) { message = error.message ?: NoteRecorder.WRITE_FAILED
+            } finally { withContext(NonCancellable + Dispatchers.Main) { endNote(recorder, message) } }
+        }
+    }
+
+    private fun noteForeground() = startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+        (if (bubble != null && Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0))
+
+    private fun endNote(recorder: NoteRecorder, message: String) {
+        if (noteRecorder !== recorder) return
+        noteRecorder = null
+        mutableNote.value = NoteState(message = message)
+        if (bubble == null) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() } else updateNotification()
+    }
+
+    private fun stopIfIdle() { if (noteRecorder == null) stopSelf() }
+
     private fun beginRecording(command: Boolean = false) {
         if (!requireAccessibilityConsent() || busy()) return
+        if (noteRecorder != null) { fail(DICTATION_OFF_FOR_NOTE); return } // S3
         val snapshot = store.data.value
         if (!store.ready) { fail("Reload or repair local data in Settings → Data recovery."); openApp("Data recovery"); return }
         val manager = ModelManager.get(this)
@@ -337,13 +389,22 @@ class ParlaService : Service() {
         cancelSession()
         fail("Allow text insertion in parla setup first.")
         openApp("Setup")
-        stopSelf()
+        stopIfIdle()
         return false
     }
     private fun openApp(route: String = "Models") { runCatching { startActivity(Intent(this, MainActivity::class.java).putExtra("route",route).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) } }
     private fun pending(action: String, code: Int) = PendingIntent.getService(this, code, Intent(this, ParlaService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun notification(): Notification {
         val state = status.value
+        val recording = note.value
+        if (noteRecorder != null) return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(dev.parla.android.R.drawable.ic_parla_mark)
+            .setContentTitle("Recording a note")
+            .setContentText(if (recording.paused) NoteRecorder.PAUSED else "Saved on this phone as you speak")
+            .setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - recording.startedAt))
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setOngoing(true).setSilent(true).setOnlyAlertOnce(true)
+            .addAction(0, "Stop", pending(STOP_NOTE, 3)).build()
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(dev.parla.android.R.drawable.ic_parla_mark)
             .setContentTitle(if (state.phase == Phase.RECORDING) "parla is listening" else "parla dictation")
@@ -353,7 +414,7 @@ class ParlaService : Service() {
             .addAction(0, if (state.phase == Phase.RECORDING) "Finish" else "Cancel", pending(if (state.phase == Phase.RECORDING) STOP else CANCEL, 1))
             .addAction(0, "Stop parla", pending(HIDE, 2)).build()
     }
-    private fun updateNotification() { if (bubble != null) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification()) }
+    private fun updateNotification() { if (bubble != null || noteRecorder != null) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification()) }
     override fun onBind(intent: Intent?) = null
     override fun onDestroy() {
         unregisterReceiver(screen)
@@ -378,6 +439,11 @@ class ParlaService : Service() {
         const val STOP = "dev.parla.STOP"
         const val CANCEL = "dev.parla.CANCEL"
         const val HIDE = "dev.parla.HIDE"
+        const val RECORD_NOTE = "dev.parla.RECORD_NOTE"
+        const val STOP_NOTE = "dev.parla.STOP_NOTE"
+        const val DICTATION_OFF_FOR_NOTE = "Dictation is off while a note is recording."
+        /** Note commands are admitted by [NoteAdmission] instead; HIDE and CANCEL only ever stop things. */
+        internal fun needsAccessibilityConsent(action: String?) = action !in setOf(HIDE, CANCEL, RECORD_NOTE, STOP_NOTE)
         private const val CHANNEL = "parla_dictation"
         private const val NOTIFICATION = 10
         private val BUSY = DictationStatus(Phase.ERROR, "Still finishing the last recording. Try again in a moment.")
@@ -386,6 +452,21 @@ class ParlaService : Service() {
         private val mutableArmed = MutableStateFlow(false)
         /** The service is running and ready; the control itself appears only while a keyboard is open. */
         val armed = mutableArmed.asStateFlow()
+        private val mutableNote = MutableStateFlow(NoteState())
+        /** The recording note, for the notes screens; [NoteState.message] is the last stop's notice. */
+        internal val note = mutableNote.asStateFlow()
+        /** Starts a note from the visible app (a microphone foreground service may start only then). Returns why not, or null. */
+        fun recordNote(context: Context): String? {
+            val store = Store.get(context)
+            val settings = store.data.value.settings
+            val models = ModelManager.get(context)
+            val granted = { permission: String -> context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED }
+            NoteAdmission.refusal(store.ready, settings.notesAcknowledgedAt != null, granted(Manifest.permission.RECORD_AUDIO),
+                granted(Manifest.permission.POST_NOTIFICATIONS), models.selected(settings)?.let { models.file(it).isFile } == true,
+                context.noBackupFilesDir.usableSpace, status.value.phase, note.value.id != null)?.let { return it }
+            context.startForegroundService(Intent(context, ParlaService::class.java).setAction(RECORD_NOTE))
+            return null
+        }
         fun command(context: Context, action: String) {
             if ((action == SHOW || action == TOGGLE) && !Store.get(context).accessibilityConsentGranted) {
                 context.startActivity(Intent(context, MainActivity::class.java).putExtra("route", "Setup")

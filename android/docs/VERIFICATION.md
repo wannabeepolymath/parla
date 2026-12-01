@@ -44,3 +44,17 @@ The original signed split package installed through the public PackageInstaller 
 - Pinned device session from the previous task: `t3-c28e8b25a1d41d4fa82a2170`, under `/Users/daksh/.t3/userdata/device/agent-device/sessions/`. No new emulator, browser, or device session was opened during recovery.
 - Recovery Gradle command completed. Shared Gradle/Kotlin daemons and download caches were preserved.
 - Installer source and unchanged original APK inputs remain under `tools/reference-installer/`. Prior source/APK remain under `evidence/reference/prior-state/`. Current review archive and manifest remain under `evidence/reference/review/`. Nothing was committed, pushed, or published.
+
+## Note recorder device checklist (lane 12)
+
+To be run by a person on a phone. Results are entered by that person only; nothing below has been run.
+
+| Check | Phone and Android version | Result | Date |
+|---|---|---|---|
+| 60 minutes with the screen off: battery used | | | |
+| 60 minutes with the screen off: did the system stop the service | | | |
+| A phone call arrives mid-recording: the note pauses with a gap, then resumes | | | |
+| Another recorder app starts mid-recording: the note pauses with a gap, then resumes | | | |
+| The app is swiped away from recents mid-recording: the note is listed afterwards with its sealed chunks | | | |
+| Battery saver on during a recording | | | |
+| A second manufacturer's phone, if available | | | |

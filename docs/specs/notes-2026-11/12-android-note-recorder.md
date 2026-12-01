@@ -81,7 +81,8 @@ Record a note inside the app for as long as needed, with the screen off, saving 
   microphone test are refused while a note records, and the reverse.
 - **Dictation's silencing rule is untouched.** Notes pause and resume; dictation still fails.
 - **Limits, retention and "no pause":** as iOS lane 10 (four hours, 200 MB free floor, audio
-  kept until deleted by default, per-note Keep off removes it after 7 days).
+  kept until deleted by default, per-note Keep off removes it after 7 days). At four hours the note
+  is saved and recording continues in a linked part 2 (S4, `continues` = the first part's id).
 - **A killed process loses at most the unsealed chunk.** The next launch finalises the note.
 
 ## Files owned
@@ -114,7 +115,11 @@ Record a note inside the app for as long as needed, with the screen off, saving 
    were a recording.
 5. **Stop:** seal, `state: stopped`, hand off to lane 13, leave the foreground when processing ends
    or cannot continue.
-6. **Limits:** four hours, or under 200 MB free: stop and save with a notice.
+6. **Limits:** at four hours, seal, save the note and continue at once in a linked new note
+   (S4), notice "Recording limit reached. Continuing in a new note." Under 200 MB free: refuse to
+   start, or seal, stop and save with "Storage is almost full. Recording stopped. Saved."
+   `HIDE` ("Stop parla", or declining accessibility) and the service being destroyed stop and save
+   a recording note; it is never discarded.
 7. **Launch recovery:** a `capture.json` in `recording` becomes `interrupted`; sealed chunks are
    kept and processed; the note says "Recording stopped when the app was closed."
 8. **Storage hygiene:** note audio is deleted at its expiry on the next store operation, as
@@ -129,7 +134,9 @@ Record a note inside the app for as long as needed, with the screen off, saving 
 - `silencedMicrophoneOpensGapAndSavesNoZeroAudio`.
 - `resumeAfterSilenceClosesGapInNewChunk`.
 - `recoveryMarksInterruptedAndKeepsSealedChunks`.
-- `stopsAtFourHours`, `refusesStartUnderFreeSpaceFloor`.
+- `fourHoursSavesAndContinuesInLinkedPart` (S4), `refusesStartUnderFreeSpaceFloor` (and the floor
+  reached mid-recording stops and saves).
+- `failedReadReopensTheMicrophoneAndRecordsAGap`, `microphoneUnavailableAtStartRemovesTheNote`.
 - `dictationAndMicrophoneTestRefusedWhileNoteRecordsAndReverse`.
 - `noteCommandsAdmittedWithoutAccessibilityConsentOrOverlay`.
 - `dictationSilencingStillLatchesAndFails`.
