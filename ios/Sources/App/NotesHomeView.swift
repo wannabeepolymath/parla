@@ -26,9 +26,8 @@ enum NotesHome {
         var unreadable = 0
         var interrupted: Set<UUID> = []
     }
-    /// Reads the whole library from disk, after removing audio whose Keep audio expiry has passed (S2); call off the main actor.
-    static func scan(root: URL, now: Date = Date()) throws -> Recorded {
-        NoteDetailModel.removeExpiredAudio(root: root, now: now)
+    /// Reads the whole library from disk; call off the main actor. Expired audio is removed first by `NoteProcessor`.
+    static func scan(root: URL) throws -> Recorded {
         let library = NoteLibrary(root: root, legacyRecordingRoot: nil)
         let (records, unreadable) = try library.list()
         var texts: [UUID: String] = [:], interrupted: Set<UUID> = []
@@ -231,7 +230,7 @@ struct NotesHomeView: View {
                 Button("Delete", role: .destructive) {
                     if let id = deletingRecord {
                         Task {
-                            do { try await NoteDetailModel.delete(root: store.root, id: id) } catch { store.error = "Couldn't delete the note. Try again." }
+                            do { try await processor.delete(id) } catch { store.error = "Couldn't delete the note. Try again." }
                             await loadRecords()
                         }
                     }
@@ -348,6 +347,7 @@ struct NotesHomeView: View {
     }
     func loadRecords() async {
         let root = store.root
+        await processor.removeExpiredAudio() // S2, under each note's claim
         // ponytail: a superseded scan finishes but never publishes; forward cancellation into scan if large libraries make the wasted work matter.
         do {
             let result = try await Task.detached(priority: .userInitiated) { try NotesHome.scan(root: root) }.value

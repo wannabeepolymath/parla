@@ -6,19 +6,24 @@ import ParlaCore
 /// One recorded note on the phone (lane 11): sections for its kind, proof on every line, playback of the moment.
 /// Files are read off the main actor and a newer read makes an older one's result stale. `note.json` and `capture.json`
 /// changes stay on main, where `NoteProcessor` makes its own, so the two never overwrite each other.
-/// Reading, ticking, sharing and switching kind never wait. Play waits while a note records; Keep audio, Retry and
-/// Delete wait while this note is recorded or processed.
+/// Reading, ticking, sharing and switching kind never wait. Play waits while a note records or a dictation holds the
+/// microphone; Keep audio, Retry and Delete wait while this note is recorded or processed. Every change made here bumps
+/// the read revision, so a read already in flight never puts older data back.
 @MainActor final class NoteDetailModel: ObservableObject {
     struct Proof: Equatable {
         let lines: [NoteTranscript.Line]
         let audio: String, from: Int64, to: Int64   // the chunk file, and ms into it
         let position: ClosedRange<Double>           // where the moment sits in the whole recording, 0...1
     }
-    struct Banner: Equatable { let title: String; let detail: String?; let retry: Bool }
+    /// `regenerate`: Retry switches kind again with the saved choice, instead of lane 07's Retry.
+    struct Banner: Equatable { let title: String; let detail: String?; let retry: Bool; var regenerate = false }
     /// Lane 07's Retry table on the phone: transcribe these chunks again then write notes, or write notes again.
     enum Retry: Equatable { case chunks([Int]), notes }
     enum Tab: Hashable { case notes, transcript }
     static let playWaitText = "Available when the recording stops."
+    static let dictationWaitText = "Available when the current dictation finishes."
+    static let switchFailedText = "Notes couldn't be written. The previous notes are kept."
+    static let removeNowText = "Remove this recording now? The words stay."
     static let keptText = "Audio kept until you delete the note"
     static let unknownSource = "Part of this recording may be missing."
     static let audioDays: Int64 = 7
@@ -30,6 +35,8 @@ import ParlaCore
     private let library: NoteLibrary
     private let settings: () -> Settings
     private let now: () -> Date
+    /// A dictation is starting or recording, so it owns the audio session.
+    private let dictating: () -> Bool
 
     @Published private(set) var record: NoteRecord?
     @Published private(set) var transcript: NoteTranscript?
@@ -50,19 +57,22 @@ import ParlaCore
     @Published var message: String?
     private var generation = 0
     private var player: AVAudioPlayer?, stopAt: TimeInterval = 0, timer: Timer?
+    /// Playback activated the shared session and nothing has taken it since.
+    private var ownsSession = false
     private var subscriptions: [AnyCancellable] = []
 
-    init(id: UUID, root: URL, recorder: NoteRecorder, processor: NoteProcessor, settings: @escaping () -> Settings, now: @escaping () -> Date = Date.init) {
+    init(id: UUID, root: URL, recorder: NoteRecorder, processor: NoteProcessor, settings: @escaping () -> Settings,
+         now: @escaping () -> Date = Date.init, dictating: @escaping () -> Bool = { false }) {
         self.id = id; self.root = root; library = NoteLibrary(root: root, legacyRecordingRoot: nil)
-        self.recorder = recorder; self.processor = processor; self.settings = settings; self.now = now
+        self.recorder = recorder; self.processor = processor; self.settings = settings; self.now = now; self.dictating = dictating
         subscriptions = [
             // Recording and processing decide what may run, so the page follows them.
             recorder.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() },
             processor.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() },
-            // Playing stops when a recording starts and on an audio interruption.
-            recorder.$current.dropFirst().sink { [weak self] value in if value != nil { self?.stopPlayback() } },
+            // Playing stops when a recording starts and on an audio interruption; the session is theirs now.
+            recorder.$current.dropFirst().sink { [weak self] value in if value != nil { self?.stopPlayback(release: false) } },
             NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)
-                .sink { [weak self] _ in self?.stopPlayback() },
+                .sink { [weak self] _ in self?.stopPlayback(release: false) },
         ]
     }
 
@@ -77,12 +87,15 @@ import ParlaCore
         generation += 1
         let mine = generation, root = root, id = id
         let loaded = await Task.detached(priority: .userInitiated) { Self.read(root: root, id: id) }.value
-        guard mine == generation else { return } // a newer read is on its way
+        guard mine == generation else { return } // a newer read or a change made here came after it
+        let audioChanged = loaded.sealed != sealed || loaded.record?.audioKept != record?.audioKept || loaded.record?.audioExpires != record?.audioExpires
         record = loaded.record; transcript = loaded.transcript; document = loaded.document; capture = loaded.capture
         hasPrevious = loaded.hasPrevious; sealed = loaded.sealed; parts = loaded.parts; title = loaded.title
         self.loaded = true
-        if audioGone { stopPlayback() }
+        if audioChanged || audioGone { stopPlayback() }
     }
+    /// After a change made here: a read already in flight is stale, and a fresh one follows.
+    private func reread() { generation += 1; Task { await load() } }
 
     nonisolated static func read(root: URL, id: UUID) -> Loaded {
         let library = NoteLibrary(root: root, legacyRecordingRoot: nil), folder = NoteRecorder.folder(root, id)
@@ -144,7 +157,10 @@ import ParlaCore
     // MARK: Banners and Retry
 
     var banners: [Banner] {
-        record.map { Self.banners($0, transcript: transcript, document: document, capture: capture, sealed: sealed, audioGone: audioGone, route: settings().notesRoute) } ?? []
+        guard let record else { return [] }
+        let failed = record.status == .ready && processor.switchFailed.contains(id)
+        return (failed ? [Banner(title: Self.switchFailedText, detail: nil, retry: true, regenerate: true)] : [])
+            + Self.banners(record, transcript: transcript, document: document, capture: capture, sealed: sealed, audioGone: audioGone, route: settings().notesRoute)
     }
     static func banners(_ record: NoteRecord, transcript: NoteTranscript?, document: NoteDocument?, capture: NoteCapture?,
                         sealed: Set<String>, audioGone: Bool, route: String) -> [Banner] {
@@ -196,9 +212,17 @@ import ParlaCore
     var retryStep: Retry? { record.flatMap { Self.retryStep($0, document: document, capture: capture, sealed: sealed) } }
     var canRetry: Bool { retryStep != nil && !busy && !switchingKind }
 
+    /// The failed kind switch's Retry: the same switch again, with the saved choice.
+    var canRetrySwitch: Bool { record?.status == .ready && processor.switchFailed.contains(id) && canSwitchKind }
+    func retrySwitch() async {
+        guard canRetrySwitch else { return }
+        await switchKind(record?.kindChosen)
+    }
+
     /// Hands the note back to `NoteProcessor`, which re-runs the step and writes notes with `keepPrevious: false`.
     func retry() async {
         guard canRetry, let step = retryStep else { return }
+        generation += 1
         let folder = NoteRecorder.folder(root, id)
         do {
             if case .chunks(let indices) = step {
@@ -215,9 +239,10 @@ import ParlaCore
     // MARK: Gates
 
     /// This note is recording or a worker owns it.
-    var busy: Bool { recorder.current == id || processor.active == id || processor.pending.contains(id) || waiting }
-    var playWait: String? { recorder.recording ? Self.playWaitText : nil }
-    var canPlay: Bool { !recorder.recording && !audioGone && (record?.status == .ready || record?.status == .failed) }
+    var busy: Bool { processor.claimed(id) || processor.pending.contains(id) || waiting }
+    /// Any note recording or dictation owns the audio session, so playback waits for it.
+    var playWait: String? { recorder.recording ? Self.playWaitText : dictating() ? Self.dictationWaitText : nil }
+    var canPlay: Bool { playWait == nil && !audioGone && (record?.status == .ready || record?.status == .failed) }
     var canKeep: Bool { !audioGone && !busy && (record?.status == .ready || record?.status == .failed) }
     var canDelete: Bool { record != nil && !busy && !switchingKind }
     var canShare: Bool { loaded && record != nil }
@@ -236,11 +261,17 @@ import ParlaCore
 
     // MARK: Changes
 
-    /// S2: off lets the audio go 7 days after the recording; the words stay.
+    /// Turning Keep audio off on a note older than 7 days removes its audio at once, so the screen asks first.
+    var keepOffRemovesNow: Bool { record.map { $0.created + Self.audioDays * 86_400 * 1_000_000_000 <= Int64(now().timeIntervalSince1970 * 1_000_000_000) } ?? false }
+    /// S2: off lets the audio go 7 days after the recording; the words stay. Past that date it goes now.
     func setKeepAudio(_ keep: Bool) {
         guard canKeep, let record else { return }
+        stopPlayback()
         let expires = keep ? nil : record.created + Self.audioDays * 86_400 * 1_000_000_000
         do { self.record = try library.update(id) { $0.audioKept = keep; $0.audioExpires = expires } } catch { message = "Couldn't change Keep audio. Try again." }
+        generation += 1
+        let sweep = !keep && keepOffRemovesNow, at = now()
+        Task { if sweep { await processor.removeExpiredAudio(now: at) }; await load() }
     }
 
     func isChecked(_ item: NoteDocument.Item) -> Bool { record?.checked.contains(item.id) == true }
@@ -249,6 +280,7 @@ import ParlaCore
         let checked = !isChecked(item)
         do { record = try library.update(id) { $0.checked.removeAll { $0 == item.id }; if checked { $0.checked.append(item.id) } } }
         catch { message = "Couldn't save the tick. Try again." }
+        reread()
     }
 
     /// Only a note's first part has its own title; later parts carry it.
@@ -257,22 +289,21 @@ import ParlaCore
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canRename, !trimmed.isEmpty else { return }
         do { try library.update(id) { $0.title = String(trimmed.prefix(200)); $0.titleEdited = true } } catch { message = "Couldn't rename the note." }
-        Task { await load() }
+        reread()
     }
 
     var canSwitchKind: Bool {
         guard let record, !switchingKind, !busy, settings().notesRoute != "off", transcript?.lines.isEmpty == false else { return false }
         return record.status == .ready || (record.status == .failed && record.failedStep == "notes")
     }
-    /// Lane 06 "Switching kind"; nil is Auto. The choice is saved first, so a failure keeps it for Retry. On failure the
-    /// old notes stay on screen with the message.
+    /// Lane 06 "Switching kind"; nil is Auto. `NoteProcessor` saves the choice first, so a failure keeps it for Retry. On
+    /// failure the old notes stay on screen; a ready note shows the failure as a banner with Retry.
     func switchKind(_ kind: String?) async {
         guard canSwitchKind else { return }
-        switchingKind = true; message = nil
-        do {
-            try library.update(id) { $0.kindChosen = kind }
-            try await processor.regenerate(id: id, kind: kind)
-        } catch { message = "Notes couldn't be written. The previous notes are kept." }
+        switchingKind = true; message = nil; generation += 1
+        do { try await processor.regenerate(id: id, kind: kind) }
+        catch is CancellationError {}
+        catch { if !banners.contains(where: \.regenerate) { message = Self.switchFailedText } } // the banner says it otherwise
         switchingKind = false
         await load()
     }
@@ -281,6 +312,7 @@ import ParlaCore
     /// Single use: `notes.previous.json` replaces `notes.json`, and the action goes away.
     func restorePrevious() async {
         guard canRestore else { return }
+        generation += 1
         let root = root, id = id
         do {
             let restored = try await Task.detached(priority: .userInitiated) { () -> NoteDocument? in
@@ -298,27 +330,15 @@ import ParlaCore
         await load()
     }
 
+    /// Through `NoteProcessor`, which cancels and waits for any work on the note first.
     func delete() async throws {
         guard canDelete else { return }
         stopPlayback()
-        try await Self.delete(root: root, id: id)
-    }
-    nonisolated static func delete(root: URL, id: UUID) async throws {
-        try await Task.detached(priority: .userInitiated) { try NoteLibrary(root: root, legacyRecordingRoot: nil).remove(id) }.value
+        try await processor.delete(id)
     }
 
     var shareText: String? { canShare ? record.map { NoteExport.markdown(record: $0, document: document, transcript: transcript, device: "iPhone") } : nil }
     var copyText: String? { canShare ? record.map { NoteExport.notes(record: $0, document: document, transcript: transcript, device: "iPhone") } : nil }
-
-    /// S2: a note whose Keep audio is off loses its chunks once its expiry passes; transcript and notes stay. Never while
-    /// the note is recorded or processed, which need the chunks. Call off the main actor.
-    nonisolated static func removeExpiredAudio(root: URL, now: Date) {
-        let library = NoteLibrary(root: root, legacyRecordingRoot: nil), nanoseconds = Int64(now.timeIntervalSince1970 * 1_000_000_000)
-        for record in (try? library.list().notes) ?? [] where !record.audioKept && (record.audioExpires ?? .min) <= nanoseconds
-            && (record.status == .ready || record.status == .failed) {
-            try? FileManager.default.removeItem(at: NoteRecorder.folder(root, record.id).appendingPathComponent("audio", isDirectory: true))
-        }
-    }
 
     // MARK: Playback: one player, inside one chunk
 
@@ -334,8 +354,11 @@ import ParlaCore
         Task {
             do {
                 let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
-                guard playing == key, canPlay else { return }
-                try AVAudioSession.sharedInstance().setCategory(.playback)
+                guard playing == key else { return }
+                // A recording or dictation may have taken the session during the read.
+                guard canPlay(audio) else { playing = nil; return }
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback); try session.setActive(true); ownsSession = true
                 let player = try AVAudioPlayer(data: data)
                 player.currentTime = Double(from) / 1000; stopAt = to.map { Double($0) / 1000 } ?? player.duration
                 self.player = player; player.play()
@@ -345,10 +368,16 @@ import ParlaCore
                         if !player.isPlaying || player.currentTime >= self.stopAt { self.stopPlayback() }
                     }
                 }
-            } catch { if playing == key { playing = nil; message = "Couldn't play this audio." } }
+            } catch { if playing == key { stopPlayback(); message = "Couldn't play this audio." } }
         }
     }
 
-    /// Releases the player and its bytes.
-    func stopPlayback() { timer?.invalidate(); timer = nil; player?.stop(); player = nil; playing = nil }
+    /// Releases the player and its bytes, and the session if playback still owns it. `release: false` when a recording,
+    /// dictation or interruption has taken the session, so it is never deactivated under them.
+    func stopPlayback(release: Bool = true) {
+        timer?.invalidate(); timer = nil; player?.stop(); player = nil; playing = nil
+        guard ownsSession else { return }
+        ownsSession = false
+        if release, !recorder.recording, !dictating() { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+    }
 }

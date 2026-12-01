@@ -16,6 +16,9 @@ struct NoteDetailView: View {
     @State private var deleting = false
     @State private var renaming = false
     @State private var draftTitle = ""
+    @State private var confirmingRemove = false
+    @ScaledMetric(relativeTo: .caption) private var playSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .caption) private var clockWidth: CGFloat = 40
     static let soft = Color(red: 0.365, green: 0.365, blue: 0.353)
     static let line = Color.ink.opacity(0.12)
     static let warn = Color(red: 0.910, green: 0.702, blue: 0.294)
@@ -23,7 +26,8 @@ struct NoteDetailView: View {
     init(id: UUID) {
         let coordinator = DictationCoordinator.shared, settings = coordinator.settings
         _model = StateObject(wrappedValue: NoteDetailModel(id: id, root: coordinator.library.root, recorder: coordinator.notes,
-                                                           processor: coordinator.processor, settings: { settings.current }))
+                                                           processor: coordinator.processor, settings: { settings.current },
+                                                           dictating: { coordinator.recording || coordinator.isStarting }))
     }
 
     var body: some View {
@@ -50,11 +54,15 @@ struct NoteDetailView: View {
             }
         }
         .onDisappear { model.stopPlayback() }
-        .onChange(of: coordinator.busy) { _, busy in if busy { model.stopPlayback() } } // dictation takes the audio session
+        .onChange(of: coordinator.busy) { _, busy in if busy { model.stopPlayback(release: false) } } // dictation takes the audio session
         .confirmationDialog("Delete this note and its recording? This can't be undone.", isPresented: $deleting, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 Task { do { try await model.delete(); dismiss() } catch { model.message = "Couldn't delete the note. Try again." } }
             }
+        }
+        .confirmationDialog(NoteDetailModel.removeNowText, isPresented: $confirmingRemove, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { model.setKeepAudio(false) }
+            Button("Cancel", role: .cancel) {}
         }
         .alert("Rename note", isPresented: $renaming) {
             TextField("Title", text: $draftTitle)
@@ -70,7 +78,10 @@ struct NoteDetailView: View {
     private var actions: some View {
         Menu {
             if let record = model.record {
-                Toggle("Keep audio", isOn: Binding(get: { record.audioKept }, set: { model.setKeepAudio($0) })).disabled(!model.canKeep)
+                Toggle("Keep audio", isOn: Binding(get: { record.audioKept }, set: { keep in
+                    // Past its 7-day date the audio would go at once, so ask first.
+                    if !keep && model.keepOffRemovesNow { confirmingRemove = true } else { model.setKeepAudio(keep) }
+                })).disabled(!model.canKeep)
                 Text(model.audioText)
                 if let processed = model.processed, model.document != nil { Text(processed) }
                 if let dropped = model.document?.dropped, dropped > 0 { Text("\(dropped) \(dropped == 1 ? "line" : "lines") left out because they had no source.") }
@@ -84,7 +95,7 @@ struct NoteDetailView: View {
     private func page(_ record: NoteRecord) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(model.title).font(.system(size: 23, weight: .bold)).tracking(-0.46).padding(.top, 10).padding(.bottom, 4)
+                Text(model.title).font(.title2.bold()).tracking(-0.46).padding(.top, 10).padding(.bottom, 4)
                     .onTapGesture { if model.canRename { draftTitle = record.title; renaming = true } }
                     .accessibilityAddTraits(model.canRename ? .isButton : []).accessibilityHint(model.canRename ? "Double-tap to rename" : "")
                 facts.padding(.bottom, 10)
@@ -102,9 +113,9 @@ struct NoteDetailView: View {
 
     private var facts: some View {
         let soft = Text(model.facts.joined(separator: "   ")).foregroundStyle(Self.soft)
-        let icon = Text(Image(systemName: model.document?.route == "provider" ? "network" : "lock.fill")).font(.system(size: 10))
+        let icon = Text(Image(systemName: model.document?.route == "provider" ? "network" : "lock.fill")).font(.caption2)
         let processed = model.processed.map { Text("   \(icon) \($0)") } ?? Text("")
-        return Text("\(soft)\(processed)").font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true)
+        return Text("\(soft)\(processed)").font(.footnote).fixedSize(horizontal: false, vertical: true)
     }
 
     /// S4: the parts of one long recording, together.
@@ -114,7 +125,7 @@ struct NoteDetailView: View {
                 ForEach(Array(model.parts.enumerated()), id: \.element) { index, part in
                     let current = part == model.id
                     NavigationLink(value: RecordedNote(id: part)) {
-                        Text("Part \(index + 1)").font(.system(size: 12.5, weight: current ? .semibold : .regular))
+                        Text("Part \(index + 1)").font(.footnote.weight(current ? .semibold : .regular))
                             .padding(.horizontal, 10).padding(.vertical, 4)
                             .foregroundStyle(current ? Color.white : Color.ink)
                             .background(Capsule().fill(current ? Color.ink : Color.ink.opacity(0.07)))
@@ -132,12 +143,12 @@ struct NoteDetailView: View {
                 ForEach(NoteKind.all, id: \.id) { kind in Button(kind.name) { Task { await model.switchKind(kind.id) } } }
             } label: {
                 Text(model.switchingKind ? "Writing notes…" : "\(NoteKind.named(record.kind)?.name ?? "Kind") ▾")
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 10).padding(.vertical, 3).background(Capsule().fill(Color.ink))
             }
             .disabled(!model.canSwitchKind).opacity(model.canSwitchKind || model.switchingKind ? 1 : 0.5)
             .accessibilityLabel("Kind of note: \(NoteKind.named(record.kind)?.name ?? "none")")
-            if record.kindChosen == nil, model.document != nil { Text("picked automatically").font(.system(size: 12)).foregroundStyle(Self.soft) }
+            if record.kindChosen == nil, model.document != nil { Text("picked automatically").font(.caption).foregroundStyle(Self.soft) }
         }
     }
 
@@ -145,9 +156,12 @@ struct NoteDetailView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle().fill(Self.warn).frame(width: 8, height: 8)
             Text("\(Text(banner.title).bold())\(banner.detail.map { " " + $0 } ?? "")").frame(maxWidth: .infinity, alignment: .leading)
-            if banner.retry { Button("Retry") { Task { await model.retry() } }.font(.system(size: 12.5, weight: .semibold)).disabled(!model.canRetry) }
+            if banner.retry {
+                Button("Retry") { Task { if banner.regenerate { await model.retrySwitch() } else { await model.retry() } } }
+                    .font(.footnote.weight(.semibold)).disabled(!(banner.regenerate ? model.canRetrySwitch : model.canRetry))
+            }
         }
-        .font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true)
+        .font(.footnote).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 11).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10).fill(Self.warn.opacity(0.22)))
         .padding(.top, 12)
@@ -159,7 +173,7 @@ struct NoteDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(model.sections, id: \.id) { section in
                 if let heading = section.heading {
-                    Text(heading).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Self.soft).padding(.top, 16)
+                    Text(heading).font(.footnote.weight(.semibold)).foregroundStyle(Self.soft).padding(.top, 16)
                 } else { Spacer().frame(height: 10) }
                 let type = model.sectionType(section.id)
                 ForEach(section.items, id: \.id) { item($0, type: type) }
@@ -175,7 +189,7 @@ struct NoteDetailView: View {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 if type == "task" {
                     Button { model.toggle(item) } label: {
-                        Image(systemName: model.isChecked(item) ? "checkmark.square.fill" : "square").font(.system(size: 17))
+                        Image(systemName: model.isChecked(item) ? "checkmark.square.fill" : "square").font(.body)
                     }.buttonStyle(.plain).accessibilityLabel(model.isChecked(item) ? "Done" : "Not done").accessibilityValue(item.text)
                 } else if type == "point" || type == "question" {
                     Circle().fill(Color.ink).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
@@ -200,24 +214,24 @@ struct NoteDetailView: View {
         let checked = type == "task" && model.isChecked(item)
         VStack(alignment: .leading, spacing: 2) {
             switch type {
-            case "quote": Text("“\(item.text)”").font(.system(size: 15.5, design: .serif))
+            case "quote": Text("“\(item.text)”").font(.system(.callout, design: .serif))
             case "question" where item.text.hasSuffix("Not said."):
                 Text("\(String(item.text.dropLast("Not said.".count)))\(Text("Not said.").foregroundStyle(Self.soft))")
             default:
-                Text(item.text).font(.system(size: type == "prose" ? 15.5 : 15)).strikethrough(checked).foregroundStyle(checked ? Self.soft : Color.ink)
+                Text(item.text).font(type == "prose" ? .callout : .subheadline).strikethrough(checked).foregroundStyle(checked ? Self.soft : Color.ink)
             }
             let who = [item.owner, item.due].compactMap { $0 }.joined(separator: ", ")
-            if type == "task", !who.isEmpty { Text(who).font(.system(size: 12)).foregroundStyle(Self.soft) }
+            if type == "task", !who.isEmpty { Text(who).font(.caption).foregroundStyle(Self.soft) }
         }
-        .font(.system(size: 15)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+        .font(.subheadline).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
     }
 
     private func chip(_ start: Int64, open: Bool) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: "play.fill").font(.system(size: 7))
+            Image(systemName: "play.fill").imageScale(.small)
             Text(NoteExport.clock(start))
         }
-        .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(open ? Color.white : Self.soft)
+        .font(.caption.monospacedDigit()).foregroundStyle(open ? Color.white : Self.soft)
         .padding(.leading, 7).padding(.trailing, 8).padding(.vertical, 2)
         .background(Capsule().fill(open ? Color.ink : Color.clear))
         .overlay(Capsule().stroke(open ? Color.ink : Self.line))
@@ -227,19 +241,19 @@ struct NoteDetailView: View {
     private func proofView(_ proof: NoteDetailModel.Proof, key: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(proof.lines, id: \.id) { line in
-                Text(line.text).font(.system(size: 15.5, design: .serif)).lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(line.text).font(.system(.callout, design: .serif)).lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .accessibilityLabel("At \(Self.spoken(line.start)): \(line.text)")
             }
             if !model.audioGone {
                 HStack(spacing: 9) {
                     Button { model.play(proof, key: key) } label: {
-                        Image(systemName: model.playing == key ? "stop.fill" : "play.fill").font(.system(size: 10)).foregroundStyle(.white)
-                            .frame(width: 28, height: 28).background(Circle().fill(Color.ink))
+                        Image(systemName: model.playing == key ? "stop.fill" : "play.fill").font(.caption).foregroundStyle(.white)
+                            .frame(width: playSize, height: playSize).background(Circle().fill(Color.ink))
                     }
                     .buttonStyle(.plain).disabled(!model.canPlay(proof.audio)).frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel(model.playing == key ? "Stop" : "Play from \(Self.spoken(proof.lines.first?.start ?? 0))")
                     strip(proof.position)
-                    Text(model.playWait ?? "\(max(1, (proof.to - proof.from) / 1000)) sec").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Self.soft)
+                    Text(model.playWait ?? "\(max(1, (proof.to - proof.from) / 1000)) sec").font(.caption.monospacedDigit()).foregroundStyle(Self.soft)
                 }
             }
         }
@@ -266,9 +280,9 @@ struct NoteDetailView: View {
                 ForEach(transcript.lines, id: \.id) { line in
                     Button { model.play(line) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(NoteExport.clock(line.start)).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Self.soft).frame(minWidth: 40, alignment: .leading)
-                            Text(line.text).font(.system(size: 15)).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                            if model.playing == "line-\(line.id)" { Image(systemName: "speaker.wave.2.fill").font(.system(size: 12)) }
+                            Text(NoteExport.clock(line.start)).font(.caption.monospacedDigit()).foregroundStyle(Self.soft).frame(minWidth: clockWidth, alignment: .leading)
+                            Text(line.text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                            if model.playing == "line-\(line.id)" { Image(systemName: "speaker.wave.2.fill").font(.caption) }
                         }.padding(.vertical, 7).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).disabled(!model.canPlay(line.audio))
@@ -276,7 +290,7 @@ struct NoteDetailView: View {
                     .accessibilityHint(model.canPlay(line.audio) ? "Plays from this line" : model.playWait ?? "")
                     Rectangle().fill(Self.line).frame(height: 1)
                 }
-                if let wait = model.playWait, !transcript.lines.isEmpty { Text(wait).font(.system(size: 12)).foregroundStyle(Self.soft).padding(.top, 8) }
+                if let wait = model.playWait, !transcript.lines.isEmpty { Text(wait).font(.caption).foregroundStyle(Self.soft).padding(.top, 8) }
             }.padding(.top, 10)
         } else {
             Text("No transcript yet.").foregroundStyle(Self.soft).padding(.top, 20)

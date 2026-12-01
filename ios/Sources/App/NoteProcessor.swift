@@ -17,6 +17,10 @@ import ParlaCore
     @Published private(set) var pending: [UUID] = []
     /// The note a worker is transcribing or writing right now.
     @Published private(set) var active: UUID?
+    /// Ready notes whose last kind switch failed; their notes are the previous ones, and Retry switches again.
+    @Published private(set) var switchFailed: Set<UUID> = []
+    /// Kind switches in flight. Held here, not by the screen, so Delete can cancel one and wait for it.
+    @Published private var regenerations: [UUID: Task<Void, Error>] = [:]
     var holdsRecognizer: Bool { recognizer != nil }
 
     private let root: URL
@@ -30,7 +34,7 @@ import ParlaCore
     private var recognizer: Recognize?
     private var work: Task<Void, Never>?
     private var again = false
-    private var regenerating: Set<UUID> = []
+    private var deleting: Set<UUID> = []
 
     init(root: URL, recorder: NoteRecorder, settings: @escaping () -> Settings, acquire: @escaping (Settings) async throws -> Recognize,
          writer: @escaping (Settings) throws -> Writer, mayTranscribe: @escaping () -> Bool = NoteProcessor.coolAndCharged,
@@ -42,6 +46,11 @@ import ParlaCore
         recorder.onStopped = { [weak self] in self?.finish($0) }
     }
     func lines(for id: UUID?) -> [String] { id != nil && id == linesNote ? lines : [] }
+
+    /// The one claim on a note: it records, a worker is on it, a kind switch runs, or it is being deleted. Ordinary work
+    /// and a kind switch each need it free; expiry skips a claimed note; Delete cancels the holder and waits for it.
+    func claimed(_ id: UUID) -> Bool { recorder.current == id || active == id || regenerations[id] != nil || deleting.contains(id) }
+    func regenerating(_ id: UUID) -> Bool { regenerations[id] != nil }
 
     /// Starts the work loop, or asks a running one to look again.
     func kick() {
@@ -79,7 +88,7 @@ import ParlaCore
     /// One unit of work: the next chunk of the recording note, else the next chunk or the write of a stopped note.
     /// False when nothing can be done now.
     private func step() async -> Bool {
-        for id in (recorder.current.map { [$0] } ?? []) + pending {
+        for id in (recorder.current.map { [$0] } ?? []) + pending where regenerations[id] == nil && !deleting.contains(id) {
             guard let capture = try? NoteCapture.load(NoteRecorder.folder(root, id)) else {
                 guard id != recorder.current else { continue }
                 update(id) { $0.status = .failed; $0.failedStep = "transcript"; $0.failure = Self.untranscribed }
@@ -148,17 +157,63 @@ import ParlaCore
         } catch { update(id) { $0.status = .failed; $0.failedStep = "notes"; $0.failure = Self.notesFailed } }
     }
 
-    /// Lane 06 "Switching kind" (nil is Auto). On success the old notes become `notes.previous.json`; on failure nothing changes.
+    /// Lane 06 "Switching kind" (nil is Auto), under the note's claim. The choice is saved first, so a failure keeps it for
+    /// Retry. On success the old notes become `notes.previous.json`; on failure the notes files are untouched.
     func regenerate(id: UUID, kind: String?) async throws {
         let record = try library.load(id), settings = settings()
-        guard !regenerating.contains(id), record.status == .ready || (record.status == .failed && record.failedStep == "notes"),
+        guard !claimed(id), record.status == .ready || (record.status == .failed && record.failedStep == "notes"),
               settings.notesRoute != "off", let data = try library.readTranscript(id),
               let transcript = try? JSONDecoder().decode(NoteTranscript.self, from: data), !transcript.lines.isEmpty
         else { throw ParlaError.message("Notes can't be written for this recording right now.") }
-        regenerating.insert(id); defer { regenerating.remove(id) }
-        let document = try await generate(transcript, fixedKind: kind, settings)
-        try library.writeNotes(id, JSONEncoder().encode(document), keepPrevious: true)
-        update(id) { $0.kindChosen = kind; $0.route = settings.notesRoute; Self.adopt(document, into: &$0) }
+        let task = Task {
+            try library.update(id) { $0.kindChosen = kind }
+            do {
+                let document = try await generate(transcript, fixedKind: kind, settings)
+                try Task.checkCancellation()
+                try library.writeNotes(id, JSONEncoder().encode(document), keepPrevious: true)
+                update(id) { $0.route = settings.notesRoute; Self.adopt(document, into: &$0) }
+                switchFailed.remove(id)
+            } catch is CancellationError { throw CancellationError()
+            } catch { if !Task.isCancelled { switchFailed.insert(id) }; throw error }
+        }
+        regenerations[id] = task
+        defer { if regenerations[id] == task { regenerations[id] = nil } }
+        try await task.value
+    }
+
+    /// Deletes a note. Whatever holds its claim is cancelled first, and the folder goes only once that work has returned,
+    /// so nothing is written into a deleted note. A note that is recording is refused.
+    func delete(_ id: UUID) async throws {
+        guard recorder.current != id else { throw ParlaError.message("Stop the recording before deleting it.") }
+        deleting.insert(id); defer { deleting.remove(id) }
+        pending.removeAll { $0 == id }; switchFailed.remove(id)
+        let worker = active == id ? work : nil, switching = regenerations[id]
+        worker?.cancel(); switching?.cancel()
+        await worker?.value; _ = await switching?.result
+        let root = root
+        try await Task.detached(priority: .userInitiated) { try NoteLibrary(root: root, legacyRecordingRoot: nil).remove(id) }.value
+        // The cancelled worker gave up the background time; other stopped notes still need it.
+        if worker != nil, !pending.isEmpty { background.start { [weak self] in self?.work?.cancel() } }
+        kick()
+    }
+
+    /// S2: a note whose Keep audio is off loses its chunks once its expiry passes; transcript and notes stay. The list is
+    /// read off main; the decision is made per note on main, where every claim is taken, so it cannot interleave with one.
+    func removeExpiredAudio(now: Date = Date()) async {
+        let root = root, at = Int64(now.timeIntervalSince1970 * 1_000_000_000)
+        removeExpiredAudio(await Task.detached(priority: .utility) { Self.expiredAudio(root: root, at: at) }.value)
+    }
+    /// Expired by their own record (nanoseconds since 1970). Call off the main actor.
+    nonisolated static func expiredAudio(root: URL, at nanoseconds: Int64) -> [NoteRecord] {
+        ((try? NoteLibrary(root: root, legacyRecordingRoot: nil).list().notes) ?? []).filter { !$0.audioKept && ($0.audioExpires ?? .min) <= nanoseconds }
+    }
+    /// Skips a claimed note, and one whose record changed since `snapshot` (Keep turned on, a Retry started); the next sweep
+    /// looks again. An idle queued note expires: processing that reaches the missing audio makes those chunks lost gaps.
+    func removeExpiredAudio(_ snapshot: [NoteRecord]) {
+        // ponytail: the folder is removed on main so nothing can take the claim in between; a few files, so no hitch.
+        for seen in snapshot where !claimed(seen.id) && (try? library.load(seen.id)) == seen {
+            try? FileManager.default.removeItem(at: NoteRecorder.folder(root, seen.id).appendingPathComponent("audio", isDirectory: true))
+        }
     }
     private func generate(_ transcript: NoteTranscript, fixedKind: String?, _ settings: Settings) async throws -> NoteDocument {
         let writer = try writer(settings)

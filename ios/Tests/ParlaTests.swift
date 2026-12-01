@@ -1089,7 +1089,10 @@ final class NotesHomeTests: XCTestCase {
 }
 
 @MainActor final class NoteDetailTests: XCTestCase {
-    private final class Fake { var reply = "", settings = Settings(), heard = "heard again" }
+    private final class Fake {
+        var reply = "", settings = Settings(), heard = "heard again", cool = true, dictating = false
+        var hold: (@MainActor () async -> Void)?, started = false, released = false, finished = false, outcome: Error?
+    }
     nonisolated private static let created: Int64 = 1_764_324_000 * 1_000_000_000 // 28 Nov 2025, 10:00 UTC
     nonisolated private static let text = String(repeating: "We agreed the granite counter stays and the quote comes by Wednesday. ", count: 2)
     nonisolated private static let lines = [
@@ -1133,15 +1136,16 @@ final class NotesHomeTests: XCTestCase {
         let recorder = NoteRecorder(root: root, sessions: { store }, source: .init(start: { _ in }, stop: {}), clock: { 0 }, freeSpace: { 1 << 40 })
         let processor = NoteProcessor(root: root, recorder: recorder, settings: { fake.settings },
             acquire: { _ in { _ in .init(text: fake.heard, cues: nil) } },
-            writer: { _ in .init(model: { _, _ in fake.reply }, name: "fake", windowBytes: NoteGenerator.onDeviceWindowBytes) },
-            mayTranscribe: { true },
+            writer: { _ in .init(model: { _, _ in if let hold = fake.hold { await hold() }; return fake.reply }, name: "fake", windowBytes: NoteGenerator.onDeviceWindowBytes) },
+            mayTranscribe: { fake.cool },
             background: ProcessingBackgroundTime(begin: { _ in UIBackgroundTaskIdentifier(rawValue: 7) }, finish: { _ in }))
         return (recorder, processor)
     }
     private func model(_ id: UUID, _ pair: (NoteRecorder, NoteProcessor)? = nil) async -> NoteDetailModel {
         let (recorder, processor) = pair ?? self.pair()
         let fake = fake, now = now
-        let model = NoteDetailModel(id: id, root: root, recorder: recorder, processor: processor, settings: { fake.settings }, now: { now })
+        let model = NoteDetailModel(id: id, root: root, recorder: recorder, processor: processor, settings: { fake.settings }, now: { now },
+                                    dictating: { fake.dictating })
         await model.load()
         return model
     }
@@ -1263,7 +1267,7 @@ final class NotesHomeTests: XCTestCase {
         fake.reply = "not notes"
         await detail.switchKind("lecture")
         XCTAssertEqual(detail.document?.kind, "meeting", "The old notes stay")
-        XCTAssertEqual(detail.message, "Notes couldn't be written. The previous notes are kept.")
+        XCTAssertEqual(detail.banners.first?.title, "Notes couldn't be written. The previous notes are kept.")
         XCTAssertEqual(try library.load(id).kindChosen, "lecture", "The choice is saved before generating, so Retry uses it")
         await detail.switchKind(nil)
         XCTAssertNil(try library.load(id).kindChosen, "Auto clears the choice")
@@ -1305,10 +1309,10 @@ final class NotesHomeTests: XCTestCase {
         let week: Int64 = 7 * 86_400 * 1_000_000_000
         XCTAssertEqual(try library.load(id).audioExpires, Self.created + week)
         XCTAssertEqual(detail.audioText, "Audio removed after " + NoteExport.date(Self.created + week))
-        NoteDetailModel.removeExpiredAudio(root: root, now: Date(timeIntervalSince1970: Double(Self.created + week) / 1_000_000_000 - 1))
+        await detail.processor.removeExpiredAudio(now: Date(timeIntervalSince1970: Double(Self.created + week) / 1_000_000_000 - 1))
         XCTAssertTrue(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).appendingPathComponent("audio").path))
         let kept = try note(created: Self.created - week * 2)
-        NoteDetailModel.removeExpiredAudio(root: root, now: Date(timeIntervalSince1970: Double(Self.created + week) / 1_000_000_000))
+        await detail.processor.removeExpiredAudio(now: Date(timeIntervalSince1970: Double(Self.created + week) / 1_000_000_000))
         XCTAssertFalse(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).appendingPathComponent("audio").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, kept).appendingPathComponent("audio").path), "Kept audio stays")
         await detail.load()
@@ -1322,6 +1326,123 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertTrue(detail.canDelete)
         try await detail.delete()
         XCTAssertFalse(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).path))
+    }
+    private func audioExists(_ id: UUID) -> Bool { FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).appendingPathComponent("audio").path) }
+    private func queuedNote() throws -> UUID {
+        var capture = Self.capture; capture.chunks[1].transcribed = false; capture.chunks[1].heard = nil
+        return try note(status: .transcribing, audioKept: false, audioExpires: Self.created + 1, lines: nil, document: nil, capture: capture)
+    }
+    func testPlaybackWaitsForDictationBeforeAndAfterTheRead() async throws {
+        let detail = await model(try note())
+        fake.dictating = true
+        XCTAssertFalse(detail.canPlay); XCTAssertEqual(detail.playWait, "Available when the current dictation finishes.")
+        detail.play(Self.lines[0])
+        XCTAssertNil(detail.playing, "Refused before starting")
+        fake.dictating = false
+        XCTAssertTrue(detail.canPlay); XCTAssertNil(detail.playWait)
+        detail.play(Self.lines[0])
+        XCTAssertEqual(detail.playing, "line-1")
+        fake.dictating = true // a dictation takes the session while the chunk is read
+        var tries = 0
+        while detail.playing != nil, tries < 200 { tries += 1; try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(detail.playing, "Refused after the read")
+    }
+    func testRetryStartedAfterTheExpirySnapshotKeepsItsAudio() async throws {
+        var lost = Self.capture; lost.chunks[1].heard = .init(lost: true)
+        let id = try note(audioKept: false, audioExpires: Self.created + 1, lines: [Self.lines[0]], gaps: [.init(track: 0, start: 10_000, end: 20_000)], capture: lost)
+        let pair = pair()
+        let detail = await model(id, pair)
+        let snapshot = NoteProcessor.expiredAudio(root: root, at: Self.created + 2)
+        XCTAssertEqual(snapshot.map(\.id), [id])
+        fake.cool = false // the worker has not reached the note yet
+        await detail.retry()
+        XCTAssertFalse(pair.1.claimed(id))
+        pair.1.removeExpiredAudio(snapshot)
+        XCTAssertTrue(audioExists(id), "The Retry started after the snapshot wins")
+        fake.cool = true; pair.1.kick(); await pair.1.drain()
+        XCTAssertEqual(try NoteCapture.load(NoteRecorder.folder(root, id)).chunks[1].heard?.text, "heard again")
+    }
+    func testKeepTurnedOnAfterTheExpirySnapshotKeepsAudio() async throws {
+        let week: Int64 = 7 * 86_400 * 1_000_000_000
+        let id = try note(audioKept: false, audioExpires: Self.created + week)
+        let pair = pair()
+        let detail = await model(id, pair)
+        let snapshot = NoteProcessor.expiredAudio(root: root, at: Self.created + week)
+        XCTAssertEqual(snapshot.map(\.id), [id])
+        detail.setKeepAudio(true)
+        pair.1.removeExpiredAudio(snapshot)
+        XCTAssertTrue(audioExists(id), "Keep turned on after the snapshot wins")
+    }
+    func testIdleQueuedNoteExpires() async throws {
+        let id = try queuedNote()
+        let (_, processor) = pair()
+        fake.cool = false; processor.resume(); await processor.drain()
+        XCTAssertEqual(processor.pending, [id]); XCTAssertFalse(processor.claimed(id))
+        await processor.removeExpiredAudio(now: now)
+        XCTAssertFalse(audioExists(id), "Queued but idle is not claimed")
+    }
+    func testProcessingExpiredAudioFinishesTheNote() async throws {
+        let id = try queuedNote()
+        let (_, processor) = pair()
+        fake.settings.notesRoute = "off"; fake.cool = false
+        processor.resume(); await processor.drain()
+        await processor.removeExpiredAudio(now: now)
+        fake.cool = true; processor.kick(); await processor.drain()
+        XCTAssertEqual(try library.load(id).status, .ready)
+        let transcript = try XCTUnwrap(try library.readTranscript(id).map { try JSONDecoder().decode(NoteTranscript.self, from: $0) })
+        XCTAssertEqual(transcript.lines.map(\.text), ["one"], "What was heard before expiry stays")
+        XCTAssertEqual(transcript.gaps.map(\.start), [10_000], "The expired chunk is a lost gap")
+    }
+    func testDeleteCancelsAKindSwitchAndWaitsForIt() async throws {
+        let id = try note()
+        let (_, processor) = pair()
+        let fake = fake
+        fake.reply = Self.lecture
+        fake.hold = { fake.started = true; while !Task.isCancelled && !fake.released { try? await Task.sleep(for: .milliseconds(5)) } }
+        let switching = Task { do { try await processor.regenerate(id: id, kind: "lecture") } catch { fake.outcome = error }; fake.finished = true }
+        while !fake.started { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(processor.claimed(id)); XCTAssertTrue(processor.regenerating(id))
+        try await processor.delete(id)
+        XCTAssertTrue(fake.finished, "Delete waited for the kind switch")
+        XCTAssertTrue(fake.outcome is CancellationError, "The kind switch was cancelled")
+        fake.released = true; await switching.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).path), "Nothing was written after the delete")
+        XCTAssertFalse(processor.claimed(id))
+    }
+    func testReadInFlightDoesNotUndoATick() async throws {
+        let detail = await model(try note())
+        let task = try XCTUnwrap(detail.sections.first { $0.id == "actions" }?.items.first)
+        let reading = Task { await detail.load() }
+        await Task.yield() // the read has started from the file as it was
+        detail.toggle(task)
+        await reading.value
+        XCTAssertTrue(detail.isChecked(task), "The older read was discarded")
+    }
+    func testFailedKindSwitchOnAReadyNoteOffersRetryWithTheSavedChoice() async throws {
+        let id = try note()
+        let pair = pair()
+        let detail = await model(id, pair)
+        fake.reply = "not notes"
+        await detail.switchKind("lecture")
+        let banner = NoteDetailModel.Banner(title: "Notes couldn't be written. The previous notes are kept.", detail: nil, retry: true, regenerate: true)
+        XCTAssertEqual(detail.banners, [banner]); XCTAssertNil(detail.message); XCTAssertTrue(detail.canRetrySwitch)
+        let reopened = await model(id, pair)
+        XCTAssertEqual(reopened.banners, [banner], "The banner stays")
+        fake.reply = Self.lecture
+        await reopened.retrySwitch()
+        XCTAssertEqual(reopened.document?.kind, "lecture"); XCTAssertEqual(reopened.record?.kindChosen, "lecture")
+        XCTAssertEqual(reopened.banners, [])
+    }
+    func testKeepOffPastSevenDaysRemovesTheRecordingNow() async throws {
+        let young = await model(try note())
+        XCTAssertFalse(young.keepOffRemovesNow, "A younger note shows its expiry date instead")
+        let id = try note(created: Self.created - 8 * 86_400 * 1_000_000_000)
+        let old = await model(id)
+        XCTAssertTrue(old.keepOffRemovesNow)
+        old.setKeepAudio(false)
+        var tries = 0
+        while audioExists(id), tries < 200 { tries += 1; try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(audioExists(id)); XCTAssertEqual(old.audioText, "Audio is no longer kept")
     }
     func testLinkedPartsShowTogether() async throws {
         let first = try note()
