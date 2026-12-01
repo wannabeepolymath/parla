@@ -754,6 +754,14 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertTrue(notes.recording, "The last recording's unreadable audio does not count against this one")
         XCTAssertEqual(try capture(id).gaps, [.init(startMs: 0, endMs: 100)])
     }
+    func testRouteRestartDoesNotClearUnreadableCount() async throws {
+        let notes = recorder()
+        _ = try await notes.start(route: "off")
+        for _ in 0..<10 { try XCTUnwrap(fake.deliver)(.unreadable(frames: 1_600)) }
+        notes.inputChanged()
+        try XCTUnwrap(fake.deliver)(.unreadable(frames: 1_600))
+        XCTAssertFalse(notes.recording, "17,600 unreadable frames in a row stop the note even across a route restart")
+    }
     func testRouteRestartWithStaleSamplesQueued() async throws {
         let notes = recorder()
         let id = try await notes.start(route: "off")

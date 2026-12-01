@@ -173,7 +173,7 @@ enum NoteFiles {
         var id: UUID?
         do {
             guard let owned = try store.updateSnapshot(id: request.id, generation: request.generation, { $0.phase = .recording }) else { throw CancellationError() }
-            session = owned; self.route = route; part = 1
+            session = owned; self.route = route; part = 1; unread = 0 // a route restart keeps the count; only readable audio clears it
             id = try open(continuing: continuing)
             try listen()
         } catch {
@@ -336,7 +336,7 @@ enum NoteFiles {
     }
     /// Starts the source for a new generation; input from any earlier start is dropped.
     private func listen() throws {
-        generation += 1; unread = 0
+        generation += 1
         let mine = generation
         try source.start { [weak self] input in
             guard let self, self.generation == mine else { return }
