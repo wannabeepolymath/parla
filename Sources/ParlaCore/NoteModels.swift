@@ -7,6 +7,11 @@ import FoundationModels
 public enum NoteModels {
     public static let providerMaxTokens = 4_000
     public static let providerTimeout: TimeInterval = 90
+    // ponytail: a length guess, not a check. Keys under 20 characters are taken as local-server placeholders
+    // (such as "text") and successful replies are left alone, so a placeholder never rewrites the notes JSON.
+    // Ceiling: a real key under 20 characters echoed in a reply stays in it. Upgrade: scrub only string values
+    // that contain the key, after parsing. Error-path redaction does not use this and always scrubs.
+    static let minimumScrubbedKeyLength = 20
 
     /// Apple Intelligence: a fresh session per window with the system text as instructions. nil when unavailable.
     /// Use with `NoteGenerator.onDeviceWindowBytes`.
@@ -33,13 +38,17 @@ public enum NoteModels {
         let scope = try CredentialScope.selected(settings)
         let access = try resolveCleanupCredential(settings: settings, env: env, credentials: credentials)
         let noUsage: CleanupUsageSink = { _, _, _ in } // note calls are not dictation spend
+        // A reply that echoes a real key is scrubbed before anything writes or prints it.
+        let scrubbed: @Sendable (String) -> String = { reply in
+            (access.key?.count ?? 0) >= minimumScrubbedKeyLength ? access.redacting(reply) : reply
+        }
         if settings.cleanup.provider == "openai-compatible" {
             let model = settings.cleanup.model?.trimmingCharacters(in: .whitespacesAndNewlines)
             let client = OpenAICompatClient(baseURL: scope.baseURL, apiKey: access.key, model: model?.isEmpty == false ? model : nil,
                                             http: http, usage: noUsage)
             return ({ system, user in
                 try await redactingCredential(access) {
-                    try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout)
+                    scrubbed(try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout))
                 }
             }, model?.isEmpty == false ? model! : "server default")
         }
@@ -49,7 +58,7 @@ public enum NoteModels {
         let client = CleanupClient(apiKey: key, model: model, http: http, usage: noUsage)
         return ({ system, user in
             try await redactingCredential(access) {
-                try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout)
+                scrubbed(try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout))
             }
         }, model)
     }

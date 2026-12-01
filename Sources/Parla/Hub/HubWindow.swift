@@ -5,7 +5,7 @@ enum HubPage: String, CaseIterable, Identifiable {
     case general = "General"
     case templates = "Voice Templates"
     case audioImport = "Import Audio"
-    case meetings = "Meetings"
+    case notes = "Notes"
     case microphone = "Microphone Test"
     case cleanup = "AI Cleanup"
     case transforms = "Output & Presets"
@@ -23,7 +23,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .templates: return "list.bullet.rectangle"
         case .audioImport: return "waveform.badge.plus"
-        case .meetings: return "waveform"
+        case .notes: return "note.text"
         case .microphone: return "mic"
         case .cleanup: return "wand.and.stars"
         case .transforms: return "text.badge.star"
@@ -41,7 +41,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .general: return "Permissions, speech recognition and shortcuts"
         case .templates: return "Fill in forms by voice, one field at a time"
         case .audioImport: return "Transcribe an audio file"
-        case .meetings: return "Record a meeting, then transcribe it"
+        case .notes: return "Record, then read notes with the words behind them"
         case .microphone: return "Check that your microphone works"
         case .cleanup: return "Polish punctuation and wording after you dictate"
         case .transforms: return "Choose what gets typed, and save rewrite presets"
@@ -119,7 +119,7 @@ struct HubRootView: View {
         Group {
             // First run owns the whole window: there is nothing useful to
             // configure until the permissions and the model are in place.
-            if page == .meetings || model.requestedPage == .meetings || page == .templates || model.requestedPage == .templates || model.loadError != nil || model.settings.onboardingCompleted || page == .safeStart || model.requestedPage == .safeStart || page == .history || page == .privacy || page == .microphone || model.requestedPage == .microphone || model.requestedPage == .history || page == .audioImport || model.requestedPage == .audioImport {
+            if page == .notes || model.requestedPage == .notes || page == .templates || model.requestedPage == .templates || model.loadError != nil || model.settings.onboardingCompleted || page == .safeStart || model.requestedPage == .safeStart || page == .history || page == .privacy || page == .microphone || model.requestedPage == .microphone || model.requestedPage == .history || page == .audioImport || model.requestedPage == .audioImport {
                 HStack(spacing: 0) {
                     sidebar
                     content
@@ -135,8 +135,8 @@ struct HubRootView: View {
         }
         .frame(minWidth: 760, minHeight: 480)
         .onChange(of: page) { value in
-            model.meetingPageActive = value == .meetings
-            if value == .meetings { model.meetingHub?.openPage() } else { model.meetingHub?.leavePage() }
+            model.meetingPageActive = value == .notes
+            if value == .notes { model.meetingHub?.openPage() } else { model.meetingHub?.leavePage() }
             if value != .templates { model.leaveTemplates() }
             else { model.templatesPageActive = true; model.refreshTemplates() }
             model.discardAudioImport(); model.audioImportPageActive = value == .audioImport
@@ -205,9 +205,9 @@ struct HubRootView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if page == .meetings {
-            if let controller = model.meetingHub { HubMeetingView(controller:controller,openSettings:{page = .general}) }
-            else { Text("Meetings are unavailable.").frame(maxWidth:.infinity,maxHeight:.infinity).background(Theme.bg) }
+        if page == .notes {
+            if let controller = model.meetingHub { HubNotesView(hub:model,controller:controller,openSettings:{page = .general}) }
+            else { Text("Notes are unavailable.").frame(maxWidth:.infinity,maxHeight:.infinity).background(Theme.bg) }
         } else { legacyContent }
     }
     private var legacyContent: some View {
@@ -245,7 +245,7 @@ struct HubRootView: View {
         case .general: GeneralPage(model: model)
         case .templates: HubTemplatesView(model: model, owner: model.templates)
         case .audioImport: HubAudioImportView(model: model, owner: model.audioImport)
-        case .meetings: EmptyView() // dedicated content owns its persistent action rail
+        case .notes: EmptyView() // dedicated content owns its own layout
         case .microphone: HubMicrophoneTestView(model: model, test: model.microphoneTest)
         case .cleanup: CleanupPage(model: model)
         case .transforms: HubTransformsView(model: model)

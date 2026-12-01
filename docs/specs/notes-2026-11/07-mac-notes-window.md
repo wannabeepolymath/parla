@@ -119,7 +119,8 @@ Row status text replaces the time and length when the note is not ready:
 Empty library: "No notes yet. Press ⌃⌘R to record one." with a Record button.
 
 **Note (right).** Title (click to rename). A line of facts: date and time, length, sources ("Mic and
-Zoom"), and where it was processed: "Stayed on this Mac" or "Notes written by \<provider\>". A kind
+Zoom"), and where the shown notes were written, read from `notes.json` only: "Notes written on this Mac" or
+"Notes written by your AI provider" (nothing when there are no notes). A kind
 menu ("Meeting"; lists the ten kinds and Auto). Tabs. Toolbar: Copy, Export, the source menu, Record
 a note.
 
@@ -148,7 +149,7 @@ notes": On this Mac / \<provider\> / Off, with the provider line reading "Sends 
 to \<provider\>. Audio stays on this Mac."; "Recording notice accepted on \<date\>" with Reset.
 
 **Details and actions (a small menu):** Keep audio (toggle; calls the existing keep), audio expiry
-date, engine used, Restore previous (when present), Delete note (asks once: "Delete this note and
+date, who wrote the notes ("on this Mac" or the provider), Restore previous (when present, single use), Delete note (asks once: "Delete this note and
 its recording? This can't be undone.").
 
 ## Export

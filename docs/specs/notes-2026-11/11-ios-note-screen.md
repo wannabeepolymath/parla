@@ -42,7 +42,7 @@ The proof's position strip follows lane 07.
 
 | Part | iPhone |
 |---|---|
-| Facts line | date and time, length, then "Stayed on this iPhone" or "Notes written by \<provider\>" |
+| Facts line | date and time, length, then "Notes written on this iPhone" or "Notes written by your AI provider" (from `notes.json` only) |
 | Kind menu | a menu button under the title |
 | Toolbar | Share (the Markdown text from `NoteExport.markdown`), and a menu with Keep audio, Restore previous, Delete |
 | Speakers | none; a phone note has one track |

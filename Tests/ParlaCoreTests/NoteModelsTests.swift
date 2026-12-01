@@ -92,6 +92,23 @@ final class NoteModelsTests: XCTestCase {
         }
     }
 
+    func testSuccessfulRepliesAreScrubbedOnlyForLongKeys() async throws {
+        func reply(key: String, content: String) async throws -> String {
+            var s = Settings(); s.notesRoute = "provider"; s.cleanup.provider = "openai-compatible"; s.cleanup.baseURL = compatibleURL; s.cleanup.model = "m1"
+            let backend = FakeCredentialBackend(); backend.values[try CredentialScope.compatible(compatibleURL)] = key
+            let http = MockHTTP()
+            http.body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content], "finish_reason": "stop"]]])
+            return try await NoteModels.provider(settings: s, env: [:], credentials: CredentialStore(backend: backend), http: http).model("s", "u")
+        }
+        // A short local-server placeholder must not rewrite the notes JSON.
+        let notes = #"{"sections":[{"items":[{"text":"ship it"}]}]}"#
+        let untouched = try await reply(key: "text", content: notes)
+        XCTAssertEqual(untouched, notes)
+        let long = String(repeating: "k", count: NoteModels.minimumScrubbedKeyLength)
+        let scrubbed = try await reply(key: long, content: "echo \(long).")
+        XCTAssertEqual(scrubbed, "echo [redacted].")
+    }
+
     func testOnDeviceUnavailableReturnsNil() {
         XCTAssertNil(NoteModels.onDevice(availability: .ineligible))
         XCTAssertNil(NoteModels.onDevice(availability: .disabled))

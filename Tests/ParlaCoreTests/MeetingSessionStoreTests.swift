@@ -782,3 +782,28 @@ final class MeetingVirtualDirectoryTests: XCTestCase {
         let end = try lease.begin(retirementOnly:true); try lease.detach(end); XCTAssertTrue(bottom.descriptors.isEmpty)
     }
 }
+
+/// Lane 07: playing a proof reads one sealed chunk's verified WAV.
+extension MeetingSessionStoreTests {
+    func testReadSourceReturnsVerifiedBytes() throws {
+        let rig = MeetingVirtualRig(); _ = try rig.admit(); _ = try rig.seal(rig.input(0,frames:8000)); try rig.stop()
+        XCTAssertEqual(try rig.store.readSource(session:rig.session,chunk:meetingID(1000),authorized:{true}),meetingWAV(8000))
+        XCTAssertThrowsError(try rig.store.readSource(session:rig.session,chunk:meetingID(1001),authorized:{true}), "an unknown chunk is refused")
+        try rig.store.detach()
+    }
+    func testReadSourceRefusesRemovedAudio() throws {
+        let rig = MeetingVirtualRig(); _ = try rig.admit(); _ = try rig.seal(rig.input(0,frames:8000)); try rig.stop()
+        rig.testClock.value = try XCTUnwrap(rig.store.metadata()?.rawExpires); try rig.store.sweepRawAudio(authorized:{true})
+        XCTAssertTrue(try XCTUnwrap(rig.store.metadata()).chunks[0].audioRemoved)
+        XCTAssertThrowsError(try rig.store.readSource(session:rig.session,chunk:meetingID(1000),authorized:{true})) {
+            XCTAssertEqual($0 as? MeetingSessionStore.Failure,.unavailable)
+        }
+        XCTAssertNoThrow(try rig.store.evaluate(), "removed audio is a refusal, not a store failure")
+        try rig.store.detach()
+    }
+    func testReadSourceRefusesWhenUnauthorized() throws {
+        let rig = MeetingVirtualRig(); _ = try rig.admit(); _ = try rig.seal(rig.input(0,frames:8000)); try rig.stop(); rig.bottom.payloadReads = 0
+        XCTAssertThrowsError(try rig.store.readSource(session:rig.session,chunk:meetingID(1000),authorized:{false}))
+        XCTAssertEqual(rig.bottom.payloadReads,0)
+    }
+}

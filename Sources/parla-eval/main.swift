@@ -38,6 +38,8 @@ import ParlaCore
 //   parla-eval compare a b      diff two results files: aggregates per leg and
 //                               category, then the cases they disagree on most
 //   parla-eval --self-check     assert the compare arithmetic offline
+//   parla-eval notes <dir> --route onDevice|provider / notes --score <dir>
+//                               note review sheets and their counts (NotesCommand.swift)
 //
 // A case is NAME.golden.txt (the expected cleaned text) plus at least one input:
 //   NAME.wav      — audio; drives the whisper leg
@@ -114,6 +116,8 @@ if args.contains("corpus-run") {
     if run.code == 0 { print(run.output) } else { FileHandle.standardError.write(Data((run.output + "\n").utf8)) }
     exit(run.code)
 }
+// Lane 15 note review sheets (NotesCommand.swift); never touches the dictation corpus or Keychain.
+if args.first == "notes" { exit(await runNotes(args)) }
 
 
 /// Removes `--flag value` from `args` and returns the value. Value-taking flags

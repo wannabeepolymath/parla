@@ -5,7 +5,7 @@ public final class MeetingSessionStore: @unchecked Sendable {
     public typealias Failure = MeetingSession.Failure
     public enum Phase: String, Sendable {
         case admission, bootstrap, chunkA, chunkB, chunkC, resultReserve, resultWrite, resultPromote, resultRetire
-        case keep, rawIntent, rawDelete, boundary, attemptBegin, attemptFinish, resultRead, stop, interrupted, expiry, deleteIntent, deleteSlice, deleteAuthority, deleteClose, borrowAcquire, borrowRelease, detach
+        case keep, rawIntent, rawDelete, boundary, attemptBegin, attemptFinish, resultRead, sourceRead, stop, interrupted, expiry, deleteIntent, deleteSlice, deleteAuthority, deleteClose, borrowAcquire, borrowRelease, detach
     }
     public struct Cost: Equatable, Sendable {
         public let domain: MeetingRegistryDomain
@@ -627,6 +627,23 @@ public final class MeetingSessionStore: @unchecked Sendable {
                 guard let text = String(data:data,encoding:.utf8),!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw Failure.schema }
                 try audit(lease.names(b),l); let cost = try lease.finish(b); _ = receipt(l,phase:.resultRead,object:r.id,generation:r.generation,member:r.member,hash:r.hash,cost:cost); return data
             } catch { lease.fail(b); issue = true; recordFailure(.resultRead,b); throw error }
+        }
+    }
+    /// Verified bytes of one sealed chunk's WAV, for playback. Throws .unavailable when audioRemoved.
+    /// The same checks as `readAccepted`; removed audio is refused before the read, so it never fails the store.
+    public func readSource(session: UUID, chunk: UUID, authorized: () -> Bool) throws -> Data {
+        try lock.withLock {
+            guard !issue,!interruptionPending,!expired,let cached = ledger,cached.state != .deleting,cached.state != .authorityDead,
+                  cached.chunks.first(where:{$0.id == chunk})?.audioRemoved != true,cached.retention?.removing != chunk else { throw Failure.unavailable }
+            let b = try lease.begin()
+            do {
+                let (l,_,_) = try fresh(b)
+                try authority(l,usable:true,authorized:authorized)
+                guard l.session == session,let c = l.chunks.first(where:{$0.id == chunk}),c.stage == .sealed,!c.audioRemoved,
+                      l.retention?.removing != c.id,c.bytes <= MeetingSession.sourceBytes else { throw Failure.stale }
+                let data = try lease.read(c.name,expected:c.member,cap:Int64(c.bytes),hash:c.hash,collect:true,authorized:{try self.authority(l,usable:true,authorized:authorized)},b).1
+                try audit(lease.names(b),l); let cost = try lease.finish(b); _ = receipt(l,phase:.sourceRead,object:c.id,generation:c.generation,member:c.member,hash:c.hash,cost:cost); return data
+            } catch { lease.fail(b); issue = true; recordFailure(.sourceRead,b); throw error }
         }
     }
     @discardableResult public func actualBorrowExit(_ token: BorrowToken) throws -> Receipt {

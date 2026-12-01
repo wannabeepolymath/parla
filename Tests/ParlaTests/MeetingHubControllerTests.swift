@@ -1261,3 +1261,122 @@ extension MeetingHubControllerTests {
         }
     }
 }
+
+/// Lane 07: notes are written after the transcript.
+final class HubNoteModelFake: @unchecked Sendable {
+    private let lock = NSLock(); private var replies: [Result<String,Error>]; private(set) var calls = 0
+    static let reply = #"{"kind":"meeting","title":"Pricing call","sections":[{"id":"decisions","items":[{"type":"point","text":"Launch moves to Friday","lines":[1,2]}]}]}"#
+    init(_ replies: [Result<String,Error>] = [.success(reply)]) { self.replies = replies }
+    func model(_ system: String,_ user: String) async throws -> String {
+        let next = lock.withLock { () -> Result<String,Error> in calls += 1; return replies.count > 1 ? replies.removeFirst() : replies[0] }
+        return try next.get()
+    }
+}
+extension MeetingHubControllerTests {
+    static let longSpeech = """
+    If legal signs off by Thursday we can go live on Friday, and everyone on the call agreed that this is the plan.
+    Okay, Friday then, as long as legal is fine with it, and I will tell the support team about the date today.
+    """
+    @MainActor private func notesRig(route: String,_ fake: HubNoteModelFake) throws -> MeetingHubRig {
+        let r = try MeetingHubRig(automaticProcessing:true)
+        var s = r.settings.current; s.notesRoute = route; r.settings.current = s
+        r.recognitionText = { _ in Self.longSpeech }
+        r.controller.noteModel = { _ in (model:{ try await fake.model($0,$1) },name:"Test model",windowBytes:NoteGenerator.onDeviceWindowBytes) }
+        return r
+    }
+    @MainActor private func notes(_ r: MeetingHubRig,_ note: UUID) throws -> NoteDocument? {
+        try r.library.readNotes(note).map { try JSONDecoder().decode(NoteDocument.self,from:$0) }
+    }
+    @MainActor func testProcessingWritesNotesAfterTranscript() async throws {
+        let fake = HubNoteModelFake(), r = try notesRig(route:"onDevice",fake); defer { r.release() }
+        var order: [String] = []
+        r.controller.onNoteChanged = { id in
+            guard let record = try? r.library.load(id) else { return }
+            if record.status == .writing,order.last != "writing" { order.append((try? r.library.readTranscript(id)) == nil ? "writing before transcript" : "writing") }
+        }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first)
+        XCTAssertEqual(order,["writing"]); XCTAssertEqual(fake.calls,1)
+        XCTAssertEqual(note.status,.ready); XCTAssertEqual(note.kind,"meeting"); XCTAssertEqual(note.title,"Pricing call"); XCTAssertEqual(note.route,"onDevice")
+        let document = try XCTUnwrap(notes(r,note.id))
+        XCTAssertEqual(document.sections.map(\.id),["decisions"]); XCTAssertEqual(document.model,"Test model")
+        XCTAssertNil(r.controller.activeNote); XCTAssertEqual(r.controller.queuedNotes,[])
+    }
+    @MainActor func testNotesFailureKeepsTranscriptAndMarksFailed() async throws {
+        let fake = HubNoteModelFake([.failure(CredentialFailure("offline"))]), r = try notesRig(route:"onDevice",fake); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first)
+        XCTAssertEqual(note.status,.failed); XCTAssertEqual(note.failedStep,"notes"); XCTAssertEqual(note.failure,"Notes couldn't be written.")
+        XCTAssertNotNil(try r.library.readTranscript(note.id)); XCTAssertNil(try notes(r,note.id))
+        XCTAssertTrue(note.title.hasPrefix("Note, "), "a note with no title after processing is titled from its date")
+        XCTAssertEqual(r.controller.queuedNotes,[])
+    }
+    @MainActor func testRouteOffSkipsNotes() async throws {
+        let fake = HubNoteModelFake(), r = try notesRig(route:"off",fake); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first)
+        XCTAssertEqual(fake.calls,0); XCTAssertEqual(note.status,.ready); XCTAssertEqual(note.route,"off")
+        XCTAssertNil(try notes(r,note.id)); XCTAssertNotNil(try r.library.readTranscript(note.id))
+    }
+    @MainActor func testRetryRunsOnlyFailedStep() async throws {
+        let fake = HubNoteModelFake([.failure(CredentialFailure("offline")),.failure(CredentialFailure("offline")),.success(HubNoteModelFake.reply)])
+        let r = try notesRig(route:"onDevice",fake); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id)
+        XCTAssertEqual(try r.library.load(note).failedStep,"notes"); XCTAssertEqual(fake.calls,2, "one window, retried once")
+        let enqueues = r.enqueues
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
+        XCTAssertEqual(r.enqueues,enqueues, "the transcript step does not run again")
+        XCTAssertEqual(try r.library.load(note).status,.ready); XCTAssertNotNil(try notes(r,note))
+        // A transcript failure re-runs transcription, then writes notes.
+        try r.library.update(note) { $0.status = .failed; $0.failedStep = "transcript" }
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
+        XCTAssertEqual(try r.library.load(note).status,.ready); XCTAssertEqual(fake.calls,4)
+    }
+    /// Retry row 3 runs only for a gap whose chunk the note's store can transcribe again; any other gap falls through to
+    /// the incomplete-windows row, which writes notes from the existing transcript.
+    @MainActor func testRetryRetranscribesOnlyAChunkTheStoreStillHas() async throws {
+        let r = try notesRig(route:"off",HubNoteModelFake()); defer { r.release() }
+        var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? nil : "later words" }
+        guard await record(r),await drained(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), gapped = try transcript(r,note)
+        XCTAssertEqual(gapped.gaps.count,1); XCTAssertEqual(try r.library.load(note).status,.ready)
+        XCTAssertEqual(MeetingHubController.retryStep(try r.library.load(note),transcript:gapped,document:nil,chunks:r.controller.storeChunks(note)),.saved)
+        XCTAssertEqual(MeetingHubController.retryStep(try r.library.load(note),transcript:gapped,document:nil,chunks:nil),.saved,
+                       "not checked yet: offered, and retryNote checks the note's own store")
+        let enqueues = r.enqueues
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
+        XCTAssertEqual(r.enqueues,enqueues + 1, "only the failed chunk is transcribed again")
+        XCTAssertEqual(try transcript(r,note).gaps,[]); XCTAssertEqual(try r.library.load(note).status,.ready)
+        // The same gap once its chunk has text: nothing to transcribe again, so Retry writes the notes instead.
+        var s = r.settings.current; s.notesRoute = "onDevice"; r.settings.current = s
+        try r.library.writeTranscript(note,JSONEncoder().encode(gapped))
+        let incomplete = NoteDocument(kind:"meeting",title:"",sections:[],route:"onDevice",model:"Test model",generatedAt:0,dropped:0,
+                                      incompleteWindows:[.init(start:0,end:30_000)])
+        try r.library.writeNotes(note,JSONEncoder().encode(incomplete),keepPrevious:false)
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
+        XCTAssertEqual(r.enqueues,enqueues + 1, "no transcription")
+        XCTAssertEqual(try notes(r,note)?.incompleteWindows,[], "notes written again"); XCTAssertEqual(try r.library.load(note).status,.ready)
+        XCTAssertEqual(try transcript(r,note),gapped, "from the existing transcript")
+    }
+    /// After a restart no store is open: Retry opens the note's own store, re-transcribes the failed chunk, and a gap with
+    /// nothing left to transcribe falls through instead of running transcription.
+    @MainActor func testRetryWithTheNotesStoreClosedOpensItAndChecks() async throws {
+        let r = try notesRig(route:"off",HubNoteModelFake()); defer { r.release() }
+        var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? nil : "later words" }
+        guard await record(r),await drained(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), gapped = try transcript(r,note)
+        XCTAssertEqual(gapped.gaps.count,1)
+        r.controller.reserveShutdown(); let ready = await r.controller.drainRestart(); XCTAssertTrue(ready)
+        let next = try MeetingHubRig(notes:r.notes,automaticProcessing:true); defer { next.release() }
+        var s = next.settings.current; s.notesRoute = "off"; next.settings.current = s
+        XCTAssertNil(next.controller.loadedNote); XCTAssertNil(next.controller.storeChunks(note))
+        try await next.controller.retryNote(note); guard await drained(next) else { return }
+        XCTAssertEqual(next.enqueues,1, "the failed chunk is transcribed again"); XCTAssertEqual(try transcript(next,note).gaps,[])
+        XCTAssertEqual(try next.library.load(note).status,.ready)
+        // The same gap once its chunk has text, with no incomplete windows: nothing to run, the note stays as it is.
+        try next.library.writeTranscript(note,JSONEncoder().encode(gapped))
+        try await next.controller.retryNote(note); guard await drained(next) else { return }
+        XCTAssertEqual(next.enqueues,1); XCTAssertEqual(try transcript(next,note),gapped); XCTAssertEqual(try next.library.load(note).status,.ready)
+    }
+}
