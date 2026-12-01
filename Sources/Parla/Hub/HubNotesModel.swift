@@ -368,7 +368,12 @@ import ParlaCore
     var canRetry: Bool { banners.contains(where:\.retry) }
     func retry() {
         guard let id = selected else { return }
-        retrying = Task { do { try await controller.retryNote(id) } catch { message = Self.waitText }; reload() }
+        retrying = Task {
+            do { try await controller.retryNote(id) }
+            catch MeetingSession.Failure.held { message = Self.waitText }
+            catch { message = "Couldn't open this note's recording to retry." }
+            reload()
+        }
     }
 
     func rename(_ title: String) { if let id = selected { controller.renameNote(id,title:title) } }
