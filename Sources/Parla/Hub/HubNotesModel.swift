@@ -5,7 +5,8 @@ import ParlaCore
 
 /// The Notes page (lane 07): the library on the left, the selected note on the right, proof on every line.
 /// Reading notes, proof text, copying, exporting and switching kind never wait. Play, Keep audio and Delete need
-/// the note's recording store, so they wait while any note is recording or being processed.
+/// the note's recording store, so they wait while any note is recording or being processed (so does a Retry that must
+/// check a gap's chunk in the note's store).
 @MainActor final class HubNotesModel: ObservableObject {
     struct Row: Identifiable, Equatable {
         let id: UUID, title: String, status: String?, time: String, length: String
@@ -40,6 +41,8 @@ import ParlaCore
     @Published private(set) var transcript: NoteTranscript?
     @Published private(set) var document: NoteDocument?
     @Published private(set) var hasPrevious = false
+    /// The selected note's read has finished; Copy and Export wait for it so they never leave out its content.
+    @Published private(set) var noteRead = false
     @Published private(set) var switchingKind = false
     @Published var tab = Tab.notes
     @Published var openProof: String?
@@ -50,7 +53,7 @@ import ParlaCore
     private var subscriptions: [AnyCancellable] = []
     /// Library and note reads run off the main actor; a newer read makes an older one's result stale.
     private var listGeneration = 0, noteGeneration = 0, searchGeneration = 0, applying = false
-    private var loading: Task<Void,Never>?, searching: Task<Void,Never>?
+    private var loading: Task<Void,Never>?, searching: Task<Void,Never>?, retrying: Task<Void,Never>?
 
     init(controller: MeetingHubController, savedSource: @escaping () -> NotesSource, saveSource: @escaping (NotesSource) -> Void,
          settings: @escaping () -> Settings, startRecording: @escaping () -> Void, stopRecording: @escaping () -> Void,
@@ -83,7 +86,7 @@ import ParlaCore
     /// Lists the library, then reads the selected note (the requested one, the current one, else the newest).
     func reload() { load(listing:true) }
 
-    private func loadSelected() { transcript = nil; document = nil; hasPrevious = false; load(listing:false) }
+    private func loadSelected() { transcript = nil; document = nil; hasPrevious = false; noteRead = false; load(listing:false) }
 
     private struct Loaded: Sendable {
         var listed: [NoteRecord]?, unreadable = 0, id: UUID?
@@ -125,15 +128,15 @@ import ParlaCore
         }
         guard reads == noteGeneration,listing == nil || loaded.listed != nil else { return }
         applying = true; selected = loaded.id; applying = false
-        transcript = loaded.transcript; document = loaded.document; hasPrevious = loaded.hasPrevious
+        transcript = loaded.transcript; document = loaded.document; hasPrevious = loaded.hasPrevious; noteRead = true
     }
 
     /// Waits for the reads in flight (tests, and callers that act on what the page shows).
     func settled() async {
         while true {
-            let load = loading, search = searching
-            await load?.value; await search?.value
-            if load == loading,search == searching { return }
+            let load = loading, search = searching, retry = retrying
+            await retry?.value; await load?.value; await search?.value
+            if load == loading,search == searching,retry == retrying { return }
         }
     }
 
@@ -237,21 +240,14 @@ import ParlaCore
             : Self.format(note.created,"d MMM yyyy, h:mm a",calendar)
         return [when,NoteExport.length(note.durationMs),NoteExport.sources(note.sources)]
     }
-    /// "Stayed on this Mac" or "Notes written by <provider>"; nil when that is not established.
-    var processed: String? { note.flatMap { NoteExport.processed($0,document,provider:provider) } }
-    /// The provider that wrote the notes. ponytail: notes.json records the model, not the provider, so the current AI
-    /// Cleanup provider is named only while its model is the one that wrote them; a `provider` field would make it exact.
-    var provider: String? {
-        guard let document,document.route == "provider" else { return nil }
-        let identity = NoteModels.identity(settings())
-        return identity.model == document.model ? identity.provider : nil
-    }
-    /// Details menu: who wrote the notes, then the model when it says something.
+    /// Where the shown notes were written, from notes.json alone; nil without notes.
+    var processed: String? { NoteExport.processed(document) }
+    /// Details menu: where the notes were written, then the model when it says something. notes.json does not record
+    /// the provider, so it is never named.
     var writtenBy: [String] {
-        guard let document else { return [] }
-        guard document.route == "provider" else { return ["Notes written on this Mac"] }
-        let model = document.model.isEmpty || document.model == "server default" ? [] : ["Model: \(document.model)"]
-        return ["Notes written by \(provider ?? "your AI provider")"] + model
+        guard let document,let processed else { return [] }
+        let model = document.route != "provider" || document.model.isEmpty || document.model == "server default" ? [] : ["Model: \(document.model)"]
+        return [processed] + model
     }
 
     /// The cited lines, the chunk the first one plays from, and the span to play inside that chunk.
@@ -274,11 +270,13 @@ import ParlaCore
     /// The proof shows "about" when lines are placed by each track's own clock.
     func time(_ ms: Int64, proof: Bool = false) -> String { (proof && transcript?.approximate == true ? "about " : "") + NoteExport.clock(ms) }
 
-    /// `chunks` is the note's open store, when it is open (see `MeetingHubController.retryStep`).
+    /// `chunks` is the note's store when it is open, nil when not checked (see `MeetingHubController.retryStep`). A gap's
+    /// Retry is offered only while the note's audio exists.
     static func banners(_ note: NoteRecord, transcript: NoteTranscript?, document: NoteDocument?, unknownCoverage: Bool,
                         audioGone: Bool, route: String, chunks: [MeetingSessionStore.ChunkMetadata]? = nil) -> [Banner] {
         guard note.status == .ready || note.status == .failed else { return [] }
         var out: [Banner] = []
+        let chunks = audioGone ? [] : chunks
         let retry = MeetingHubController.retryStep(note,transcript:transcript,document:document,chunks:chunks)
         if note.status == .failed { out.append(.init(title:note.failure ?? "This note couldn't be finished.",detail:nil,retry:retry != nil)) }
         let gaps = transcript?.gaps ?? []
@@ -368,17 +366,21 @@ import ParlaCore
     }
 
     var canRetry: Bool { banners.contains(where:\.retry) }
-    func retry() { if let id = selected { controller.retryNote(id) }; reload() }
+    func retry() {
+        guard let id = selected else { return }
+        retrying = Task { do { try await controller.retryNote(id) } catch { message = Self.waitText }; reload() }
+    }
 
     func rename(_ title: String) { if let id = selected { controller.renameNote(id,title:title) } }
     func isChecked(_ item: NoteDocument.Item) -> Bool { note?.checked.contains(item.id) == true }
     func toggle(_ item: NoteDocument.Item) { if let id = selected { controller.setTask(id,item:item.id,checked:!isChecked(item)) } }
 
+    var canExport: Bool { note != nil && noteRead }
     func copy() {
-        guard let note = note else { return }
-        copyText(NoteExport.notes(record:note,document:document,transcript:transcript,provider:provider))
+        guard canExport,let note = note else { return }
+        copyText(NoteExport.notes(record:note,document:document,transcript:transcript))
     }
-    var markdown: String? { note.map { NoteExport.markdown(record:$0,document:document,transcript:transcript,provider:provider) } }
+    var markdown: String? { canExport ? note.map { NoteExport.markdown(record:$0,document:document,transcript:transcript) } : nil }
 
     // MARK: Source menu
 

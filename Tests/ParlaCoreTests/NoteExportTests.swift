@@ -31,7 +31,7 @@ final class NoteExportTests: XCTestCase {
         XCTAssertEqual(text,"""
         # Pricing call
 
-        28 Nov 2026, 3:10 PM · 42 min · Mic and Zoom · Stayed on this Mac
+        28 Nov 2026, 3:10 PM · 42 min · Mic and Zoom · Notes written on this Mac
 
         ## Decisions
 
@@ -82,13 +82,14 @@ final class NoteExportTests: XCTestCase {
         XCTAssertTrue(text.contains("[0:00] You: \\# not a heading - nor a list \\<img src=x\\>\n"), text)
         XCTAssertEqual(text.components(separatedBy:"\n").filter { $0.hasPrefix("#") }.count,4, "only the title and three real headings")
     }
-    func testProcessedClaimOnlyWhenEstablished() {
+    /// Only where the shown notes were written, from notes.json: no historical claim, and the provider is never named.
+    func testProcessedDescribesOnlyTheShownNotes() {
         var failedProvider = record(); failedProvider.route = "provider"
-        XCTAssertNil(NoteExport.processed(failedProvider,nil,provider:nil), "a provider got the transcript and failed")
-        XCTAssertFalse(NoteExport.notes(record:failedProvider,document:nil,transcript:transcript,timeZone:utc).contains("Stayed on this Mac"))
-        XCTAssertEqual(NoteExport.processed(record(),nil,provider:nil),"Stayed on this Mac")
+        XCTAssertNil(NoteExport.processed(nil), "no notes, no claim")
+        XCTAssertFalse(NoteExport.notes(record:failedProvider,document:nil,transcript:transcript,timeZone:utc).contains("Notes written"))
+        XCTAssertEqual(NoteExport.processed(document([])),"Notes written on this Mac", "even after a later provider attempt")
         let provided = NoteDocument(kind:"meeting",title:"",sections:[],route:"provider",model:"claude-haiku-4-5",generatedAt:0,dropped:0,incompleteWindows:[])
-        XCTAssertEqual(NoteExport.processed(failedProvider,provided,provider:"Anthropic"),"Notes written by Anthropic")
-        XCTAssertNil(NoteExport.processed(failedProvider,document([]),provider:nil), "on-device notes, but a later provider attempt saw the transcript")
+        XCTAssertEqual(NoteExport.processed(provided),"Notes written by your AI provider")
+        XCTAssertTrue(NoteExport.notes(record:record(),document:provided,transcript:transcript,timeZone:utc).contains("· Notes written by your AI provider\n"))
     }
 }

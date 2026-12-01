@@ -1325,16 +1325,16 @@ extension MeetingHubControllerTests {
         let note = try XCTUnwrap(r.library.list().notes.first?.id)
         XCTAssertEqual(try r.library.load(note).failedStep,"notes"); XCTAssertEqual(fake.calls,2, "one window, retried once")
         let enqueues = r.enqueues
-        r.controller.retryNote(note); guard await drained(r) else { return }
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
         XCTAssertEqual(r.enqueues,enqueues, "the transcript step does not run again")
         XCTAssertEqual(try r.library.load(note).status,.ready); XCTAssertNotNil(try notes(r,note))
         // A transcript failure re-runs transcription, then writes notes.
         try r.library.update(note) { $0.status = .failed; $0.failedStep = "transcript" }
-        r.controller.retryNote(note); guard await drained(r) else { return }
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
         XCTAssertEqual(try r.library.load(note).status,.ready); XCTAssertEqual(fake.calls,4)
     }
-    /// Retry row 3 runs only for a gap whose chunk the store can transcribe again; any other gap falls through to the
-    /// incomplete-windows row, which writes notes from the existing transcript.
+    /// Retry row 3 runs only for a gap whose chunk the note's store can transcribe again; any other gap falls through to
+    /// the incomplete-windows row, which writes notes from the existing transcript.
     @MainActor func testRetryRetranscribesOnlyAChunkTheStoreStillHas() async throws {
         let r = try notesRig(route:"off",HubNoteModelFake()); defer { r.release() }
         var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? nil : "later words" }
@@ -1342,9 +1342,10 @@ extension MeetingHubControllerTests {
         let note = try XCTUnwrap(r.library.list().notes.first?.id), gapped = try transcript(r,note)
         XCTAssertEqual(gapped.gaps.count,1); XCTAssertEqual(try r.library.load(note).status,.ready)
         XCTAssertEqual(MeetingHubController.retryStep(try r.library.load(note),transcript:gapped,document:nil,chunks:r.controller.storeChunks(note)),.saved)
-        XCTAssertNil(MeetingHubController.retryStep(try r.library.load(note),transcript:gapped,document:nil,chunks:nil), "an unopened store proves nothing")
+        XCTAssertEqual(MeetingHubController.retryStep(try r.library.load(note),transcript:gapped,document:nil,chunks:nil),.saved,
+                       "not checked yet: offered, and retryNote checks the note's own store")
         let enqueues = r.enqueues
-        r.controller.retryNote(note); guard await drained(r) else { return }
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
         XCTAssertEqual(r.enqueues,enqueues + 1, "only the failed chunk is transcribed again")
         XCTAssertEqual(try transcript(r,note).gaps,[]); XCTAssertEqual(try r.library.load(note).status,.ready)
         // The same gap once its chunk has text: nothing to transcribe again, so Retry writes the notes instead.
@@ -1353,9 +1354,29 @@ extension MeetingHubControllerTests {
         let incomplete = NoteDocument(kind:"meeting",title:"",sections:[],route:"onDevice",model:"Test model",generatedAt:0,dropped:0,
                                       incompleteWindows:[.init(start:0,end:30_000)])
         try r.library.writeNotes(note,JSONEncoder().encode(incomplete),keepPrevious:false)
-        r.controller.retryNote(note); guard await drained(r) else { return }
+        try await r.controller.retryNote(note); guard await drained(r) else { return }
         XCTAssertEqual(r.enqueues,enqueues + 1, "no transcription")
         XCTAssertEqual(try notes(r,note)?.incompleteWindows,[], "notes written again"); XCTAssertEqual(try r.library.load(note).status,.ready)
         XCTAssertEqual(try transcript(r,note),gapped, "from the existing transcript")
+    }
+    /// After a restart no store is open: Retry opens the note's own store, re-transcribes the failed chunk, and a gap with
+    /// nothing left to transcribe falls through instead of running transcription.
+    @MainActor func testRetryWithTheNotesStoreClosedOpensItAndChecks() async throws {
+        let r = try notesRig(route:"off",HubNoteModelFake()); defer { r.release() }
+        var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? nil : "later words" }
+        guard await record(r),await drained(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), gapped = try transcript(r,note)
+        XCTAssertEqual(gapped.gaps.count,1)
+        r.controller.reserveShutdown(); let ready = await r.controller.drainRestart(); XCTAssertTrue(ready)
+        let next = try MeetingHubRig(notes:r.notes,automaticProcessing:true); defer { next.release() }
+        var s = next.settings.current; s.notesRoute = "off"; next.settings.current = s
+        XCTAssertNil(next.controller.loadedNote); XCTAssertNil(next.controller.storeChunks(note))
+        try await next.controller.retryNote(note); guard await drained(next) else { return }
+        XCTAssertEqual(next.enqueues,1, "the failed chunk is transcribed again"); XCTAssertEqual(try transcript(next,note).gaps,[])
+        XCTAssertEqual(try next.library.load(note).status,.ready)
+        // The same gap once its chunk has text, with no incomplete windows: nothing to run, the note stays as it is.
+        try next.library.writeTranscript(note,JSONEncoder().encode(gapped))
+        try await next.controller.retryNote(note); guard await drained(next) else { return }
+        XCTAssertEqual(next.enqueues,1); XCTAssertEqual(try transcript(next,note),gapped); XCTAssertEqual(try next.library.load(note).status,.ready)
     }
 }

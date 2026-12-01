@@ -1077,9 +1077,10 @@ extension MeetingHubController {
         }
     }
     /// The Retry table (lane 07): `.saved` re-runs transcription then notes, `.writing` writes notes again from the
-    /// existing transcript, nil offers no Retry. No Retry replaces `notes.previous.json`. A ready note's gap goes back to
-    /// transcription only when `chunks` (the note's open store) still holds a sealed chunk for it that can be
-    /// transcribed again; a capture loss, removed audio or an unopened store falls through to the next row.
+    /// existing transcript, nil offers no Retry. No Retry replaces `notes.previous.json`. A ready note's closed gap goes
+    /// back to transcription when `chunks` (that note's own store) holds a sealed chunk for it that can be transcribed
+    /// again; a capture loss or removed audio falls through to the next row. `chunks` nil means not checked yet: the
+    /// gap is offered, and `retryNote` opens the note's store and checks before anything runs.
     static func retryStep(_ record: NoteRecord,transcript: NoteTranscript?,document: NoteDocument?,
                           chunks: [MeetingSessionStore.ChunkMetadata]?) -> NoteRecord.Status? {
         switch record.status {
@@ -1089,19 +1090,38 @@ extension MeetingHubController {
         default: return nil
         }
     }
-    /// A closed gap that `transcribeNote` built from a chunk it can transcribe again (same track and start).
+    /// A closed gap that `transcribeNote` built from a chunk it can transcribe again (same track and start); with
+    /// `chunks` nil (not checked yet), any closed gap.
     static func retranscribable(_ gap: NoteTranscript.Gap,_ chunks: [MeetingSessionStore.ChunkMetadata]?) -> Bool {
         gap.end != nil && chunks?.contains { $0.track == gap.track && Int64(clamping:$0.canonicalStart / 16) == gap.start
-            && $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil } == true
+            && $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil } != false
     }
     /// The chunk facts of the note whose store is open; nil for any other note.
     func storeChunks(_ id: UUID) -> [MeetingSessionStore.ChunkMetadata]? { ownerNote == id ? owner?.metadata?.chunks : nil }
-    /// Re-queues by the Retry table; the queue runs it as soon as the controller is idle.
-    func retryNote(_ id: UUID) {
-        guard let d = dependencies,!regenerating.contains(id),let record = try? d.library.load(id),
-              let step = Self.retryStep(record,transcript:try? readTranscript(id,d),document:try? readNotes(id,d),chunks:storeChunks(id)) else { return }
+    /// Re-queues by the Retry table; the queue runs it as soon as the controller is idle. A ready note with a closed gap
+    /// first opens its own store to check its chunks, so that check waits while busy (throws `.held`).
+    func retryNote(_ id: UUID) async throws {
+        guard let d = dependencies,!regenerating.contains(id),let first = try? d.library.load(id) else { return }
+        var chunks = storeChunks(id)
+        if first.status == .ready,chunks == nil,(try? readTranscript(id,d))??.gaps.contains(where:{ $0.end != nil }) == true {
+            chunks = try await openChunks(id)
+        }
+        guard !regenerating.contains(id),let record = try? d.library.load(id),
+              let step = Self.retryStep(record,transcript:try? readTranscript(id,d),document:try? readNotes(id,d),chunks:chunks ?? []) else { return }
         updateNote(id) { $0.status = step; $0.failure = nil; $0.failedStep = nil }
         processQueue()
+    }
+    /// Opens the note's own store and returns its chunk facts after expiry is applied (none once it expired).
+    private func openChunks(_ id: UUID) async throws -> [MeetingSessionStore.ChunkMetadata] {
+        guard !busy,admits,idle else { throw MeetingSession.Failure.held }
+        var chunks: [MeetingSessionStore.ChunkMetadata] = []
+        try await perform(.metadata) { [weak self] in
+            guard let self else { return }
+            let value = try await self.switchOwner(to:id,explicitReentry:true)
+            try await value.openMetadata(); try await value.evaluateExpiry(deleteID:UUID()); self.armExpiry()
+            chunks = value.metadata.map { $0.expired ? [] : $0.chunks } ?? []
+        }
+        return chunks
     }
     private func readTranscript(_ id: UUID,_ d: Dependencies) throws -> NoteTranscript? {
         try d.library.readTranscript(id).map { try JSONDecoder().decode(NoteTranscript.self,from:$0) }

@@ -105,8 +105,8 @@ struct HubNotesView: View {
             }
             Spacer(minLength:8)
             if notes.note != nil {
-                Button("Copy",action:notes.copy).buttonStyle(.plain).foregroundStyle(Theme.muted)
-                Button("Export",action:export).buttonStyle(.plain).foregroundStyle(Theme.muted)
+                Button("Copy",action:notes.copy).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport)
+                Button("Export",action:export).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport)
             }
             Menu {
                 ForEach(notes.sourceOptions) { option in
@@ -263,7 +263,7 @@ struct HubNotesView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .modifier(ItemKeys(open:{ notes.openProof = open ? nil : item.id },play:{
+                .modifier(ItemKeys(open:{ notes.openProof = notes.openProof == item.id ? nil : item.id },play:{
                     guard let proof = notes.proof(item) else { return }
                     notes.openProof = item.id; notes.play(proof,key:item.id)
                 }))
@@ -387,15 +387,46 @@ struct HubNotesView: View {
         do { try Data(markdown.utf8).write(to:url,options:.atomic) } catch { notes.message = "Couldn't save the file." }
     }
 
+    enum ItemKey: Equatable { case open, play }
+    /// macOS 13's key decision for a focused note item: Return (or Enter) opens, Space plays; never while a text field
+    /// types or with a modifier held.
+    static func itemKey(_ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags, typing: Bool) -> ItemKey? {
+        guard !typing,modifiers.intersection([.command,.control,.option,.shift]).isEmpty else { return nil }
+        switch keyCode {
+        case 36,76: return .open
+        case 49: return .play
+        default: return nil
+        }
+    }
+
     /// Return opens or closes the focused item's proof; Space plays or stops it. Only the focused item gets these keys,
-    /// so Search and Rename keep typing; the list keeps its own Up and Down.
+    /// so Search and Rename keep typing; the list keeps its own Up and Down. macOS 13 has no `onKeyPress`: a local key
+    /// monitor lives only while this item has focus, and steps aside for a text field.
     private struct ItemKeys: ViewModifier {
         let open: () -> Void, play: () -> Void
+        @FocusState private var focused: Bool
+        @State private var monitor: Any?
         func body(content: Content) -> some View {
             if #available(macOS 14.0, *) {
                 content.focusable().onKeyPress(.return) { open(); return .handled }.onKeyPress(.space) { play(); return .handled }
-            } else { content } // ponytail: macOS 13 keeps the button's own Space (opens the proof) with keyboard navigation on
+            } else {
+                content.focused($focused)
+                    .onChange(of:focused) { on in
+                        stop()
+                        guard on,let window = NSApp.keyWindow else { return }
+                        monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [open,play,weak window] event in
+                            guard event.window === window else { return event } // another window's keys are its own
+                            switch HubNotesView.itemKey(event.keyCode,event.modifierFlags,typing:event.window?.firstResponder is NSText) {
+                            case .open?: open(); return nil
+                            case .play?: play(); return nil
+                            case nil: return event
+                            }
+                        }
+                    }
+                    .onDisappear(perform:stop)
+            }
         }
+        private func stop() { if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil }
     }
 
     /// "12 minutes 4 seconds" for VoiceOver.

@@ -203,12 +203,14 @@ extension HubNotesModelTests {
         XCTAssertEqual(step(Self.note(0),gaps,Self.doc()),.saved, "a ready note with gaps from failed chunks")
         XCTAssertEqual(step(Self.note(0),Self.transcript,Self.doc(incomplete:[.init(start:0,end:1)])),.writing, "incomplete windows: all notes again")
         XCTAssertNil(step(Self.note(0),Self.transcript,Self.doc())); XCTAssertNil(step(expired,nil,nil)); XCTAssertNil(step(Self.note(0,status:.writing),nil,nil))
-        // Row 3 needs a chunk the store can transcribe again; otherwise the next row applies.
+        // Row 3 needs a chunk the note's store can transcribe again; otherwise the next row applies. Not checked yet
+        // (nil): the gap is offered, and `retryNote` opens the note's store to check.
         let rowThree = { (chunks: [MeetingSessionStore.ChunkMetadata]?) in
             MainActor.assumeIsolated { MeetingHubController.retryStep(Self.note(0),transcript:gaps,document:Self.doc(incomplete:[.init(start:0,end:1)]),chunks:chunks) }
         }
         XCTAssertEqual(rowThree([Self.chunk(start:0)]),.saved)
-        XCTAssertEqual(rowThree(nil),.writing, "store not open")
+        XCTAssertEqual(rowThree(nil),.saved, "not checked yet: offered whatever store is open")
+        XCTAssertEqual(rowThree([]),.writing, "the note's store has no chunk for it")
         XCTAssertEqual(rowThree([Self.chunk(start:0,stage:.interrupted)]),.writing, "a capture loss")
         XCTAssertEqual(rowThree([Self.chunk(start:0,removed:true)]),.writing, "audio removed")
         XCTAssertEqual(rowThree([Self.chunk(start:0,track:1)]),.writing, "another track's chunk")
@@ -218,13 +220,48 @@ extension HubNotesModelTests {
         }
         XCTAssertEqual(banners.first,.init(title:"This note couldn't be finished.",detail:nil,retry:true))
     }
+    /// A gap's Retry does not depend on which store is open: offered with the note's store closed while its audio
+    /// exists, never once the audio is gone.
+    func testGapRetryOfferedWithStoreClosedWhileAudioExists() {
+        let gapped = NoteTranscript(lines:Self.lines,gaps:[.init(track:0,start:0,end:30_000)],approximate:true,speakers:[])
+        let retries = { (gone: Bool) in
+            MainActor.assumeIsolated {
+                HubNotesModel.banners(Self.note(0),transcript:gapped,document:Self.doc(),unknownCoverage:false,audioGone:gone,route:"onDevice",chunks:nil).map(\.retry)
+            }
+        }
+        XCTAssertEqual(retries(false),[true]); XCTAssertEqual(retries(true),[false,false], "the gap, then audio no longer kept")
+    }
+    /// Copy and Export wait until the selected note's read finishes, so they never leave out its notes or transcript.
+    @MainActor func testCopyAndExportWaitForTheSelectedNotesRead() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let first = try seed(r,Self.note(Self.at(2),title:"First")), second = try seed(r,Self.note(Self.at(1),title:"Second"))
+        let saved = Saved(), model = await page(r,saved,select:first)
+        XCTAssertTrue(model.canExport)
+        model.selected = second
+        XCTAssertEqual(model.note?.title,"Second"); XCTAssertNil(model.document)
+        XCTAssertFalse(model.canExport); XCTAssertNil(model.markdown); model.copy(); XCTAssertEqual(saved.copies,[])
+        await model.settled()
+        XCTAssertTrue(model.canExport); model.copy()
+        XCTAssertEqual(saved.copies.count,1); XCTAssertTrue(saved.copies[0].contains("Launch moves to Friday"))
+        XCTAssertTrue(try XCTUnwrap(model.markdown).contains("## Transcript"))
+    }
+    /// macOS 13: Return or Enter opens the focused item, Space plays it; never while typing or with a modifier.
+    func testItemKeysOnMacOS13() {
+        XCTAssertEqual(HubNotesView.itemKey(36,[],typing:false),.open); XCTAssertEqual(HubNotesView.itemKey(76,[],typing:false),.open)
+        XCTAssertEqual(HubNotesView.itemKey(49,[],typing:false),.play)
+        XCTAssertNil(HubNotesView.itemKey(49,[],typing:true), "Search and Rename keep their Space")
+        XCTAssertNil(HubNotesView.itemKey(36,[],typing:true), "Rename keeps its Return")
+        XCTAssertNil(HubNotesView.itemKey(49,[.command],typing:false)); XCTAssertNil(HubNotesView.itemKey(36,[.shift],typing:false))
+        XCTAssertNil(HubNotesView.itemKey(0,[],typing:false), "other keys pass through")
+        XCTAssertEqual(HubNotesView.itemKey(49,[.numericPad,.capsLock],typing:false),.play)
+    }
     @MainActor func testRetryDoesNotReplacePreviousNotes() async throws {
         let (r,_) = try notesRig([Self.reply("lecture","ideas","point","Second"),Self.reply("lecture","ideas","point","Third")],automatic:true)
         defer { r.release() }
         let id = try seed(r), model = await page(r,select:id)
         try await r.controller.regenerateNote(id,kind:"lecture")
         try r.library.update(id) { $0.status = .failed; $0.failedStep = "notes" }
-        model.reload(); await model.settled(); model.retry(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        model.reload(); await model.settled(); model.retry(); await model.settled(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
         XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Third")
         model.reload(); await model.settled(); XCTAssertTrue(model.hasPrevious); model.restorePrevious(); await model.settled()
         XCTAssertEqual(try document(r,id),Self.doc(), "the kept file is still the notes from before the kind switch")
@@ -244,7 +281,7 @@ extension HubNotesModelTests {
             XCTAssertEqual(try r.library.load(id).kindChosen,kind); XCTAssertNil(try document(r,id), "the notes files are untouched")
         }
         XCTAssertEqual(fake.calls,6)
-        model.retry(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        model.retry(); await model.settled(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
         XCTAssertEqual(try document(r,id)?.kind,"lecture"); XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Raft elects one leader")
         XCTAssertEqual(try r.library.load(id).status,.ready); XCTAssertEqual(try r.library.load(id).kindChosen,"lecture")
     }
