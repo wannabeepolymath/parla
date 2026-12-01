@@ -1333,4 +1333,29 @@ extension MeetingHubControllerTests {
         r.controller.retryNote(note); guard await drained(r) else { return }
         XCTAssertEqual(try r.library.load(note).status,.ready); XCTAssertEqual(fake.calls,4)
     }
+    /// Retry row 3 runs only for a gap whose chunk the store can transcribe again; any other gap falls through to the
+    /// incomplete-windows row, which writes notes from the existing transcript.
+    @MainActor func testRetryRetranscribesOnlyAChunkTheStoreStillHas() async throws {
+        let r = try notesRig(route:"off",HubNoteModelFake()); defer { r.release() }
+        var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? nil : "later words" }
+        guard await record(r),await drained(r) else { return }
+        let note = try XCTUnwrap(r.library.list().notes.first?.id), gapped = try transcript(r,note)
+        XCTAssertEqual(gapped.gaps.count,1); XCTAssertEqual(try r.library.load(note).status,.ready)
+        XCTAssertEqual(MeetingHubController.retryStep(try r.library.load(note),transcript:gapped,document:nil,chunks:r.controller.storeChunks(note)),.saved)
+        XCTAssertNil(MeetingHubController.retryStep(try r.library.load(note),transcript:gapped,document:nil,chunks:nil), "an unopened store proves nothing")
+        let enqueues = r.enqueues
+        r.controller.retryNote(note); guard await drained(r) else { return }
+        XCTAssertEqual(r.enqueues,enqueues + 1, "only the failed chunk is transcribed again")
+        XCTAssertEqual(try transcript(r,note).gaps,[]); XCTAssertEqual(try r.library.load(note).status,.ready)
+        // The same gap once its chunk has text: nothing to transcribe again, so Retry writes the notes instead.
+        var s = r.settings.current; s.notesRoute = "onDevice"; r.settings.current = s
+        try r.library.writeTranscript(note,JSONEncoder().encode(gapped))
+        let incomplete = NoteDocument(kind:"meeting",title:"",sections:[],route:"onDevice",model:"Test model",generatedAt:0,dropped:0,
+                                      incompleteWindows:[.init(start:0,end:30_000)])
+        try r.library.writeNotes(note,JSONEncoder().encode(incomplete),keepPrevious:false)
+        r.controller.retryNote(note); guard await drained(r) else { return }
+        XCTAssertEqual(r.enqueues,enqueues + 1, "no transcription")
+        XCTAssertEqual(try notes(r,note)?.incompleteWindows,[], "notes written again"); XCTAssertEqual(try r.library.load(note).status,.ready)
+        XCTAssertEqual(try transcript(r,note),gapped, "from the existing transcript")
+    }
 }

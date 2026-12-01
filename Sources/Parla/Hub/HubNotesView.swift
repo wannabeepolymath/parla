@@ -17,7 +17,7 @@ struct HubNotesView: View {
     init(hub: HubModel, controller: MeetingHubController, openSettings: @escaping () -> Void) {
         self.hub = hub; self.controller = controller; self.openSettings = openSettings
         _notes = StateObject(wrappedValue:HubNotesModel(controller:controller,savedSource:{ hub.settings.notesSource },
-            saveSource:{ hub.settings.notesSource = $0 },route:{ hub.settings.notesRoute },
+            saveSource:{ hub.settings.notesSource = $0 },settings:{ hub.settings },
             startRecording:{ controller.noteRecordAction() },stopRecording:{ controller.noteStopAction() }))
     }
 
@@ -170,10 +170,11 @@ struct HubNotesView: View {
 
     private func facts(_ note: NoteRecord) -> some View {
         HStack(spacing:14) {
-            ForEach(Array(notes.facts.dropLast().enumerated()),id:\.offset) { Text($0.element) }
+            ForEach(Array(notes.facts.enumerated()),id:\.offset) { Text($0.element) }
             kindMenu(note)
-            Label(notes.facts.last ?? "",systemImage:notes.document?.route == "provider" ? "network" : "lock.fill")
-                .foregroundStyle(Theme.text)
+            if let processed = notes.processed {
+                Label(processed,systemImage:notes.document?.route == "provider" ? "network" : "lock.fill").foregroundStyle(Theme.text)
+            }
             details(note)
         }
         .font(.system(size:12.5)).foregroundStyle(Theme.muted)
@@ -199,8 +200,9 @@ struct HubNotesView: View {
             Toggle("Keep audio",isOn:Binding(get:{ note.audioKept },set:{ notes.setKeepAudio($0) })).disabled(!notes.canKeep)
             Text(audioText(note))
             if let wait = notes.storeWait { Text(wait) }
+            ForEach(notes.writtenBy,id:\.self) { Text($0) }
+            // Engine used: not shown. transcript.json and note.json do not record the speech engine.
             if let document = notes.document {
-                Text(NoteExport.processed(document))
                 if document.dropped > 0 { Text("\(document.dropped) \(document.dropped == 1 ? "line" : "lines") left out because they had no source.") }
             }
             if notes.hasPrevious { Button("Restore previous",action:notes.restorePrevious) }
@@ -261,6 +263,10 @@ struct HubNotesView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .modifier(ItemKeys(open:{ notes.openProof = open ? nil : item.id },play:{
+                    guard let proof = notes.proof(item) else { return }
+                    notes.openProof = item.id; notes.play(proof,key:item.id)
+                }))
                 .accessibilityLabel("\(item.text), at \(spoken(start)), has source")
                 .accessibilityHint(open ? "Closes the words it came from" : "Opens the words it came from")
             }
@@ -379,6 +385,17 @@ struct HubNotesView: View {
             notes.message = "Choose a folder outside Parla's notes."; return
         }
         do { try Data(markdown.utf8).write(to:url,options:.atomic) } catch { notes.message = "Couldn't save the file." }
+    }
+
+    /// Return opens or closes the focused item's proof; Space plays or stops it. Only the focused item gets these keys,
+    /// so Search and Rename keep typing; the list keeps its own Up and Down.
+    private struct ItemKeys: ViewModifier {
+        let open: () -> Void, play: () -> Void
+        func body(content: Content) -> some View {
+            if #available(macOS 14.0, *) {
+                content.focusable().onKeyPress(.return) { open(); return .handled }.onKeyPress(.space) { play(); return .handled }
+            } else { content } // ponytail: macOS 13 keeps the button's own Space (opens the proof) with keyboard navigation on
+        }
     }
 
     /// "12 minutes 4 seconds" for VoiceOver.

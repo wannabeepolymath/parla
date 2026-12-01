@@ -99,6 +99,20 @@ final class NoteLibraryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: previous), third)
     }
 
+    func testTakePreviousNotesIsSingleUse() throws {
+        let item = record()
+        try library.create(item)
+        XCTAssertFalse(try library.hasPreviousNotes(item.id)); XCTAssertFalse(try library.takePreviousNotes(item.id))
+        try library.writeNotes(item.id, Data("old".utf8), keepPrevious: false)
+        try library.writeNotes(item.id, Data("new".utf8), keepPrevious: true)
+        XCTAssertTrue(try library.hasPreviousNotes(item.id))
+        XCTAssertTrue(try library.takePreviousNotes(item.id))
+        XCTAssertEqual(try library.readNotes(item.id), Data("old".utf8))
+        XCTAssertFalse(try library.hasPreviousNotes(item.id), "the previous file is gone once used")
+        XCTAssertFalse(try library.takePreviousNotes(item.id))
+        XCTAssertEqual(try library.readNotes(item.id), Data("old".utf8))
+    }
+
     func testFailedNotesReplacementKeepsBothOldFiles() throws {
         let item = record()
         try library.create(item)

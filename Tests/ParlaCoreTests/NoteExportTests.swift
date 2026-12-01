@@ -65,4 +65,30 @@ final class NoteExportTests: XCTestCase {
         XCTAssertFalse(text.contains("Cites a line"), "an item is shown only if every line it cites exists")
         XCTAssertTrue(text.contains("## Action items"))
     }
+    func testLiteralContentIsEscaped() {
+        var hostile = record(); hostile.title = "# Owned\n<script>alert(1)</script>"
+        let point = NoteDocument.Item(type:"point",text:"*bold* [link](http://x) `code` &amp; a_b",owner:nil,due:nil,lines:[1])
+        let listy = NoteDocument.Item(type:"point",text:"- nested\n\n> quote",owner:nil,due:nil,lines:[1])
+        let numbered = NoteDocument.Item(type:"point",text:"1. not a list",owner:nil,due:nil,lines:[1])
+        let task = NoteDocument.Item(type:"task",text:"Ship",owner:"Ann\n## Bob",due:"<b>Fri</b> | ~soon~",lines:[1])
+        let lines = NoteTranscript(lines:[line(1,0,0,"# not a heading\n- nor a list <img src=x>")],gaps:[],approximate:true,speakers:["You"])
+        let text = NoteExport.markdown(record:hostile,document:document([.init(id:"decisions",items:[point,listy,numbered]),.init(id:"actions",items:[task])]),
+                                       transcript:lines,timeZone:utc)
+        XCTAssertTrue(text.hasPrefix("# \\# Owned \\<script\\>alert(1)\\</script\\>\n\n"), text)
+        XCTAssertTrue(text.contains("- \\*bold\\* \\[link\\](http://x) \\`code\\` \\&amp; a\\_b [0:00]\n"), text)
+        XCTAssertTrue(text.contains("- \\- nested \\> quote [0:00]\n"), text)
+        XCTAssertTrue(text.contains("- 1\\. not a list [0:00]\n"), text)
+        XCTAssertTrue(text.contains("- [ ] Ship (Ann ## Bob, \\<b\\>Fri\\</b\\> \\| \\~soon\\~) [0:00]\n"), text)
+        XCTAssertTrue(text.contains("[0:00] You: \\# not a heading - nor a list \\<img src=x\\>\n"), text)
+        XCTAssertEqual(text.components(separatedBy:"\n").filter { $0.hasPrefix("#") }.count,4, "only the title and three real headings")
+    }
+    func testProcessedClaimOnlyWhenEstablished() {
+        var failedProvider = record(); failedProvider.route = "provider"
+        XCTAssertNil(NoteExport.processed(failedProvider,nil,provider:nil), "a provider got the transcript and failed")
+        XCTAssertFalse(NoteExport.notes(record:failedProvider,document:nil,transcript:transcript,timeZone:utc).contains("Stayed on this Mac"))
+        XCTAssertEqual(NoteExport.processed(record(),nil,provider:nil),"Stayed on this Mac")
+        let provided = NoteDocument(kind:"meeting",title:"",sections:[],route:"provider",model:"claude-haiku-4-5",generatedAt:0,dropped:0,incompleteWindows:[])
+        XCTAssertEqual(NoteExport.processed(failedProvider,provided,provider:"Anthropic"),"Notes written by Anthropic")
+        XCTAssertNil(NoteExport.processed(failedProvider,document([]),provider:nil), "on-device notes, but a later provider attempt saw the transcript")
+    }
 }

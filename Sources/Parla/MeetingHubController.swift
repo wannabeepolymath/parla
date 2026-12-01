@@ -1077,21 +1077,29 @@ extension MeetingHubController {
         }
     }
     /// The Retry table (lane 07): `.saved` re-runs transcription then notes, `.writing` writes notes again from the
-    /// existing transcript, nil offers no Retry. No Retry replaces `notes.previous.json`.
-    static func retryStep(_ record: NoteRecord,transcript: NoteTranscript?,document: NoteDocument?) -> NoteRecord.Status? {
+    /// existing transcript, nil offers no Retry. No Retry replaces `notes.previous.json`. A ready note's gap goes back to
+    /// transcription only when `chunks` (the note's open store) still holds a sealed chunk for it that can be
+    /// transcribed again; a capture loss, removed audio or an unopened store falls through to the next row.
+    static func retryStep(_ record: NoteRecord,transcript: NoteTranscript?,document: NoteDocument?,
+                          chunks: [MeetingSessionStore.ChunkMetadata]?) -> NoteRecord.Status? {
         switch record.status {
         case .failed: return record.failedStep == "notes" ? .writing : record.failedStep == "transcript" ? .saved : nil
-        // ponytail: a gap with an end is a lost chunk; capture losses look the same in transcript.json, and retrying
-        // them only re-runs a transcription that skips chunks without audio.
-        case .ready where transcript?.gaps.contains(where:{ $0.end != nil }) == true: return .saved
+        case .ready where transcript?.gaps.contains(where:{ retranscribable($0,chunks) }) == true: return .saved
         case .ready where document?.incompleteWindows.isEmpty == false: return .writing
         default: return nil
         }
     }
+    /// A closed gap that `transcribeNote` built from a chunk it can transcribe again (same track and start).
+    static func retranscribable(_ gap: NoteTranscript.Gap,_ chunks: [MeetingSessionStore.ChunkMetadata]?) -> Bool {
+        gap.end != nil && chunks?.contains { $0.track == gap.track && Int64(clamping:$0.canonicalStart / 16) == gap.start
+            && $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil } == true
+    }
+    /// The chunk facts of the note whose store is open; nil for any other note.
+    func storeChunks(_ id: UUID) -> [MeetingSessionStore.ChunkMetadata]? { ownerNote == id ? owner?.metadata?.chunks : nil }
     /// Re-queues by the Retry table; the queue runs it as soon as the controller is idle.
     func retryNote(_ id: UUID) {
         guard let d = dependencies,!regenerating.contains(id),let record = try? d.library.load(id),
-              let step = Self.retryStep(record,transcript:try? readTranscript(id,d),document:try? readNotes(id,d)) else { return }
+              let step = Self.retryStep(record,transcript:try? readTranscript(id,d),document:try? readNotes(id,d),chunks:storeChunks(id)) else { return }
         updateNote(id) { $0.status = step; $0.failure = nil; $0.failedStep = nil }
         processQueue()
     }
@@ -1157,7 +1165,11 @@ extension MeetingHubController {
             NoteTranscript.Chunk(audio:c.id.uuidString,track:c.track,start:Int64(clamping:c.canonicalStart/16),duration:Int64(clamping:c.frames/16),
                 text:texts[c.id],cues:cues[c.id],lost:failed.contains(c.id) || c.stage == .interrupted || c.stage == .unavailable)
         }
-        let transcript = NoteTranscript.build(chunks:chunks,speakers:saved.selections.count > 1 ? ["You","Others"] : [],measuredGaps:[],approximate:true)
+        // Lane 07: the store's unknown coverage stays with the note as a gap with no end, so the page shows it for any
+        // note without opening its store.
+        let end = saved.chunks.map { Int64(clamping:($0.canonicalStart + $0.frames) / 16) }.max() ?? 0
+        let transcript = NoteTranscript.build(chunks:chunks,speakers:saved.selections.count > 1 ? ["You","Others"] : [],
+                                              measuredGaps:saved.unknownCoverage ? [.init(track:0,start:end,end:nil)] : [],approximate:true)
         try d.library.writeTranscript(note,JSONEncoder().encode(transcript))
         let unheard = !failed.isEmpty && texts.isEmpty // every chunk that had speech failed
         guard !unheard else {
@@ -1213,22 +1225,25 @@ extension MeetingHubController {
         guard let model = NoteModels.onDevice() else { throw NoteGenerator.Failure.noNotes }
         return (model,"Apple Intelligence",NoteGenerator.onDeviceWindowBytes)
     }
-    /// Lane 06 "Switching kind": nil is Auto. Needs no store, so it runs while another note records. On success the
-    /// old notes become `notes.previous.json`; on failure nothing changes and the error is thrown.
+    /// Lane 06 "Switching kind": nil is Auto. Needs no store, so it runs while another note records. The choice (nil
+    /// clears it) and the route are saved first, so a failure keeps the choice for Retry and the page never claims the
+    /// transcript stayed on this Mac after a provider saw it. On success the old notes become `notes.previous.json`;
+    /// on failure the notes files are untouched and the error is thrown.
     func regenerateNote(_ id: UUID,kind: String?) async throws {
         guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
         let record = try d.library.load(id), settings = try d.settings()
         guard record.status == .ready || (record.status == .failed && record.failedStep == "notes"),
               settings.notesRoute != "off",let transcript = try readTranscript(id,d),!transcript.lines.isEmpty else { throw MeetingSession.Failure.held }
         regenerating.insert(id); defer { regenerating.remove(id) }
+        try d.library.update(id) { $0.kindChosen = kind; $0.route = settings.notesRoute }; onNoteChanged?(id)
         let document = try await generate(transcript,fixedKind:kind,settings).value
         try d.library.writeNotes(id,JSONEncoder().encode(document),keepPrevious:true)
-        updateNote(id) { $0.kindChosen = kind; $0.route = settings.notesRoute; Self.adopt(document,into:&$0) }
+        updateNote(id) { Self.adopt(document,into:&$0) }
     }
-    /// Swaps in `notes.previous.json`; false when there is none.
+    /// Puts `notes.previous.json` back, once (lane 06: offered until used); false when there is none.
     @discardableResult func restorePreviousNotes(_ id: UUID) throws -> Bool {
         guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
-        guard try d.library.restorePreviousNotes(id) else { return false }
+        guard try d.library.takePreviousNotes(id) else { return false }
         if let document = try readNotes(id,d) { updateNote(id) { $0.kindChosen = document.kind; Self.adopt(document,into:&$0) } }
         return true
     }
@@ -1240,12 +1255,6 @@ extension MeetingHubController {
     /// Ticks are stored by item id, so a tick survives a reload, and a kind switch only where the item is unchanged.
     func setTask(_ id: UUID,item: String,checked: Bool) {
         updateNote(id) { $0.checked.removeAll { $0 == item }; if checked { $0.checked.append(item) } }
-    }
-    /// "Restore previous" is offered while the note has `notes.previous.json`.
-    func hasPreviousNotes(_ id: UUID) -> Bool {
-        // ponytail: NoteLibrary's layout (notes/<id>/) read here; NoteLibrary has no presence query.
-        guard let d = dependencies else { return false }
-        return FileManager.default.fileExists(atPath:d.libraryRoot.appendingPathComponent("notes/\(id.uuidString)/notes.previous.json").path)
     }
     /// One sealed chunk's audio, for playing a proof. Needs the note's store, so it waits while busy; the read is
     /// page-bound (leaving the page revokes it).

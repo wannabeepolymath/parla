@@ -25,7 +25,7 @@ import ParlaCore
     static let unknownSource = "Part of this recording may be missing."
 
     let controller: MeetingHubController
-    private let savedSource: () -> NotesSource, saveSource: (NotesSource) -> Void, route: () -> String
+    private let savedSource: () -> NotesSource, saveSource: (NotesSource) -> Void, settings: () -> Settings
     private let copyText: (String) -> Void
     /// The pill's own Record and Stop (`NoteControls`), so the page, shortcut and menu bar stay one control.
     let startRecording: () -> Void, stopRecording: () -> Void
@@ -36,7 +36,7 @@ import ParlaCore
     @Published private(set) var unreadable = 0
     @Published var search = "" { didSet { if search != oldValue { refreshSearch() } } }
     @Published private(set) var matches: Set<UUID>?
-    @Published var selected: UUID? { didSet { if selected != oldValue { openProof = nil; stopPlayback(); loadSelected() } } }
+    @Published var selected: UUID? { didSet { if selected != oldValue { openProof = nil; stopPlayback(); if !applying { loadSelected() } } } }
     @Published private(set) var transcript: NoteTranscript?
     @Published private(set) var document: NoteDocument?
     @Published private(set) var hasPrevious = false
@@ -48,17 +48,27 @@ import ParlaCore
     @Published private(set) var applications: [MeetingHubController.ApplicationSnapshot] = []
     private var player: AVAudioPlayer?, stopAt: TimeInterval = 0, timer: Timer?
     private var subscriptions: [AnyCancellable] = []
+    /// Library and note reads run off the main actor; a newer read makes an older one's result stale.
+    private var listGeneration = 0, noteGeneration = 0, searchGeneration = 0, applying = false
+    private var loading: Task<Void,Never>?, searching: Task<Void,Never>?
 
     init(controller: MeetingHubController, savedSource: @escaping () -> NotesSource, saveSource: @escaping (NotesSource) -> Void,
-         route: @escaping () -> String, startRecording: @escaping () -> Void, stopRecording: @escaping () -> Void,
+         settings: @escaping () -> Settings, startRecording: @escaping () -> Void, stopRecording: @escaping () -> Void,
          copy: @escaping (String) -> Void = HubModel.writeExplicitCopy) {
-        self.controller = controller; self.savedSource = savedSource; self.saveSource = saveSource; self.route = route
+        self.controller = controller; self.savedSource = savedSource; self.saveSource = saveSource; self.settings = settings
         self.startRecording = startRecording; self.stopRecording = stopRecording; copyText = copy
         controller.onNoteChanged = { [weak self] _ in self?.reload() }
         subscriptions = [
             // A recording starting stops playback; a change in what the controller is doing refreshes gating.
             controller.$activeNote.dropFirst().sink { [weak self] value in if value != nil { self?.stopPlayback() } },
-            controller.$model.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() },
+            controller.$model.dropFirst().sink { [weak self] value in
+                guard let self else { return }
+                self.objectWillChange.send()
+                // Expiry (or any removal) took the playing note's audio: stop and release it, like Keep and Delete do.
+                if self.playing != nil,let id = self.selected,self.controller.loadedNote == id,let metadata = value.metadata,Self.gone(metadata) {
+                    self.stopPlayback()
+                }
+            },
             // The pill's Open while the page is already showing; published in willSet, so act on the next turn.
             controller.$requestedNote.dropFirst().compactMap { $0 }.sink { [weak self] _ in Task { @MainActor in self?.reload() } },
         ]
@@ -70,19 +80,61 @@ import ParlaCore
     var note: NoteRecord? { notes.first { $0.id == selected } }
     var groups: [Group] { Self.groups(notes.filter { matches?.contains($0.id) ?? true },now:now(),calendar:calendar) }
 
-    func reload() {
-        guard let library = controller.library,let listed = try? library.list() else { return }
-        notes = listed.notes; unreadable = listed.unreadable
-        if let requested = controller.requestedNote,notes.contains(where:{ $0.id == requested }) { controller.requestedNote = nil; selected = requested }
-        if selected == nil || !notes.contains(where:{ $0.id == selected }) { selected = notes.first?.id }
-        loadSelected(); if !search.isEmpty { refreshSearch() }
+    /// Lists the library, then reads the selected note (the requested one, the current one, else the newest).
+    func reload() { load(listing:true) }
+
+    private func loadSelected() { transcript = nil; document = nil; hasPrevious = false; load(listing:false) }
+
+    private struct Loaded: Sendable {
+        var listed: [NoteRecord]?, unreadable = 0, id: UUID?
+        var transcript: NoteTranscript?, document: NoteDocument?, hasPrevious = false
     }
 
-    private func loadSelected() {
-        guard let id = selected,let library = controller.library else { transcript = nil; document = nil; hasPrevious = false; return }
-        transcript = (try? library.readTranscript(id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteTranscript.self,from:$0) }
-        document = (try? library.readNotes(id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteDocument.self,from:$0) }
-        hasPrevious = controller.hasPreviousNotes(id)
+    private func load(listing: Bool) {
+        guard let library = controller.library else { return }
+        if listing { listGeneration += 1 }
+        noteGeneration += 1
+        let lists = listGeneration, reads = noteGeneration, requested = controller.requestedNote, current = selected
+        let previous = loading
+        loading = Task { [weak self] in
+            await previous?.value // one read at a time, so `settled()` covers them all
+            guard self?.noteGeneration == reads || (listing && self?.listGeneration == lists) else { return }
+            let loaded = await Task.detached(priority:.userInitiated) { () -> Loaded in
+                var out = Loaded(), ids = (listing ? [requested,current] : [current]).compactMap { $0 }
+                if listing {
+                    guard let listed = try? library.list() else { return out }
+                    out.listed = listed.notes; out.unreadable = listed.unreadable
+                    ids = ids.filter { id in listed.notes.contains { $0.id == id } } + listed.notes.prefix(1).map(\.id)
+                }
+                guard let id = ids.first else { return out }
+                out.id = id
+                out.transcript = (try? library.readTranscript(id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteTranscript.self,from:$0) }
+                out.document = (try? library.readNotes(id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteDocument.self,from:$0) }
+                out.hasPrevious = (try? library.hasPreviousNotes(id)) ?? false
+                return out
+            }.value
+            self?.apply(loaded,listing:listing ? lists : nil,reads:reads,requested:requested)
+        }
+    }
+
+    private func apply(_ loaded: Loaded, listing: Int?, reads: Int, requested: UUID?) {
+        if let listing,listing == listGeneration,let listed = loaded.listed {
+            notes = listed; unreadable = loaded.unreadable
+            if let requested,loaded.id == requested,controller.requestedNote == requested { controller.requestedNote = nil }
+            if !search.isEmpty { refreshSearch() }
+        }
+        guard reads == noteGeneration,listing == nil || loaded.listed != nil else { return }
+        applying = true; selected = loaded.id; applying = false
+        transcript = loaded.transcript; document = loaded.document; hasPrevious = loaded.hasPrevious
+    }
+
+    /// Waits for the reads in flight (tests, and callers that act on what the page shows).
+    func settled() async {
+        while true {
+            let load = loading, search = searching
+            await load?.value; await search?.value
+            if load == loading,search == searching { return }
+        }
     }
 
     /// Newest first; Today, Yesterday, the weekday within the last week, then the date. Later parts of a long
@@ -142,17 +194,33 @@ import ParlaCore
 
     // MARK: Search
 
-    // ponytail: reads every note's files per search change; fine to a few hundred notes, index them if search lags.
+    // ponytail: reads every note's files per search change, off the main actor; a newer query cancels the older
+    // read. Fine to a few hundred notes; index them if search lags.
     private func refreshSearch() {
+        searching?.cancel(); searchGeneration += 1
         let query = search.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !query.isEmpty,let library = controller.library else { matches = nil; return }
-        matches = Set(notes.filter { note in
-            let notesText = (try? library.readNotes(note.id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteDocument.self,from:$0) }
-                .map { $0.title + "\n" + $0.sections.flatMap(\.items).map(\.text).joined(separator:"\n") } ?? ""
-            let transcriptText = (try? library.readTranscript(note.id)).flatMap { $0 }
-                .flatMap { try? JSONDecoder().decode(NoteTranscript.self,from:$0) }.map { $0.lines.map(\.text).joined(separator:"\n") } ?? ""
-            return [note.title,notesText,transcriptText].contains { $0.range(of:query,options:[.caseInsensitive,.diacriticInsensitive]) != nil }
-        }.map(\.id))
+        guard !query.isEmpty,let library = controller.library else { matches = nil; searching = nil; return }
+        let generation = searchGeneration, notes = notes
+        searching = Task { [weak self] in
+            let read = Task.detached(priority:.userInitiated) { () -> Set<UUID>? in
+                var found = Set<UUID>()
+                for note in notes {
+                    if Task.isCancelled { return nil }
+                    if Self.matches(note,query,library) { found.insert(note.id) }
+                }
+                return found
+            }
+            let found = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+            if let found,self?.searchGeneration == generation { self?.matches = found }
+        }
+    }
+
+    nonisolated private static func matches(_ note: NoteRecord, _ query: String, _ library: NoteLibrary) -> Bool {
+        let notesText = (try? library.readNotes(note.id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteDocument.self,from:$0) }
+            .map { $0.title + "\n" + $0.sections.flatMap(\.items).map(\.text).joined(separator:"\n") } ?? ""
+        let transcriptText = (try? library.readTranscript(note.id)).flatMap { $0 }
+            .flatMap { try? JSONDecoder().decode(NoteTranscript.self,from:$0) }.map { $0.lines.map(\.text).joined(separator:"\n") } ?? ""
+        return [note.title,notesText,transcriptText].contains { $0.range(of:query,options:[.caseInsensitive,.diacriticInsensitive]) != nil }
     }
 
     // MARK: The note
@@ -161,13 +229,29 @@ import ParlaCore
     var sections: [(id: String, heading: String?, items: [NoteDocument.Item])] { NoteExport.visibleSections(document,starts:starts) }
     func sectionType(_ id: String) -> String { NoteKind.named(document?.kind ?? "")?.sections.first { $0.id == id }?.type ?? "point" }
 
-    /// Date and time, length, sources, where it was processed.
+    /// Date and time, length, sources.
     var facts: [String] {
         guard let note = note else { return [] }
         let date = Self.day(note.created,now:now(),calendar:calendar)
         let when = ["Today","Yesterday"].contains(date) ? "\(date), " + Self.format(note.created,"h:mm a",calendar)
             : Self.format(note.created,"d MMM yyyy, h:mm a",calendar)
-        return [when,NoteExport.length(note.durationMs),NoteExport.sources(note.sources),NoteExport.processed(document)]
+        return [when,NoteExport.length(note.durationMs),NoteExport.sources(note.sources)]
+    }
+    /// "Stayed on this Mac" or "Notes written by <provider>"; nil when that is not established.
+    var processed: String? { note.flatMap { NoteExport.processed($0,document,provider:provider) } }
+    /// The provider that wrote the notes. ponytail: notes.json records the model, not the provider, so the current AI
+    /// Cleanup provider is named only while its model is the one that wrote them; a `provider` field would make it exact.
+    var provider: String? {
+        guard let document,document.route == "provider" else { return nil }
+        let identity = NoteModels.identity(settings())
+        return identity.model == document.model ? identity.provider : nil
+    }
+    /// Details menu: who wrote the notes, then the model when it says something.
+    var writtenBy: [String] {
+        guard let document else { return [] }
+        guard document.route == "provider" else { return ["Notes written on this Mac"] }
+        let model = document.model.isEmpty || document.model == "server default" ? [] : ["Model: \(document.model)"]
+        return ["Notes written by \(provider ?? "your AI provider")"] + model
     }
 
     /// The cited lines, the chunk the first one plays from, and the span to play inside that chunk.
@@ -190,17 +274,19 @@ import ParlaCore
     /// The proof shows "about" when lines are placed by each track's own clock.
     func time(_ ms: Int64, proof: Bool = false) -> String { (proof && transcript?.approximate == true ? "about " : "") + NoteExport.clock(ms) }
 
+    /// `chunks` is the note's open store, when it is open (see `MeetingHubController.retryStep`).
     static func banners(_ note: NoteRecord, transcript: NoteTranscript?, document: NoteDocument?, unknownCoverage: Bool,
-                        audioGone: Bool, route: String) -> [Banner] {
+                        audioGone: Bool, route: String, chunks: [MeetingSessionStore.ChunkMetadata]? = nil) -> [Banner] {
         guard note.status == .ready || note.status == .failed else { return [] }
         var out: [Banner] = []
-        let retry = MeetingHubController.retryStep(note,transcript:transcript,document:document)
+        let retry = MeetingHubController.retryStep(note,transcript:transcript,document:document,chunks:chunks)
         if note.status == .failed { out.append(.init(title:note.failure ?? "This note couldn't be finished.",detail:nil,retry:retry != nil)) }
         let gaps = transcript?.gaps ?? []
-        for (index,gap) in gaps.filter({ $0.end != nil }).enumerated() {
+        let retried = note.status == .ready && retry == .saved ? gaps.firstIndex { MeetingHubController.retranscribable($0,chunks) } : nil
+        for (index,gap) in gaps.enumerated() where gap.end != nil {
             out.append(.init(title:"Not captured, \(NoteExport.clock(gap.start)) to \(NoteExport.clock(gap.end ?? gap.start)).",
                              detail:gap.track == 1 ? "The other side's audio stopped and came back." : "Your microphone stopped and came back.",
-                             retry:index == 0 && note.status == .ready && retry == .saved))
+                             retry:index == retried))
         }
         if unknownCoverage || gaps.contains(where:{ $0.end == nil }) { out.append(.init(title:unknownSource,detail:nil,retry:false)) }
         if let windows = document?.incompleteWindows,!windows.isEmpty {
@@ -213,18 +299,22 @@ import ParlaCore
         return out
     }
 
+    /// Unknown coverage reaches every note through its transcript (a gap with no end); the open store adds it live.
     var banners: [Banner] {
         guard let note = note else { return [] }
         let live = controller.loadedNote == note.id ? controller.model.metadata : nil
-        return Self.banners(note,transcript:transcript,document:document,unknownCoverage:live?.unknownCoverage == true,audioGone:audioGone,route:route())
+        return Self.banners(note,transcript:transcript,document:document,unknownCoverage:live?.unknownCoverage == true,audioGone:audioGone,
+                            route:settings().notesRoute,chunks:live?.chunks)
+    }
+
+    static func gone(_ metadata: MeetingSessionStore.Metadata) -> Bool {
+        metadata.expired || (!metadata.chunks.isEmpty && metadata.chunks.allSatisfy(\.audioRemoved))
     }
 
     /// Removed or expired audio. The open store's facts win; otherwise the record's copy of the keep flag.
     var audioGone: Bool {
         guard let note = note,note.status != .recording else { return false }
-        if controller.loadedNote == note.id,let metadata = controller.model.metadata {
-            return metadata.expired || (!metadata.chunks.isEmpty && metadata.chunks.allSatisfy(\.audioRemoved))
-        }
+        if controller.loadedNote == note.id,let metadata = controller.model.metadata { return Self.gone(metadata) }
         guard !note.audioKept else { return false }
         return note.audioExpires.map { $0 <= Int64(now().timeIntervalSince1970 * 1_000_000_000) } ?? true
     }
@@ -256,7 +346,7 @@ import ParlaCore
     // MARK: Never wait
 
     var canSwitchKind: Bool {
-        guard let note = note,!switchingKind,route() != "off",transcript?.lines.isEmpty == false else { return false }
+        guard let note = note,!switchingKind,settings().notesRoute != "off",transcript?.lines.isEmpty == false else { return false }
         return note.status == .ready || (note.status == .failed && note.failedStep == "notes")
     }
 
@@ -286,9 +376,9 @@ import ParlaCore
 
     func copy() {
         guard let note = note else { return }
-        copyText(NoteExport.notes(record:note,document:document,transcript:transcript))
+        copyText(NoteExport.notes(record:note,document:document,transcript:transcript,provider:provider))
     }
-    var markdown: String? { note.map { NoteExport.markdown(record:$0,document:document,transcript:transcript) } }
+    var markdown: String? { note.map { NoteExport.markdown(record:$0,document:document,transcript:transcript,provider:provider) } }
 
     // MARK: Source menu
 

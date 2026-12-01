@@ -181,6 +181,28 @@ public struct NoteLibrary: Sendable {
         return true
     }
 
+    /// "Restore previous" (lane 06), single-use: `notes.previous.json` replaces `notes.json` in one rename, so the
+    /// previous file is gone afterwards and a crash leaves one whole state. False when there is no previous file.
+    public func takePreviousNotes(_ id: UUID) throws -> Bool {
+        try Self.notesLock.withLock {
+            let folder = try existingFolder(id)
+            try settleNotes(folder)
+            let previous = folder.appendingPathComponent("notes.previous.json")
+            guard FileManager.default.fileExists(atPath: previous.path) else { return false }
+            guard rename(previous.path, folder.appendingPathComponent("notes.json").path) == 0 else { throw Self.posixError() }
+            return true
+        }
+    }
+
+    /// Whether "Restore previous" has a file to restore.
+    public func hasPreviousNotes(_ id: UUID) throws -> Bool {
+        try Self.notesLock.withLock {
+            let folder = try existingFolder(id)
+            try settleNotes(folder)
+            return FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.previous.json").path)
+        }
+    }
+
     /// The caller must already have finished the recording store's own delete. A legacy note removes only its folder.
     public func remove(_ id: UUID) throws {
         try FileManager.default.removeItem(at: existingFolder(id))
