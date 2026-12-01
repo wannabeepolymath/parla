@@ -10,7 +10,7 @@ import SwiftUI
                 .preferredColorScheme(.light)
                 .onOpenURL { url in
                     guard url.scheme == "parla" else { return }
-                    if url.host == "notes" { coordinator.route = "Scratchpad" }
+                    if url.host == "notes" { coordinator.route = "Notes" }
                     else if url.host == "settings" { coordinator.route = "Settings" }
                     // Deep links never activate a microphone; the foreground user confirms Start.
                 }

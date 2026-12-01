@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import ParlaCore
 
 /// One row of the home list: a text `Note` (opens in `NoteEditor`) or a recorded note from `NoteLibrary`.
@@ -25,8 +26,9 @@ enum NotesHome {
         var unreadable = 0
         var interrupted: Set<UUID> = []
     }
-    /// Reads the whole library from disk; call off the main actor.
-    static func scan(root: URL) throws -> Recorded {
+    /// Reads the whole library from disk, after removing audio whose Keep audio expiry has passed (S2); call off the main actor.
+    static func scan(root: URL, now: Date = Date()) throws -> Recorded {
+        NoteDetailModel.removeExpiredAudio(root: root, now: now)
         let library = NoteLibrary(root: root, legacyRecordingRoot: nil)
         let (records, unreadable) = try library.list()
         var texts: [UUID: String] = [:], interrupted: Set<UUID> = []
@@ -172,6 +174,7 @@ struct NotesHomeView: View {
     @State private var recorded = NotesHome.Recorded()
     @State private var editing: Note?
     @State private var deleting: Note?
+    @State private var deletingRecord: UUID?
     @State private var press = RecordPress()
     @State private var outside = false
     static let live = Color(red: 0.933, green: 0.416, blue: 0.416)
@@ -218,9 +221,22 @@ struct NotesHomeView: View {
             Color.clear.frame(height: 150).listRowSeparator(.hidden).listRowBackground(Color.clear)
         }.listStyle(.plain).scrollContentBackground(.hidden).scrollDismissesKeyboard(.immediately)
             .overlay(alignment: .bottom) { dock }
+            .navigationTitle("Notes") // the back button on a note
+            .navigationDestination(for: RecordedNote.self) { NoteDetailView(id: $0.id) }
             .sheet(item: $editing) { NoteEditor(note: $0) }
             .confirmationDialog("Delete this note?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { if let deleting { do { try store.mutate { $0.notes.removeAll { $0.id == deleting.id } } } catch { store.error = error.localizedDescription } }; deleting = nil }
+            }
+            .confirmationDialog("Delete this note and its recording? This can't be undone.", isPresented: Binding(get: { deletingRecord != nil }, set: { if !$0 { deletingRecord = nil } }), titleVisibility: .visible) {
+                Button("Delete", role: .destructive) {
+                    if let id = deletingRecord {
+                        Task {
+                            do { try await NoteDetailModel.delete(root: store.root, id: id) } catch { store.error = "Couldn't delete the note. Try again." }
+                            await loadRecords()
+                        }
+                    }
+                    deletingRecord = nil
+                }
             }
             .task(id: "\(coordinator.busy) \(notes.current?.uuidString ?? "") \(processor.pending)") { await loadRecords() }
             .fullScreenCover(isPresented: .constant(notes.recording)) { NoteRecordingView(notes: notes, processor: processor, input: coordinator.inputName) }
@@ -238,26 +254,36 @@ struct NotesHomeView: View {
                 else if !recording && !coordinator.isStarting { press.reset() }
             }
     }
-    func row(_ item: NotesHomeItem) -> some View {
-        Button { editing = item.note } label: {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.title).font(.system(size: 15.5, weight: .medium)).lineLimit(1)
-                HStack(spacing: 10) {
-                    Text(item.date, style: .time)
-                    if let length = item.length { Text(length) }
-                }.font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
-                if let status = status(item) { Text(status).font(.system(size: 12.5)).foregroundStyle(.secondary) }
-            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(item.note == nil)
-            // ponytail: recorded notes open, share and delete in lane 11, which owns the note screen and its store.
-            .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 9, leading: 18, bottom: 9, trailing: 18))
-            .swipeActions { if let note = item.note { Button("Delete", role: .destructive) { deleting = note } } }
-            .contextMenu {
-                if let note = item.note {
-                    ShareLink(item: note.text)
-                    Button("Delete", systemImage: "trash", role: .destructive) { deleting = note }
-                }
+    @ViewBuilder func row(_ item: NotesHomeItem) -> some View {
+        let label = VStack(alignment: .leading, spacing: 1) {
+            Text(item.title).font(.system(size: 15.5, weight: .medium)).lineLimit(1)
+            HStack(spacing: 10) {
+                Text(item.date, style: .time)
+                if let length = item.length { Text(length) }
+            }.font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
+            if let status = status(item) { Text(status).font(.system(size: 12.5)).foregroundStyle(.secondary) }
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        Group {
+            if let note = item.note {
+                Button { editing = note } label: { label }.buttonStyle(.plain)
+                    .swipeActions { Button("Delete", role: .destructive) { deleting = note } }
+                    .contextMenu {
+                        ShareLink(item: note.text)
+                        Button("Delete", systemImage: "trash", role: .destructive) { deleting = note }
+                    }
+            } else if let record = item.record {
+                NavigationLink(value: RecordedNote(id: record.id)) { label }.buttonStyle(.plain)
+                    .swipeActions { if deletable(record) { Button("Delete", role: .destructive) { deletingRecord = record.id } } }
+                    .contextMenu {
+                        ShareLink(item: NoteShare(root: store.root, id: record.id), preview: SharePreview(item.title))
+                        if deletable(record) { Button("Delete", systemImage: "trash", role: .destructive) { deletingRecord = record.id } }
+                    }
             }
+        }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 9, leading: 18, bottom: 9, trailing: 18))
+    }
+    /// Not while it records or a worker needs its chunks (as on the note screen).
+    func deletable(_ record: NoteRecord) -> Bool {
+        (record.status == .ready || record.status == .failed) && notes.current != record.id && processor.active != record.id && !processor.pending.contains(record.id)
     }
     func status(_ item: NotesHomeItem) -> String? { NotesHome.status(item, active: processor.active) }
     var dock: some View {
@@ -327,6 +353,14 @@ struct NotesHomeView: View {
             let result = try await Task.detached(priority: .userInitiated) { try NotesHome.scan(root: root) }.value
             if !Task.isCancelled { recorded = result }
         } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
+    }
+}
+
+/// A recorded note's Markdown, read from disk only when the share sheet asks for it.
+struct NoteShare: Transferable, Sendable {
+    let root: URL, id: UUID
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .utf8PlainText) { share in Data(try await NoteDetailModel.markdown(root: share.root, id: share.id).utf8) }
     }
 }
 

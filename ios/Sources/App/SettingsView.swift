@@ -168,6 +168,20 @@ struct SettingsView: View {
                     NavigationLink { PairsView(kind: .snippets) } label: { LabeledContent("Snippets", value: "\(settings.current.snippets.count)") }
                     NavigationLink { PairsView(kind: .replacements) } label: { LabeledContent("Replacements", value: "\(settings.current.replacements.count)") }
                 }
+                Section {
+                    Picker("Write notes", selection: settings.binding(\.notesRoute)) {
+                        Text("On this iPhone").tag("onDevice")
+                        Text(NotesSettings.provider(settings.current).prefix(1).uppercased() + NotesSettings.provider(settings.current).dropFirst()).tag("provider")
+                        Text("Off").tag("off")
+                    }
+                    if let accepted = settings.current.notesAcknowledgedAt {
+                        LabeledContent("Recording notice accepted on \(accepted.formatted(date: .abbreviated, time: .omitted))") {
+                            Button("Reset") { settings.update { $0.notesAcknowledgedAt = nil } }
+                        }
+                    }
+                } header: { Text("Notes") } footer: {
+                    if let detail = NotesSettings.detail(settings.current, onDevice: LocalCleanupNative.availability([]) == nil) { Text(detail) }
+                }
                 Section("General") {
                     Button("Open Parla’s iPhone settings", systemImage: "gearshape") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
                     Text("Keyboard: Settings → General → Keyboard → Keyboards → Add New Keyboard → Parla. Then enable Allow Full Access so the keyboard can share dictation requests and results with Parla. The keyboard cannot record audio or send what you type. You can type without Full Access.").font(.footnote).foregroundStyle(.secondary)
@@ -243,6 +257,20 @@ struct LocalAccountView: View {
                     } catch { store.error = error.localizedDescription }
                 }
             }
+    }
+}
+
+/// The Notes group's text: who "provider" sends the transcript to, and what the chosen route means.
+enum NotesSettings {
+    static func provider(_ settings: Settings) -> String {
+        settings.usesAppleIntelligence ? "your Cleanup provider" : ConsumerCopy.provider(settings.cleanup.provider)
+    }
+    static func detail(_ settings: Settings, onDevice: Bool) -> String? {
+        switch settings.notesRoute {
+        case "provider": return "Sends the transcript text to \(provider(settings)). Audio stays on this iPhone."
+        case "onDevice": return onDevice ? nil : "Apple Intelligence isn't available on this iPhone, so notes can't be written here."
+        default: return nil
+        }
     }
 }
 

@@ -1087,3 +1087,263 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertEqual(try notes(id)?.kind, "meeting", "The previous notes were kept")
     }
 }
+
+@MainActor final class NoteDetailTests: XCTestCase {
+    private final class Fake { var reply = "", settings = Settings(), heard = "heard again" }
+    nonisolated private static let created: Int64 = 1_764_324_000 * 1_000_000_000 // 28 Nov 2025, 10:00 UTC
+    nonisolated private static let text = String(repeating: "We agreed the granite counter stays and the quote comes by Wednesday. ", count: 2)
+    nonisolated private static let lines = [
+        NoteTranscript.Line(id: 1, track: 0, start: 1_000, end: 4_000, text: text, audio: "00001.wav", offset: 1_000),
+        NoteTranscript.Line(id: 2, track: 0, start: 12_000, end: 15_000, text: text, audio: "00002.wav", offset: 2_000),
+        NoteTranscript.Line(id: 3, track: 0, start: 16_000, end: 18_000, text: text, audio: "00002.wav", offset: 6_000),
+    ]
+    nonisolated private static let capture = NoteCapture(state: .stopped, chunks: [
+        .init(index: 1, startMs: 0, frames: 160_000, transcribed: true, heard: .init(text: "one")),
+        .init(index: 2, startMs: 10_000, frames: 160_000, transcribed: true, heard: .init(text: "two")),
+    ])
+    nonisolated private static func item(_ type: String, _ text: String, _ lines: [Int], owner: String? = nil) -> NoteDocument.Item {
+        .init(type: type, text: text, owner: owner, due: nil, lines: lines)
+    }
+    nonisolated private static func document(kind: String = "meeting", route: String = "onDevice", incomplete: [NoteDocument.MissingWindow] = []) -> NoteDocument {
+        NoteDocument(kind: kind, title: "Kitchen plan", sections: [
+            .init(id: "summary", items: [item("prose", "Granite stays.", [1])]),
+            .init(id: "decisions", items: []),
+            .init(id: "actions", items: [item("task", "Send the quote", [3, 2], owner: "Ravi")]),
+            .init(id: "risks", items: [item("point", "Cites a line that does not exist", [9])]),
+            .init(id: "questions", items: [item("question", "Who buys the tiles? Not said.", [1, 2])]),
+        ], route: route, model: "fake", generatedAt: created, dropped: 0, incompleteWindows: incomplete)
+    }
+    private static let lecture = #"{"kind":"lecture","title":"Kitchen talk","sections":[{"id":"ideas","items":[{"type":"point","text":"Granite stays","lines":[1]}]}]}"#
+    private var root: URL!
+    private var store: SessionStore!
+    private let fake = Fake()
+    private var library: NoteLibrary { NoteLibrary(root: root, legacyRecordingRoot: nil) }
+    private var now = Date(timeIntervalSince1970: Double(created) / 1_000_000_000 + 3_600)
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        store = SessionStore(file: ProtectedFile(url: root.appendingPathComponent("session.json"), initial: { SessionEnvelope() }))
+        fake.settings.notesRoute = "onDevice"
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+
+    private func pair() -> (NoteRecorder, NoteProcessor) {
+        let fake = fake, store = store!
+        let recorder = NoteRecorder(root: root, sessions: { store }, source: .init(start: { _ in }, stop: {}), clock: { 0 }, freeSpace: { 1 << 40 })
+        let processor = NoteProcessor(root: root, recorder: recorder, settings: { fake.settings },
+            acquire: { _ in { _ in .init(text: fake.heard, cues: nil) } },
+            writer: { _ in .init(model: { _, _ in fake.reply }, name: "fake", windowBytes: NoteGenerator.onDeviceWindowBytes) },
+            mayTranscribe: { true },
+            background: ProcessingBackgroundTime(begin: { _ in UIBackgroundTaskIdentifier(rawValue: 7) }, finish: { _ in }))
+        return (recorder, processor)
+    }
+    private func model(_ id: UUID, _ pair: (NoteRecorder, NoteProcessor)? = nil) async -> NoteDetailModel {
+        let (recorder, processor) = pair ?? self.pair()
+        let fake = fake, now = now
+        let model = NoteDetailModel(id: id, root: root, recorder: recorder, processor: processor, settings: { fake.settings }, now: { now })
+        await model.load()
+        return model
+    }
+    @discardableResult private func note(status: NoteRecord.Status = .ready, failedStep: String? = nil, audioKept: Bool = true, audioExpires: Int64? = nil,
+                                         title: String = "Kitchen plan", continues: UUID? = nil, created: Int64 = created,
+                                         lines: [NoteTranscript.Line]? = lines, gaps: [NoteTranscript.Gap] = [],
+                                         document: NoteDocument? = document(), capture: NoteCapture = capture) throws -> UUID {
+        let id = UUID()
+        try library.create(NoteRecord(id: id, created: created, sources: [.init(label: "Microphone", kind: "microphone")], status: status,
+                                      route: "onDevice", audioKept: audioKept, title: title, durationMs: 20_000, kind: document?.kind ?? "",
+                                      failure: status == .failed ? "Notes couldn't be written." : nil, failedStep: failedStep,
+                                      continues: continues, audioExpires: audioExpires))
+        let folder = NoteRecorder.folder(root, id)
+        if let lines { try library.writeTranscript(id, JSONEncoder().encode(NoteTranscript(lines: lines, gaps: gaps, approximate: false, speakers: []))) }
+        if let document { try library.writeNotes(id, JSONEncoder().encode(document), keepPrevious: false) }
+        try capture.save(folder)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("audio"), withIntermediateDirectories: true)
+        for chunk in capture.chunks {
+            try NoteFiles.wav((0..<chunk.frames).map { Float(sin(Double($0) / 9)) * 0.2 }).write(to: folder.appendingPathComponent("audio/\(chunk.name)"))
+        }
+        return id
+    }
+
+    func testSectionsFollowKindOrderAndHideEmpty() async throws {
+        let detail = await model(try note())
+        XCTAssertEqual(detail.sections.map(\.id), ["summary", "actions", "questions"], "Empty sections and items without proof are hidden")
+        XCTAssertEqual(detail.sections.map(\.heading), ["Summary", "Action items", "Open questions"])
+        XCTAssertEqual(detail.sectionType("actions"), "task")
+        XCTAssertEqual(detail.sectionType("questions"), "question")
+        let thought = NoteDocument(kind: "quickThought", title: "", sections: [.init(id: "thought", items: [Self.item("prose", "Tiles later.", [1])])],
+                                   route: "onDevice", model: "", generatedAt: 0, dropped: 0, incompleteWindows: [])
+        let quick = await model(try note(document: thought))
+        XCTAssertEqual(quick.sections.map(\.id), ["thought"]); XCTAssertNil(quick.sections[0].heading, "The prose opens a quick thought")
+    }
+    func testProofResolvesLineToChunkFileAndOffset() async throws {
+        let detail = await model(try note())
+        let task = try XCTUnwrap(detail.sections.first { $0.id == "actions" }?.items.first)
+        let proof = try XCTUnwrap(detail.proof(task))
+        XCTAssertEqual(proof.lines.map(\.id), [2, 3])
+        XCTAssertEqual(proof.audio, "00002.wav"); XCTAssertEqual(proof.from, 2_000); XCTAssertEqual(proof.to, 8_000)
+        XCTAssertEqual(proof.position.lowerBound, 0.6, accuracy: 0.001); XCTAssertEqual(proof.position.upperBound, 0.9, accuracy: 0.001)
+        let question = try XCTUnwrap(detail.sections.last?.items.first)
+        let across = try XCTUnwrap(detail.proof(question))
+        XCTAssertEqual(across.lines.map(\.id), [1, 2], "Every cited line is shown")
+        XCTAssertEqual([across.audio, "\(across.from)", "\(across.to)"], ["00001.wav", "1000", "4000"], "Playback stays inside the first line's chunk")
+        XCTAssertEqual(NoteExport.clock(NoteExport.start(task, detail.starts) ?? 0), "0:12", "The time chip is the first cited line's start")
+    }
+    func testBannerTextForGapInterruptedExpiredAndIncomplete() async throws {
+        let gap = await model(try note(gaps: [.init(track: 0, start: 842_000, end: 880_000)],
+                                         capture: NoteCapture(state: .stopped, chunks: Self.capture.chunks, gaps: [.init(startMs: 842_000, endMs: 880_000)])))
+        XCTAssertEqual(gap.banners, [.init(title: "Not captured, 14:02 to 14:40.", detail: "A call or another app interrupted the recording.", retry: false)])
+        let interrupted = await model(try note(gaps: [.init(track: 0, start: 20_000, end: nil)],
+                                                 capture: NoteCapture(state: .interrupted, chunks: Self.capture.chunks, gaps: [.init(startMs: 20_000, endMs: nil)])))
+        XCTAssertEqual(interrupted.banners.map(\.title), [NoteRecorder.closedEarly])
+        let missing = await model(try note(gaps: [.init(track: 0, start: 20_000, end: nil)]))
+        XCTAssertEqual(missing.banners.map(\.title), ["Part of this recording may be missing."])
+        let expired = await model(try note(audioKept: false, audioExpires: Self.created + 1))
+        XCTAssertEqual(expired.banners.map(\.title), ["Audio is no longer kept. The words are still here."])
+        XCTAssertTrue(expired.audioGone); XCTAssertFalse(expired.canPlay)
+        let incomplete = await model(try note(document: Self.document(incomplete: [.init(start: 720_000, end: 1_080_000)])))
+        XCTAssertEqual(incomplete.banners, [.init(title: "Notes are missing for 12:00 to 18:00.", detail: nil, retry: true)])
+        var waitingCapture = Self.capture; waitingCapture.chunks[1].transcribed = false; waitingCapture.chunks[1].heard = nil
+        let waiting = await model(try note(status: .transcribing, lines: nil, document: nil, capture: waitingCapture))
+        XCTAssertEqual(waiting.banners, [.init(title: "Finishes when you open Parla.", detail: "Transcribing 1 of 2", retry: false)])
+        fake.settings.notesRoute = "off"
+        let off = await model(try note(document: nil))
+        XCTAssertEqual(off.banners.map(\.title), ["Notes are off. Turn on notes in Settings to get a summary."])
+        let silent = await model(try note(lines: [], document: nil))
+        XCTAssertEqual(silent.banners.map(\.title), ["Notes are off. Turn on notes in Settings to get a summary.", "Nothing was heard in this recording."])
+    }
+    func testRetryOffersChunkOnlyWhenItCanBeTranscribedAgain() async throws {
+        var lost = Self.capture; lost.chunks[1].heard = .init(lost: true)
+        let id = try note(lines: [Self.lines[0]], gaps: [.init(track: 0, start: 10_000, end: 20_000)], capture: lost)
+        let pair = pair()
+        let detail = await model(id, pair)
+        XCTAssertEqual(detail.retryStep, .chunks([2]))
+        XCTAssertEqual(detail.banners, [.init(title: "Not captured, 0:10 to 0:20.", detail: "This part couldn't be transcribed.", retry: true)])
+        fake.reply = Self.lecture
+        await detail.retry(); await pair.1.drain(); await detail.load()
+        XCTAssertEqual(detail.transcript?.lines.map(\.audio), ["00001.wav", "00002.wav"], "The lost chunk was transcribed again")
+        XCTAssertEqual(detail.record?.status, .ready); XCTAssertEqual(detail.banners, [])
+        XCTAssertFalse(try library.hasPreviousNotes(id), "A Retry never replaces notes.previous.json")
+
+        let gone = try note(lines: [Self.lines[0]], gaps: [.init(track: 0, start: 10_000, end: 20_000)], capture: lost)
+        try FileManager.default.removeItem(at: NoteRecorder.folder(root, gone).appendingPathComponent("audio/00002.wav"))
+        let noAudio = await model(gone)
+        XCTAssertNil(noAudio.retryStep, "Without the chunk's audio there is nothing to transcribe again")
+        XCTAssertEqual(noAudio.banners.map(\.retry), [false])
+        let failed = await model(try note(status: .failed, failedStep: "notes"))
+        XCTAssertEqual(failed.retryStep, .notes, "Notes are written again from the transcript")
+        XCTAssertEqual(failed.banners.first, .init(title: "Notes couldn't be written.", detail: nil, retry: true))
+    }
+    func testPlaybackUnavailableWhileRecording() async throws {
+        let pair = pair()
+        let detail = await model(try note(), pair)
+        XCTAssertTrue(detail.canPlay); XCTAssertNil(detail.playWait)
+        try await pair.0.start(route: "off")
+        XCTAssertFalse(detail.canPlay, "Playback waits while any note records")
+        XCTAssertEqual(detail.playWait, "Available when the recording stops.")
+        pair.0.stop()
+        XCTAssertTrue(detail.canPlay)
+    }
+    func testKindSwitchReplacesAndOffersRestore() async throws {
+        let id = try note()
+        let detail = await model(id)
+        XCTAssertFalse(detail.hasPrevious)
+        fake.reply = Self.lecture
+        await detail.switchKind("lecture")
+        XCTAssertEqual(detail.document?.kind, "lecture"); XCTAssertEqual(detail.record?.kindChosen, "lecture")
+        XCTAssertTrue(detail.hasPrevious, "Restore previous is offered after a kind switch")
+        await detail.restorePrevious()
+        XCTAssertEqual(detail.document?.kind, "meeting"); XCTAssertEqual(detail.record?.kind, "meeting")
+        XCTAssertFalse(detail.hasPrevious, "Restore previous is single use")
+        XCTAssertFalse(try library.hasPreviousNotes(id))
+    }
+    func testFailedKindSwitchKeepsNotesAndChoice() async throws {
+        let id = try note()
+        let detail = await model(id)
+        fake.reply = "not notes"
+        await detail.switchKind("lecture")
+        XCTAssertEqual(detail.document?.kind, "meeting", "The old notes stay")
+        XCTAssertEqual(detail.message, "Notes couldn't be written. The previous notes are kept.")
+        XCTAssertEqual(try library.load(id).kindChosen, "lecture", "The choice is saved before generating, so Retry uses it")
+        await detail.switchKind(nil)
+        XCTAssertNil(try library.load(id).kindChosen, "Auto clears the choice")
+    }
+    func testTaskTickPersists() async throws {
+        let id = try note()
+        let detail = await model(id)
+        let task = try XCTUnwrap(detail.sections.first { $0.id == "actions" }?.items.first)
+        detail.toggle(task)
+        XCTAssertTrue(detail.isChecked(task)); XCTAssertEqual(try library.load(id).checked, [task.id])
+        let reopened = await model(id)
+        XCTAssertTrue(reopened.isChecked(task))
+        reopened.toggle(task)
+        XCTAssertEqual(try library.load(id).checked, [])
+    }
+    func testShareTextMatchesNoteExport() async throws {
+        let id = try note()
+        let (recorder, processor) = pair()
+        let fresh = NoteDetailModel(id: id, root: root, recorder: recorder, processor: processor, settings: { Settings() })
+        XCTAssertFalse(fresh.canShare); XCTAssertNil(fresh.shareText, "Share waits until the note has loaded")
+        let detail = await model(id)
+        let record = try library.load(id)
+        let transcript = NoteTranscript(lines: Self.lines, gaps: [], approximate: false, speakers: [])
+        XCTAssertEqual(detail.shareText, NoteExport.markdown(record: record, document: Self.document(), transcript: transcript, device: "iPhone"))
+        XCTAssertEqual(detail.copyText, NoteExport.notes(record: record, document: Self.document(), transcript: transcript, device: "iPhone"))
+        XCTAssertTrue(detail.shareText?.contains("Notes written on this iPhone") == true)
+        XCTAssertEqual(detail.processed, "Notes written on this iPhone")
+        XCTAssertEqual(NoteExport.processed(Self.document()), "Notes written on this Mac", "The Mac's text is unchanged")
+        let provider = await model(try note(document: Self.document(route: "provider")))
+        XCTAssertEqual(provider.processed, "Notes written by your AI provider")
+        let bare = await model(try note(document: nil))
+        XCTAssertEqual(bare.processed, "Transcript only")
+    }
+    func testKeepAudioShowsExpiryAndExpiredAudioIsRemoved() async throws {
+        let id = try note()
+        let detail = await model(id)
+        XCTAssertEqual(detail.audioText, "Audio kept until you delete the note")
+        detail.setKeepAudio(false)
+        let week: Int64 = 7 * 86_400 * 1_000_000_000
+        XCTAssertEqual(try library.load(id).audioExpires, Self.created + week)
+        XCTAssertEqual(detail.audioText, "Audio removed after " + NoteExport.date(Self.created + week))
+        NoteDetailModel.removeExpiredAudio(root: root, now: Date(timeIntervalSince1970: Double(Self.created + week) / 1_000_000_000 - 1))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).appendingPathComponent("audio").path))
+        let kept = try note(created: Self.created - week * 2)
+        NoteDetailModel.removeExpiredAudio(root: root, now: Date(timeIntervalSince1970: Double(Self.created + week) / 1_000_000_000))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).appendingPathComponent("audio").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, kept).appendingPathComponent("audio").path), "Kept audio stays")
+        await detail.load()
+        XCTAssertTrue(detail.audioGone); XCTAssertFalse(detail.canKeep)
+    }
+    func testDeleteWaitsWhileProcessingAndRemovesTheFolder() async throws {
+        let busy = await model(try note(status: .transcribing))
+        XCTAssertFalse(busy.canDelete)
+        let id = try note()
+        let detail = await model(id)
+        XCTAssertTrue(detail.canDelete)
+        try await detail.delete()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: NoteRecorder.folder(root, id).path))
+    }
+    func testLinkedPartsShowTogether() async throws {
+        let first = try note()
+        let second = try note(title: "", continues: first, created: Self.created + 1)
+        let detail = await model(second)
+        XCTAssertEqual(detail.parts, [first, second])
+        XCTAssertEqual(detail.title, "Kitchen plan, part 2")
+    }
+    func testSettingsRouteDefaultsAndProviderLabel() {
+        var settings = Settings()
+        XCTAssertEqual(settings.notesRoute, LocalCleanupNative.availability([]) == nil ? "onDevice" : "off", "Unset follows Apple Intelligence")
+        settings.notesRoute = "provider"
+        XCTAssertEqual(NotesSettings.provider(settings), "Anthropic")
+        XCTAssertEqual(NotesSettings.detail(settings, onDevice: true), "Sends the transcript text to Anthropic. Audio stays on this iPhone.")
+        settings.cleanup.provider = "openai-compatible"
+        XCTAssertEqual(NotesSettings.provider(settings), "OpenAI or compatible service")
+        settings.cleanup.provider = "apple-intelligence"
+        XCTAssertEqual(NotesSettings.provider(settings), "your Cleanup provider")
+        settings.notesRoute = "onDevice"
+        XCTAssertNil(NotesSettings.detail(settings, onDevice: true))
+        XCTAssertEqual(NotesSettings.detail(settings, onDevice: false), "Apple Intelligence isn't available on this iPhone, so notes can't be written here.")
+        settings.notesRoute = "off"
+        XCTAssertNil(NotesSettings.detail(settings, onDevice: true))
+    }
+}

@@ -360,7 +360,7 @@ struct NoteEditorDraft {
     mutating func open(_ note: Note) { text = note.text; id = note.id; isOpen = true }
     mutating func close() { text = ""; id = nil; isOpen = false }
     func noteToSave() throws -> Note {
-        guard isOpen else { throw ParlaError.message("Open a note in Scratchpad before saving the current note.") }
+        guard isOpen else { throw ParlaError.message("Open a note in Notes before saving the current note.") }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ParlaError.message("Write a note first.") }
         return Note(id: id ?? UUID(), text: text)
     }
