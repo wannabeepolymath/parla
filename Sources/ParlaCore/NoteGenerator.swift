@@ -3,29 +3,6 @@ import Foundation
 /// One model call: system text and user text in, the model's raw reply out. See `NoteModels`.
 public typealias NoteModel = @Sendable (_ system: String, _ user: String) async throws -> String
 
-// ponytail: placeholder table with the one kind lane 05 ships. Lane 06 moves `NoteKind` to
-// NoteKinds.swift with the ten-kind table; this shape is the one it declares.
-public struct NoteKind: Codable, Equatable, Sendable {
-    public struct Section: Codable, Equatable, Sendable {
-        public let id: String, heading: String, type: String, showsHeading: Bool
-        public init(id: String, heading: String, type: String, showsHeading: Bool) {
-            self.id = id; self.heading = heading; self.type = type; self.showsHeading = showsHeading
-        }
-    }
-    public let id: String, name: String, guidance: String, sections: [Section]
-    public init(id: String, name: String, guidance: String, sections: [Section]) {
-        self.id = id; self.name = name; self.guidance = guidance; self.sections = sections
-    }
-    public static let all: [NoteKind] = [NoteKind(id: "meeting", name: "Meeting",
-        guidance: "Record what was decided, who agreed to do what, and what is still open.", sections: [
-            .init(id: "summary", heading: "Summary", type: "prose", showsHeading: true),
-            .init(id: "decisions", heading: "Decisions", type: "point", showsHeading: true),
-            .init(id: "actions", heading: "Action items", type: "task", showsHeading: true),
-            .init(id: "risks", heading: "Risks", type: "point", showsHeading: true),
-            .init(id: "questions", heading: "Open questions", type: "question", showsHeading: true)])]
-    public static func named(_ id: String) -> NoteKind? { all.first { $0.id == id } }
-}
-
 /// Transcript lines in, a note whose every item cites lines that exist. Pure: the model is a closure.
 public enum NoteGenerator {
     public enum Failure: Error, Equatable { case notJSON, noNotes }
@@ -99,7 +76,7 @@ public enum NoteGenerator {
         \(choices.count == 1 ? "Write this kind of note:" : "Choose the kind of note that fits best:")
         \(kindText)
 
-        Item types: prose is a sentence of summary; point is a short statement; task is something someone agreed to do; quote is words copied exactly from the cited lines; question is a question that was left open.
+        Item types: prose is one sentence of summary, at most three in a section; point is a short statement; task is something someone agreed to do; quote is words copied exactly from the cited lines; question is a question that was left open.
 
         Output shape:
         {"kind":"<kind id>","title":"<short title>","sections":[{"id":"<section id>","items":[{"type":"<the section's item type>","text":"<item>","lines":[<line numbers>]}]}]}

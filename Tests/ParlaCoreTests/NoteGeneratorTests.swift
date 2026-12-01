@@ -98,7 +98,7 @@ final class NoteGeneratorTests: XCTestCase {
         XCTAssertTrue(p.system.contains("Return one JSON object and nothing else."))
         let single = G.prompt(lines: transcript(["Hello."], speakers: []).lines, speakers: [], kinds: NoteKind.all, fixedKind: nil)
         XCTAssertEqual(single.user, "L1 [0:00] Hello.")
-        let fixed = G.prompt(lines: t.lines, speakers: t.speakers, kinds: NoteKind.all + [interview], fixedKind: "interview")
+        let fixed = G.prompt(lines: t.lines, speakers: t.speakers, kinds: NoteKind.all, fixedKind: "interview")
         XCTAssertTrue(fixed.system.contains("interview"))
         XCTAssertFalse(fixed.system.contains("Decisions"))
     }
@@ -118,6 +118,7 @@ final class NoteGeneratorTests: XCTestCase {
     func testParseDropsItemCitingUnknownLine() throws { try check("drops an item citing an unknown line") }
     func testParseDropsItemWithNoLines() throws { try check("drops items with no lines") }
     func testParseDropsUnknownSectionAndReordersKnownOnes() throws { try check("drops an unknown section, counts its items and reorders known ones") }
+    func testParseRejectsSectionFromAnotherKind() throws { try check("drops a section that belongs to another kind") }
     func testParseStripsCodeFence() throws { try check("strips one code fence") }
     func testParseRejectsNonJSON() throws {
         try check("rejects text that is not JSON")
@@ -175,7 +176,7 @@ final class NoteGeneratorTests: XCTestCase {
     }
 
     func testSecondWindowGetsFixedKind() async throws {
-        let kinds = NoteKind.all + [interview]
+        let kinds = NoteKind.all
         let t = longTranscript(3)
         let stub = Stub { _, user, _ in
             let id = Self.firstLine(user)
@@ -210,7 +211,7 @@ final class NoteGeneratorTests: XCTestCase {
     }
 
     func testFirstWindowFailingTwiceLetsALaterWindowDecideKindAndTitle() async throws {
-        let kinds = NoteKind.all + [interview]
+        let kinds = NoteKind.all
         let t = longTranscript(3)
         let stub = Stub { _, user, _ in
             let id = Self.firstLine(user)
@@ -277,10 +278,6 @@ final class NoteGeneratorTests: XCTestCase {
     }
 
     // MARK: helpers
-
-    let interview = NoteKind(id: "interview", name: "Interview", guidance: "Keep quotes word for word.", sections: [
-        .init(id: "summary", heading: "Summary", type: "prose", showsHeading: true),
-        .init(id: "said", heading: "In their words", type: "quote", showsHeading: true)])
 
     func transcript(_ texts: [String], speakers: [String] = ["You", "Others"]) -> NoteTranscript {
         NoteTranscript(lines: texts.enumerated().map {
