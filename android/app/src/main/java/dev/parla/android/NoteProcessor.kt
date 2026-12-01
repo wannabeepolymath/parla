@@ -175,6 +175,9 @@ internal class NoteProcessor(
      * Moves the worker's claim, and the store's hold on that note's audio, to [id]; null releases it. False (holding nothing) when
      * [id] is no longer queued or a kind switch has it: the note stays queued, and the switch kicks again when it ends.
      */
+    // ponytail: the hold follows the scan, so skipping an earlier blocked note (one still recording) briefly releases the
+    // note being worked on; if that note's audio is already past its date, it expires between chunks and the rest become
+    // lost gaps. Only overdue audio is affected; keep the hold across skipped entries if retrying old notes matters.
     private fun workOn(id: UUID?): Boolean {
         val taken = synchronized(this) {
             work?.let { claims.values.remove(it) }
