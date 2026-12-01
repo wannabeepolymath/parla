@@ -11,6 +11,7 @@ import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -110,13 +111,31 @@ class ApiClient(client: OkHttpClient = OkHttpClient()) {
         requireKey(endpoint, key)
         val system = PromptBuilder.system(data, category, singleLine, instruction != null, preceding != null)
         val user = PromptBuilder.user(source, instruction, preceding)
-        // Mac OpenAICompatClient: a blank custom model uses the server's first chat model.
-        val model = endpoint.model.ifEmpty { if (endpoint.custom) listModels(endpoint, key).firstOrNull() ?: throw ApiFailure("The server listed no chat model. Enter a model ID in API connection.", ApiFailure.Kind.setup) else throw ApiFailure("Choose a text cleanup model in API connection.", ApiFailure.Kind.setup) }
+        val model = model(endpoint, key)
         val json = complete(endpoint, model, key, system, user, if (endpoint.anthropic && instruction != null) 8192 else 4096, sendTimeoutMs)
         // ponytail: usage rides only an accepted result; a truncated or refused reply's tokens are not recorded.
         val usage = responseUsage(json, endpoint.anthropic, model, key)
-        return try {
-            Generated(if (endpoint.anthropic) {
+        return Generated(text(json, endpoint.anthropic), usage)
+    }
+
+    /**
+     * Lane 13: a plain completion for notes, without the cleanup prompt. Same headers, redirect refusal, size cap and fixed failure text
+     * as [generate]. [deadlineMs] bounds the whole call, model discovery included; read and write timeouts follow it (cleanup keeps 15 seconds).
+     */
+    internal suspend fun completion(endpoint: Endpoint, key: String, system: String, user: String, deadlineMs: Long): String {
+        requireKey(endpoint, key)
+        // One deadline: discovery's time comes out of the completion's; cancelling the scope cancels the HTTP call in flight.
+        return withTimeoutOrNull(deadlineMs) {
+            text(complete(endpoint, model(endpoint, key), key, system, user, NOTES_MAX_TOKENS, { deadlineMs }, deadlineMs), endpoint.anthropic)
+        } ?: throw ApiFailure(PROVIDER_TIMEOUT, ApiFailure.Kind.timeout)
+    }
+
+    // Mac OpenAICompatClient: a blank custom model uses the server's first chat model.
+    private suspend fun model(endpoint: Endpoint, key: String) = endpoint.model.ifEmpty { if (endpoint.custom) listModels(endpoint, key).firstOrNull() ?: throw ApiFailure("The server listed no chat model. Enter a model ID in API connection.", ApiFailure.Kind.setup) else throw ApiFailure("Choose a text cleanup model in API connection.", ApiFailure.Kind.setup) }
+
+    private fun text(json: JSONObject, anthropic: Boolean): String =
+        try {
+            if (anthropic) {
                 if (json.optString("stop_reason") in setOf("max_tokens", "model_context_window_exceeded", "refusal")) throw ApiFailure("Cleanup was truncated or refused.", ApiFailure.Kind.refused)
                 val blocks = json.getJSONArray("content")
                 (0 until blocks.length()).map { blocks.getJSONObject(it) }.filter { it.optString("type") == "text" }.joinToString("") { it.getString("text") }
@@ -129,15 +148,14 @@ class ApiClient(client: OkHttpClient = OkHttpClient()) {
                     is JSONArray -> (0 until content.length()).joinToString("") { content.getJSONObject(it).optString("text") }
                     else -> throw ApiFailure("Cleanup returned no text", ApiFailure.Kind.malformed)
                 }
-            }, usage)
+            }
         } catch (e: org.json.JSONException) { throw MALFORMED }
-    }
 
     /** Test connection: a tiny real request in the same format. Success means the provider accepted key, model and shape. */
     internal suspend fun testConnection(endpoint: Endpoint, key: String) {
         requireKey(endpoint, key)
         val model = endpoint.model.ifEmpty { if (endpoint.custom) listModels(endpoint, key).firstOrNull() ?: throw ApiFailure("The server listed no chat model.", ApiFailure.Kind.setup) else throw ApiFailure("Choose a model first.", ApiFailure.Kind.setup) }
-        val json = complete(endpoint, model, key, "Reply with OK.", "OK", 16) { TIMEOUT_MS }
+        val json = complete(endpoint, model, key, "Reply with OK.", "OK", 16, { TIMEOUT_MS })
         if (!json.has(if (endpoint.anthropic) "content" else "choices")) throw MALFORMED
     }
 
@@ -159,7 +177,8 @@ class ApiClient(client: OkHttpClient = OkHttpClient()) {
     }
     private fun url(endpoint: Endpoint, path: String) = (endpoint.baseUrl + "/" + path).toHttpUrlOrNull() ?: throw ApiFailure("Enter a valid API address.", ApiFailure.Kind.setup)
 
-    private suspend fun complete(endpoint: Endpoint, model: String, key: String, system: String, user: String, maxTokens: Int, sendTimeoutMs: () -> Long): JSONObject {
+    private suspend fun complete(endpoint: Endpoint, model: String, key: String, system: String, user: String, maxTokens: Int, sendTimeoutMs: () -> Long,
+                                 socketMs: Long = TIMEOUT_MS): JSONObject {
         val body = JSONObject().put("model", model)
         val messages = JSONArray()
         if (endpoint.anthropic) body.put("max_tokens", maxTokens).put("system", system)
@@ -170,12 +189,14 @@ class ApiClient(client: OkHttpClient = OkHttpClient()) {
         if (endpoint.anthropic) request.header("x-api-key", key).header("anthropic-version", "2023-06-01")
         else if (key.isNotBlank()) request.header("Authorization", "Bearer $key")
         // Evaluated at the moment of sending: it may refuse a late backup, and it bounds the call by what remains.
-        return parse(execute(request.build(), sendTimeoutMs(), MAX_RESPONSE_BYTES))
+        return parse(execute(request.build(), sendTimeoutMs(), MAX_RESPONSE_BYTES, socketMs))
     }
     private fun parse(text: String): JSONObject = try { JSONObject(text) } catch (_: org.json.JSONException) { throw MALFORMED }
 
-    private suspend fun execute(request: Request, timeoutMs: Long, limit: Int): String = suspendCancellableCoroutine { continuation ->
-        val call = (if (request.url.isHttps) transport else cleartext).newCall(request)
+    private suspend fun execute(request: Request, timeoutMs: Long, limit: Int, socketMs: Long = TIMEOUT_MS): String = suspendCancellableCoroutine { continuation ->
+        val base = if (request.url.isHttps) transport else cleartext
+        val client = if (socketMs == TIMEOUT_MS) base else base.newBuilder().readTimeout(socketMs, TimeUnit.MILLISECONDS).writeTimeout(socketMs, TimeUnit.MILLISECONDS).build()
+        val call = client.newCall(request)
         call.timeout().timeout(timeoutMs.coerceAtLeast(1), TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -219,6 +240,7 @@ class ApiClient(client: OkHttpClient = OkHttpClient()) {
 
     internal companion object {
         const val TIMEOUT_MS = 15_000L
+        const val NOTES_MAX_TOKENS = 4_000
         const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         const val MAX_LIST_BYTES = 8 * 1024 * 1024 // OpenRouter's catalog is large.
         const val MAX_ERROR_BYTES = 16 * 1024

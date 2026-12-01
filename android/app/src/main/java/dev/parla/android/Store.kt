@@ -89,6 +89,8 @@ internal object LocalDataCodec {
             .put("keepLastOriginal", s.keepLastOriginal)
             .put("scratchpadSpelling", s.scratchpadSpelling)
             .put("nearbyText", JSONObject(s.nearbyText))
+            .putOpt("notesAcknowledgedAt", s.notesAcknowledgedAt)
+            .put("notesRoute", s.notesRoute)
         return JSONObject().put("version", 5).put("settings", settings)
             .put("dictionary", JSONArray(data.dictionary))
             .put("snippets", JSONArray(data.snippets.map { JSONObject().put("id",it.id).put("trigger",it.trigger).put("expansion",it.expansion) }))
@@ -132,6 +134,8 @@ internal object LocalDataCodec {
         require(!s.has("backupReview") || s.get("backupReview") is String)
         require(!s.has("keepLastOriginal") || s.get("keepLastOriginal") is Boolean)
         require(!s.has("scratchpadSpelling") || s.get("scratchpadSpelling") is Boolean)
+        require(!s.has("notesAcknowledgedAt") || s.get("notesAcknowledgedAt").let { it is Int || it is Long })
+        require(!s.has("notesRoute") || s.get("notesRoute") in setOf("provider", "off"))
         val nearby = if(s.has("nearbyText")) s.getJSONObject("nearbyText").let { o -> o.keys().asSequence().associateWith { o.get(it) as? String ?: error("Bad nearby text grant") } } else emptyMap()
         require(nearby.all { (pkg, sig) -> pkg.length <= 255 && Regex("[0-9a-f]{64}").matches(sig) })
         // Schema 5 keeps one configuration per provider. Older schemas had one wire format + base + model.
@@ -173,6 +177,8 @@ internal object LocalDataCodec {
             keepLastOriginal = if(s.has("keepLastOriginal")) s.getBoolean("keepLastOriginal") else d.keepLastOriginal,
             scratchpadSpelling = if(s.has("scratchpadSpelling")) s.getBoolean("scratchpadSpelling") else d.scratchpadSpelling,
             nearbyText = nearby,
+            notesAcknowledgedAt = if(s.has("notesAcknowledgedAt")) s.getLong("notesAcknowledgedAt") else d.notesAcknowledgedAt,
+            notesRoute = if(s.has("notesRoute")) s.getString("notesRoute") else d.notesRoute,
         )
         require(settings.language == "auto" || settings.language in SpeechLanguages.codes)
         require(settings.recoveryAudioDays in 1..30)

@@ -230,7 +230,7 @@ a code map that three later merges have overtaken.
 
 ### Task 13: Android transcript and notes — [13-android-transcript-and-notes.md](13-android-transcript-and-notes.md)
 
-- [ ] Add `recognizeTimed` to the bridge with its formatter test; run the native checks. Commit: `feat(android): timed recognition`.
+- `recognizeTimed` already exists in the bridge and `LocalSpeech` (lane 13, re-read at `14104da`); there is no native step.
 - [ ] Port `NoteTranscript`, `NoteGenerator` parsing and `NoteKinds`; run them against `fixtures/notes-v1.json`. Commit: `feat(android): note core, fixture-checked`.
 - [ ] Add the plain completion to `ApiClient`. Implement `NoteProcessor` with its tests. Run the Android check. Commit: `feat(android): rolling transcription and notes`.
 

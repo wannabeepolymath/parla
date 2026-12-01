@@ -9,6 +9,8 @@ import android.provider.Settings as AndroidSettings
 import android.widget.EditText
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -87,7 +89,9 @@ private fun ParlaApp() {
     var retrySource by remember { mutableStateOf<HistoryEntry?>(null) }
     var proposal by remember { mutableStateOf<RetryProposal?>(null) }
     var retryBusy by remember { mutableStateOf(false) }
-    var route by rememberSaveable { mutableStateOf("Home") }
+    var route by rememberSaveable { mutableStateOf("Notes") }
+    var noteId by rememberSaveable { mutableStateOf<String?>(null) }
+    fun openNote(id: java.util.UUID) { noteId = id.toString(); route = "Note" }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var setup by rememberSaveable { mutableStateOf(!data.settings.onboarded) }
     var showAccessibilityDisclosure by remember { mutableStateOf(false) }
@@ -157,13 +161,14 @@ private fun ParlaApp() {
         if (ready && !ParlaService.armed.value) runCatching { ParlaService.command(context, ParlaService.SHOW) }
             .onFailure { message("Could not start parla. Check microphone and overlay permissions.") }
     }
-    val tabs = listOf("Home", "Dictionary", "Style", "Snippets")
+    val backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val tabs = listOf("Notes", "Home", "Dictionary", "Style", "Snippets")
     val dashboard = route in tabs && !setup
     BackHandler(enabled = setup || !dashboard || drawerState.isOpen) {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
             setup -> setup = false
-            else -> route = if (route in listOf("Settings", "Account", "Practice")) "Home" else "Settings"
+            else -> route = if (route in listOf("Note", "Recording")) "Notes" else if (route in listOf("Settings", "Account", "Practice")) "Home" else "Settings"
         }
     }
     ModalNavigationDrawer(
@@ -183,17 +188,17 @@ private fun ParlaApp() {
         },
     ) {
     Scaffold(
-        containerColor = if (setup) Cream else if (dashboard) PageGray else SettingsGray,
+        containerColor = if (setup) Cream else if (dashboard) PageGray else if (route == "Recording") Color(0xFF1A1A1A) else SettingsGray,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            if (!setup) {
+            if (!setup && route != "Recording") {
                 if (dashboard) CenterAlignedTopAppBar(
                     title = { ParlaWordmark(Modifier.width(114.dp).height(32.dp)) },
                     navigationIcon = { IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(painterResource(R.drawable.ic_menu), "Open drawer", tint = Color(0xFF191A21)) } },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = PageGray),
                 ) else CenterAlignedTopAppBar(
                     title = { Text(screenLabel(route), style = ScreenTitleStyle) },
-                    navigationIcon = { IconButton(onClick = { route = if (route in listOf("Settings", "Account", "Practice", "Report an issue", "Share feedback")) "Home" else "Settings" }) { Icon(painterResource(R.drawable.ic_arrow_back), "Back", tint = Ink) } },
+                    navigationIcon = { IconButton(onClick = { if (route == "Note") backDispatcher?.onBackPressed() ?: run { route = "Notes" } /* as system Back: an open proof closes first */ else route = if (route in listOf("Settings", "Account", "Practice", "Report an issue", "Share feedback")) "Home" else "Settings" }) { Icon(painterResource(R.drawable.ic_arrow_back), "Back", tint = Ink) } },
                     actions = {
                         if (route == "parla Bubble Size" || route == "parla Bubble Opacity") TextButton(onClick = {
                             store.update { it.copy(settings = if (route == "parla Bubble Size") it.settings.copy(bubbleSize = .85f) else it.settings.copy(bubbleOpacity = .8f)) }
@@ -207,6 +212,7 @@ private fun ParlaApp() {
             if (dashboard) NavigationBar(containerColor = PageGray, tonalElevation = 0.dp) {
                 tabs.forEach { tab ->
                     val icon = when (tab) {
+                        "Notes" -> R.drawable.ic_parla_mark
                         "Home" -> if (route == tab) R.drawable.ic_nav_home_selected else R.drawable.ic_nav_home
                         "Dictionary" -> if (route == tab) R.drawable.ic_nav_dict_selected else R.drawable.ic_nav_dict
                         "Style" -> R.drawable.ic_nav_style
@@ -234,6 +240,13 @@ private fun ParlaApp() {
                     onKeyboard = { context.getSystemService(InputMethodManager::class.java).showInputMethodPicker() },
                     onDone = { store.update { it.copy(settings = it.settings.copy(onboarded = true)) }; setup = false; route = "Models" })
             } else when (route) {
+                "Notes" -> NotesScreen(data.settings, onAcknowledge = { store.update { it.copy(settings = it.settings.copy(notesAcknowledgedAt = System.currentTimeMillis())) } },
+                    onOpen = ::openNote, onRecording = { route = "Recording" }, message = ::message)
+                "Recording" -> NoteRecordingScreen(onFinished = { id -> if (id != null) openNote(id) else route = "Notes" }, message = ::message)
+                "Note" -> noteId?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }?.let { id ->
+                    NoteScreen(id, data.settings, NotesModel.provider(store, data.settings), onCopy = { copyPrivate(context, it); message("Copied to clipboard") },
+                        onGone = { route = "Notes" }, message = ::message)
+                }
                 "Home" -> HomeScreen(data, status, armed, ready, recovery, onSetup = { setup = true },
                     onRecord = { ParlaService.command(context, ParlaService.STOP) },
                     onCancel = { ParlaService.command(context, ParlaService.CANCEL) },
@@ -249,7 +262,8 @@ private fun ParlaApp() {
                 "Profiles" -> ProfilesScreen(data,store,::message)
                 "Recovery audio" -> AudioRecoveryScreen(store,::message)
                 "Data recovery" -> DataRecoveryScreen(store,::message)
-                "Settings" -> SettingsScreen(data, connectionSummary(store, data.settings), onRoute = { route = it }, onSetup = { setup = true })
+                "Settings" -> SettingsScreen(data, connectionSummary(store, data.settings), NotesModel.provider(store, data.settings), onRoute = { route = it }, onSetup = { setup = true },
+                    onSettings = { settings -> store.update { it.copy(settings = settings) } })
                 "API connection" -> ApiScreen(store, data, ::message)
                 "Languages" -> LanguageScreen(data.settings.language) { language -> store.update { it.copy(settings = it.settings.copy(language = language)) } }
                 "Voice control position" -> PositionScreen(data.settings) { settings -> store.update { it.copy(settings = settings) } }
@@ -280,7 +294,7 @@ private fun ParlaApp() {
         store.setAccessibilityConsent(false)
         // Android's enabled-service setting must also be revoked if saving consent failed.
         ParlaAccessibilityService.instance?.disableSelf()
-        if (armed) ParlaService.command(context, ParlaService.HIDE)
+        if (ParlaService.hideOnDecline(armed, ParlaService.note.value)) ParlaService.command(context, ParlaService.HIDE)
         showAccessibilityDisclosure = false
     }
     if (showAccessibilityDisclosure) AlertDialog(
@@ -584,7 +598,7 @@ private fun EditableListRow(title: String, subtitle: String? = null, onEdit: () 
         dismissButton = { TextButton(onClick = { delete = false }) { Text("Cancel", color = M3Gray) } })
 }
 @Composable
-private fun SettingsScreen(data: LocalData, apiSummary: String, onRoute: (String) -> Unit, onSetup: () -> Unit) {
+private fun SettingsScreen(data: LocalData, apiSummary: String, notesProvider: String?, onRoute: (String) -> Unit, onSetup: () -> Unit, onSettings: (Settings) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         SettingsSection("GENERAL")
         SettingsRow("Models", speechModelLabel(data.settings.localModel)) { onRoute("Models") }
@@ -599,6 +613,8 @@ private fun SettingsScreen(data: LocalData, apiSummary: String, onRoute: (String
         SettingsRow("Voice control opacity") { onRoute("parla Bubble Opacity") }
         Spacer(Modifier.height(8.dp))
         SettingsRow("Voice control position", if (data.settings.bubbleDocked) "Follow keyboard" else "Manual") { onRoute("Voice control position") }
+        SettingsSection("NOTES")
+        NotesSettings(data.settings, notesProvider, onSettings)
         SettingsSection("TOOLS")
         SettingsRow("History", "Search, review and export") { onRoute("History") }
         Spacer(Modifier.height(8.dp))
@@ -619,6 +635,33 @@ private fun SettingsScreen(data: LocalData, apiSummary: String, onRoute: (String
         SettingsRow("API connection", apiSummary) { onRoute("API connection") }
         Spacer(Modifier.height(8.dp))
         SettingsRow("Permissions", onClick = onSetup)
+    }
+}
+/** "Write notes": the provider or Off (only the provider route sends transcript text), and the recording notice with Reset. */
+@Composable
+private fun NotesSettings(settings: Settings, provider: String?, onSettings: (Settings) -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp)) {
+        // One toggle node: TalkBack reads "Write notes", the route and the switch state.
+        Row(Modifier.toggleable(settings.notesRoute == "provider", enabled = provider != null || settings.notesRoute == "provider", role = Role.Switch) {
+            onSettings(settings.copy(notesRoute = if (it) "provider" else "off"))
+        }, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Write notes", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp)
+                Text(NotesModel.routeLabel(settings, provider), color = Muted, fontSize = 15.sp, lineHeight = 20.sp)
+            }
+            Switch(settings.notesRoute == "provider", null, enabled = provider != null || settings.notesRoute == "provider")
+        }
+        Text(provider?.let { "Sends the transcript text to $it. Audio stays on this phone." } ?: "Add an AI provider in API connection to write notes. Audio stays on this phone.",
+            color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Recording notice", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp)
+            Text(settings.notesAcknowledgedAt?.let { "Accepted on " + SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(it)) } ?: "Asked before your first note",
+                color = Muted, fontSize = 15.sp, lineHeight = 20.sp)
+        }
+        if (settings.notesAcknowledgedAt != null) TextButton(onClick = { onSettings(settings.copy(notesAcknowledgedAt = null)) }) { Text("Reset") }
     }
 }
 @Composable
