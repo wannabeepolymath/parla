@@ -44,7 +44,7 @@ public enum NoteGenerator {
     }
 
     /// Lines in order; a window closes when the next rendered line would take the user text past `bytes`.
-    /// A line is never split. A single line over the budget is cut, at a character boundary, for the prompt only.
+    /// A line is never split. A single line over the budget is cut, at a Unicode scalar boundary, for the prompt only.
     public static func windows(_ transcript: NoteTranscript, bytes: Int) -> [[NoteTranscript.Line]] {
         var windows: [[NoteTranscript.Line]] = [], current: [NoteTranscript.Line] = [], used = 0
         for line in transcript.lines {
@@ -63,13 +63,13 @@ public enum NoteGenerator {
 
     private static func truncated(_ line: NoteTranscript.Line, to bytes: Int, speakers: [String]) -> NoteTranscript.Line {
         let empty = NoteTranscript.Line(id: line.id, track: line.track, start: line.start, end: line.end, text: "", audio: line.audio, offset: line.offset)
-        var room = bytes - render(empty, speakers: speakers).utf8.count, text = ""
-        for character in line.text {
-            room -= character.utf8.count
+        var room = bytes - render(empty, speakers: speakers).utf8.count, text = String.UnicodeScalarView()
+        for scalar in line.text.unicodeScalars {
+            room -= scalar.utf8.count
             if room < 0 { break }
-            text.append(character)
+            text.append(scalar)
         }
-        return NoteTranscript.Line(id: line.id, track: line.track, start: line.start, end: line.end, text: text, audio: line.audio, offset: line.offset)
+        return NoteTranscript.Line(id: line.id, track: line.track, start: line.start, end: line.end, text: String(text), audio: line.audio, offset: line.offset)
     }
 
     /// The kinds the model may choose: only `fixedKind` when it names one of `kinds`.
@@ -125,7 +125,7 @@ public enum NoteGenerator {
         }
         guard let root = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { throw Failure.notJSON }
         let kind = resolveKind(root["kind"], kinds, fixedKind)
-        let title = String(withoutControls(root["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        let title = prefix(withoutControls(root["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), utf16: 80)
         var kept: [String: [NoteDocument.Item]] = [:], dropped = 0
         for case let section as [String: Any] in root["sections"] as? [Any] ?? [] {
             let items = section["items"] as? [Any] ?? []
@@ -145,7 +145,7 @@ public enum NoteGenerator {
     private static func item(_ raw: Any, type: String, valid: Set<Int>, lineText: [Int: String], speakers: [String]) -> NoteDocument.Item? {
         guard let object = raw as? [String: Any], object["type"] as? String == type,
               let text = (object["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              (1...400).contains(text.count), withoutControls(text) == text,
+              (1...400).contains(text.utf16.count), withoutControls(text) == text,
               let rawLines = object["lines"] as? [Any], (1...8).contains(rawLines.count) else { return nil }
         let lines = rawLines.compactMap(integer)
         guard lines.count == rawLines.count, lines.allSatisfy(valid.contains) else { return nil }
@@ -154,7 +154,7 @@ public enum NoteGenerator {
         if let name = owner, name.isEmpty || !(speakers.contains(name) || cited.contains { $0.range(of: name, options: .caseInsensitive) != nil }) {
             owner = nil // rule 6
         }
-        let due = (object["due"] as? String).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)) } // rule 7
+        let due = (object["due"] as? String).map { prefix($0.trimmingCharacters(in: .whitespacesAndNewlines), utf16: 40) } // rule 7
         if type == "quote" { // rule 8
             let quote = normalized(text)
             guard !quote.isEmpty, normalized(cited.joined(separator: " ")).contains(quote) else { return nil }
@@ -162,10 +162,27 @@ public enum NoteGenerator {
         return NoteDocument.Item(type: type, text: text, owner: owner, due: due?.isEmpty == false ? due : nil, lines: lines)
     }
 
-    /// A JSON integer; booleans, strings and fractions are not line numbers.
+    /// A JSON integer literal that fits Int, read without conversion. JSONSerialization keeps an integer
+    /// literal as an integer NSNumber; a fraction or exponent (even 1.0 or 1e0) arrives as a double or
+    /// NSDecimalNumber and is rejected, never rounded. Booleans and strings are not line numbers either.
     private static func integer(_ value: Any) -> Int? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-        return Int(exactly: number.doubleValue)
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), !(number is NSDecimalNumber) else { return nil }
+        switch String(cString: number.objCType) {
+        case "c", "s", "i", "l", "q": return number.intValue
+        case "C", "S", "I", "L", "Q": return Int(exactly: number.uint64Value)
+        default: return nil
+        }
+    }
+
+    /// At most `limit` UTF-16 code units, never splitting a surrogate pair: the unit the shared fixture pins.
+    static func prefix(_ s: String, utf16 limit: Int) -> String {
+        var used = 0, kept = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars {
+            used += scalar.utf16.count
+            if used > limit { break }
+            kept.append(scalar)
+        }
+        return String(kept)
     }
 
     private static func withoutControls(_ s: String) -> String {
@@ -184,7 +201,7 @@ public enum NoteGenerator {
     public static func generate(transcript: NoteTranscript, kinds: [NoteKind], fixedKind: String?, windowBytes: Int, route: String,
                                 modelName: String, now: Int64, model: NoteModel) async throws -> NoteDocument {
         let whole = transcript.lines.map(\.text).joined(separator: " ")
-        if whole.count < shortTranscriptCharacters {
+        if whole.utf16.count < shortTranscriptCharacters {
             let sections = transcript.lines.isEmpty ? [] : [NoteDocument.Section(id: "thought", items: [
                 .init(type: "prose", text: whole, owner: nil, due: nil, lines: transcript.lines.map(\.id))])]
             return NoteDocument(kind: "quickThought", title: "", sections: sections, route: route, model: "", generatedAt: now,

@@ -34,7 +34,7 @@ public struct NoteDocument: Codable, Equatable, Sendable {
         public init(start: Int64, end: Int64) { self.start = start; self.end = end }
     }
     public let kind: String, title: String, sections: [Section]
-    public let route: String, model: String, generatedAt: Int64
+    public let route: String, model: String, generatedAt: Int64 // wall clock, nanoseconds since 1970, like NoteRecord.created
     public let dropped: Int, incompleteWindows: [MissingWindow]
     public init(kind: String, title: String, sections: [Section], route: String, model: String, generatedAt: Int64,
                 dropped: Int, incompleteWindows: [MissingWindow]) {

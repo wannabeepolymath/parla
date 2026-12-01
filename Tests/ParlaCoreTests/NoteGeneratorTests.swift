@@ -19,10 +19,11 @@ final class NoteGeneratorTests: XCTestCase {
     }
     struct Fixture: Decodable { let version: Int, parseCases: [Case] }
 
-    static let fixture: Fixture = {
+    static let fixtureData: Data = {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        return try! JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("fixtures/notes-v1.json")))
+        return try! Data(contentsOf: root.appendingPathComponent("fixtures/notes-v1.json"))
     }()
+    static let fixture = try! JSONDecoder().decode(Fixture.self, from: fixtureData)
 
     func fixtureCase(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws -> Case {
         try XCTUnwrap(Self.fixture.parseCases.first { $0.name == name }, "no fixture case \(name)", file: file, line: line)
@@ -68,6 +69,7 @@ final class NoteGeneratorTests: XCTestCase {
         try check("windows: two lines fill the budget exactly")
         try check("windows: one byte less closes each window after one line")
         try check("windows: single track, a line over the budget is truncated, minutes pass 59")
+        try check("windows: non-ASCII, budgets count UTF-8 bytes and a cut falls on a Unicode scalar boundary")
         let t = transcript((1...40).map { "line number \($0) " + String(repeating: "é", count: $0 % 7) })
         for budget in [30, 64, 100, 333] {
             let windows = G.windows(t, bytes: budget)
@@ -77,7 +79,7 @@ final class NoteGeneratorTests: XCTestCase {
                 let text = w.map { G.render($0, speakers: t.speakers) }.joined(separator: "\n")
                 XCTAssertLessThanOrEqual(text.utf8.count, budget)
                 if w.count == 1, let original = t.lines.first(where: { $0.id == w[0].id }) {
-                    XCTAssertTrue(original.text.hasPrefix(w[0].text))
+                    XCTAssertTrue(original.text.unicodeScalars.starts(with: w[0].text.unicodeScalars))
                 } else {
                     XCTAssertEqual(w.map(\.text), w.map { l in t.lines.first { $0.id == l.id }!.text })
                 }
@@ -132,6 +134,30 @@ final class NoteGeneratorTests: XCTestCase {
         try check("a kind that is not a string uses fixedKind; long title and due are cut")
         try check("missing sections is an empty note, not an error")
     }
+    func testParseRejectsCitationsThatAreNotIntegerLiterals() throws {
+        try check("citations must be integer literals: fractions, exponents and out-of-range numbers are dropped, not rounded")
+    }
+    func testQuoteCitationOrderAndPunctuationOnlyQuote() throws {
+        try check("quote: cited lines are joined in ascending line order, whatever order they were cited in")
+        try check("quote: a quote that is only punctuation is dropped")
+    }
+    func testNonASCIILengthsCountUTF16Units() throws {
+        try check("non-ASCII: text, title and due count UTF-16 code units and a cut never splits a surrogate pair")
+        XCTAssertEqual(G.prefix("ab\u{1F600}", utf16: 3), "ab")
+        XCTAssertEqual(G.prefix("ab\u{1F600}", utf16: 4), "ab\u{1F600}")
+    }
+
+    /// The fixture's `notes` is one complete notes.json; it decodes and re-encodes to the same JSON.
+    func testNotesExampleRoundTrips() throws {
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.fixtureData) as? [String: Any])
+        let example = try XCTUnwrap(root["notes"] as? NSDictionary)
+        let doc = try JSONDecoder().decode(NoteDocument.self, from: JSONSerialization.data(withJSONObject: example))
+        XCTAssertEqual(doc.incompleteWindows, [.init(start: 600_000, end: 660_000)])
+        XCTAssertNil(doc.sections.first?.items.first?.owner); XCTAssertEqual(doc.sections.last?.items.first?.owner, "Priya")
+        for item in doc.sections.flatMap(\.items) { XCTAssertEqual(item.id, NoteDocument.Item.id(type: item.type, text: item.text)) }
+        let reencoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(doc)) as? NSDictionary)
+        XCTAssertEqual(reencoded, example)
+    }
 
     // MARK: generate (the model is a stub)
 
@@ -181,6 +207,35 @@ final class NoteGeneratorTests: XCTestCase {
         XCTAssertEqual(stub.calls.map { Self.firstLine($0.user) }, [1, 1, 2, 2, 3])
         XCTAssertEqual(doc.incompleteWindows, [.init(start: t.lines[1].start, end: t.lines[1].end)])
         XCTAssertEqual(doc.sections.first?.items.map(\.text), ["Point 1", "Point 3"])
+    }
+
+    func testFirstWindowFailingTwiceLetsALaterWindowDecideKindAndTitle() async throws {
+        let kinds = NoteKind.all + [interview]
+        let t = longTranscript(3)
+        let stub = Stub { _, user, _ in
+            let id = Self.firstLine(user)
+            if id == 1 { struct Down: Error {}; throw Down() }
+            return #"{"kind":"\#(id == 2 ? "interview" : "meeting")","title":"Window \#(id)","sections":[{"id":"summary","items":[{"type":"prose","text":"Part \#(id)","lines":[\#(id)]}]}]}"#
+        }
+        let doc = try await G.generate(transcript: t, kinds: kinds, fixedKind: nil, windowBytes: Self.oneLineWindow, route: "provider",
+                                       modelName: "m", now: 7, model: stub.model)
+        let windows = G.windows(t, bytes: Self.oneLineWindow)
+        XCTAssertEqual(stub.calls.map { Self.firstLine($0.user) }, [1, 1, 2, 3])
+        let open = { (i: Int) in G.prompt(lines: windows[i], speakers: t.speakers, kinds: kinds, fixedKind: nil).system }
+        XCTAssertEqual(stub.calls.map(\.system), [open(0), open(0), open(1),
+                                                  G.prompt(lines: windows[2], speakers: t.speakers, kinds: kinds, fixedKind: "interview").system])
+        XCTAssertEqual(doc.kind, "interview"); XCTAssertEqual(doc.title, "Window 2")
+        XCTAssertEqual(doc.sections, [.init(id: "summary", items: [
+            .init(type: "prose", text: "Part 2", owner: nil, due: nil, lines: [2]), .init(type: "prose", text: "Part 3", owner: nil, due: nil, lines: [3])])])
+        XCTAssertEqual(doc.incompleteWindows, [.init(start: t.lines[0].start, end: t.lines[0].end)])
+    }
+
+    func testShortTranscriptLimitCountsUTF16Units() async throws {
+        let stub = Stub { _, _, _ in Self.point("Point", lines: [1]) }
+        _ = try await generate(transcript([String(repeating: "\u{1F600}", count: 99)]), stub: stub) // 198 units
+        XCTAssertEqual(stub.calls.count, 0)
+        _ = try await generate(transcript([String(repeating: "\u{1F600}", count: 100)]), stub: stub) // 200 units, 100 characters
+        XCTAssertEqual(stub.calls.count, 1)
     }
 
     func testAllWindowsFailingThrowsNoNotes() async throws {
