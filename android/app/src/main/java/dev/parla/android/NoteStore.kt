@@ -42,8 +42,13 @@ internal data class NoteRecord(
     }
 }
 
+/**
+ * One chunk's recognition, kept beside its `transcribed` flag (iOS `NoteCapture.Heard`). [cues] are 10 ms ticks from the chunk's first
+ * sample; text alone becomes one line. No text and no cues is silence; [lost] is a failure the transcript shows as a gap.
+ */
+internal data class NoteHeard(val text: String?, val cues: List<Cue>?, val lost: Boolean = false)
 /** `audio/NNNNN.wav`: 16 kHz mono PCM16, sealed every 30 seconds or when capture pauses. Times are ms from the recording start. */
-internal data class NoteChunk(val index: Int, val startMs: Long, val frames: Int, val transcribed: Boolean = false) {
+internal data class NoteChunk(val index: Int, val startMs: Long, val frames: Int, val transcribed: Boolean = false, val heard: NoteHeard? = null) {
     val file get() = String.format(Locale.ROOT, "%05d.wav", index)
     val endMs get() = startMs + frames * 1000L / WavRecorder.SAMPLE_RATE
 }
@@ -52,15 +57,22 @@ internal data class NoteGap(val startMs: Long, val endMs: Long?)
 /** `capture.json` (lane 10's shape): [state] is recording, stopped or interrupted. */
 internal data class NoteCapture(val state: String, val chunks: List<NoteChunk>, val gaps: List<NoteGap>) {
     fun encode(): String = JSONObject().put("state", state)
-        .put("chunks", JSONArray(chunks.map { JSONObject().put("index", it.index).put("startMs", it.startMs).put("frames", it.frames).put("transcribed", it.transcribed) }))
+        .put("chunks", JSONArray(chunks.map { JSONObject().put("index", it.index).put("startMs", it.startMs).put("frames", it.frames).put("transcribed", it.transcribed)
+            .putOpt("heard", it.heard?.let { h -> JSONObject().putOpt("text", h.text).put("lost", h.lost)
+                .putOpt("cues", h.cues?.let { cues -> JSONArray(cues.map { c -> JSONObject().put("start", c.start).put("end", c.end).put("text", c.text) }) }) }) }))
         .put("gaps", JSONArray(gaps.map { JSONObject().put("startMs", it.startMs).putOpt("endMs", it.endMs) })).toString()
     companion object {
         const val RECORDING = "recording"; const val STOPPED = "stopped"; const val INTERRUPTED = "interrupted"
         fun decode(json: String): NoteCapture {
             val o = JSONObject(json)
-            val chunks = o.getJSONArray("chunks").let { a -> (0 until a.length()).map { a.getJSONObject(it).let { c -> NoteChunk(c.getInt("index"), c.getLong("startMs"), c.getInt("frames"), c.getBoolean("transcribed")) } } }
+            val chunks = o.getJSONArray("chunks").let { a -> (0 until a.length()).map { a.getJSONObject(it).let { c -> NoteChunk(c.getInt("index"), c.getLong("startMs"), c.getInt("frames"), c.getBoolean("transcribed"), heard(c.optJSONObject("heard"))) } } }
             val gaps = o.getJSONArray("gaps").let { a -> (0 until a.length()).map { a.getJSONObject(it).let { g -> NoteGap(g.getLong("startMs"), if (g.isNull("endMs")) null else g.getLong("endMs")) } } }
             return NoteCapture(o.getString("state").also { require(it in setOf(RECORDING, STOPPED, INTERRUPTED)) }, chunks, gaps)
+        }
+        private fun heard(h: JSONObject?) = h?.let {
+            NoteHeard(if (it.isNull("text")) null else it.getString("text"),
+                it.optJSONArray("cues")?.let { a -> (0 until a.length()).map { i -> a.getJSONObject(i).let { c -> Cue(c.getString("text"), c.getLong("start"), c.getLong("end")) } } },
+                it.getBoolean("lost"))
         }
     }
 }
@@ -128,7 +140,22 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
     @Synchronized fun readTranscript(id: UUID): ByteArray? = read(existing(id), "transcript.json", TRANSCRIPT_BYTES)
     @Synchronized fun writeTranscript(id: UUID, data: ByteArray) = write(existing(id), "transcript.json", data, TRANSCRIPT_BYTES)
     @Synchronized fun readCapture(id: UUID): NoteCapture? = read(existing(id), "capture.json", CAPTURE_BYTES)?.let { NoteCapture.decode(it.toString(Charsets.UTF_8)) }
-    @Synchronized fun writeCapture(id: UUID, capture: NoteCapture) = write(existing(id), "capture.json", capture.encode().toByteArray(), CAPTURE_BYTES)
+    /** The recorder publishes chunks from memory; a chunk already marked on disk (same index, start and length) keeps its mark and result. */
+    @Synchronized fun writeCapture(id: UUID, capture: NoteCapture) {
+        val marked = runCatching { readCapture(id) }.getOrNull()?.chunks.orEmpty().filter { it.transcribed }.associateBy { it.index }
+        val kept = capture.chunks.map { c -> marked[c.index]?.takeIf { it.startMs == c.startMs && it.frames == c.frames }?.let { c.copy(transcribed = true, heard = it.heard) } ?: c }
+        write(existing(id), "capture.json", capture.copy(chunks = kept).encode().toByteArray(), CAPTURE_BYTES)
+    }
+    /** Lane 13: one chunk's result, read, changed and written under the store lock so it never drops a chunk the recorder just listed. False when the chunk is not listed. */
+    @Synchronized fun markTranscribed(id: UUID, index: Int, heard: NoteHeard): Boolean {
+        val capture = readCapture(id) ?: return false
+        if (capture.chunks.none { it.index == index }) return false
+        val marked = capture.copy(chunks = capture.chunks.map { if (it.index == index) it.copy(transcribed = true, heard = heard) else it })
+        write(existing(id), "capture.json", marked.encode().toByteArray(), CAPTURE_BYTES)
+        return true
+    }
+    /** A sealed chunk's WAV bytes; null when it is not on disk (not written yet, or its audio expired). */
+    @Synchronized fun readChunk(id: UUID, chunk: NoteChunk): ByteArray? = audio(id)?.let { read(it, chunk.file, 44 + CHUNK_BYTES.toInt()) }
 
     @Synchronized fun readNotes(id: UUID): ByteArray? = existing(id).let { settle(it); read(it, NOTES, NOTES_BYTES) }
 
@@ -251,7 +278,7 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
         const val RECORD_BYTES = 65_536
         const val TRANSCRIPT_BYTES = 2_097_152
         const val NOTES_BYTES = 524_288
-        const val CAPTURE_BYTES = 262_144
+        const val CAPTURE_BYTES = 2_097_152 // each chunk's text and cues live here (four hours is about 0.5 MB)
         const val AUDIO_RETENTION_MS = 7 * 86_400_000L
         private const val MAX_ENTRIES = 10_000
         private const val CHUNK_BYTES = NoteRecorder.CHUNK_FRAMES * 2L

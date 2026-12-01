@@ -83,11 +83,23 @@ internal class LocalSpeech(private val native: SpeechNative = WhisperJni, privat
             raw = { payload -> NativeSegments.parse(payload, samples.size).also { cues = it.cues }.raw }) { WavInput.admit(samples, "This file is too short or silent. Use at least 0.4 seconds of speech."); samples }
         return TimedTranscript(text, samples.size, cues)
     }
+    /**
+     * One note chunk (lane 13). Silence, by [WavInput.admit]'s rule, never reaches native code; it and an empty result are no speech (null).
+     * A multilingual model with language auto can't time audio, so it takes the untimed pass: one line per chunk (`cues` null).
+     */
+    suspend fun transcribeChunk(samples: FloatArray, model: File, catalog: SpeechModel, words: List<String>, language: String): TimedTranscript? {
+        if (runCatching { WavInput.admit(samples) }.isFailure) return null
+        var cues: List<Cue>? = null
+        val text = if (SpeechLanguagePolicy.language(catalog, language) == "auto") recognize(model, catalog, words, language, {}, allowEmpty = true) { samples }
+            else recognize(model, catalog, words, language, {}, allowEmpty = true, run = native::recognizeTimed,
+                raw = { payload -> NativeSegments.parse(payload, samples.size).also { cues = it.cues }.raw }) { samples }
+        return text.takeIf { it.isNotEmpty() }?.let { TimedTranscript(it, samples.size, cues) }
+    }
     /** Recording preview: may be empty. [verify] once per session; the private model cannot change mid-recording without failing to load. */
     suspend fun draft(samples: FloatArray, model: File, catalog: SpeechModel, words: List<String>, language: String, verify: Boolean): String =
         recognize(model, catalog, words, language, {}, verify, draft = true) { samples }
     private suspend fun recognize(model: File, catalog: SpeechModel, words: List<String>, language: String, validate: () -> Unit,
-                                  verify: Boolean = true, draft: Boolean = false, timing: TimingSession? = null,
+                                  verify: Boolean = true, draft: Boolean = false, allowEmpty: Boolean = draft, timing: TimingSession? = null,
                                   run: (Long, ByteArray, FloatArray, ByteArray, ByteArray) -> ByteArray? = native::recognize,
                                   raw: (ByteArray) -> ByteArray = { it }, load: () -> FloatArray): String = suspendCancellableCoroutine { c ->
         val revoked = AtomicBoolean(false)
@@ -124,7 +136,7 @@ internal class LocalSpeech(private val native: SpeechNative = WhisperJni, privat
                 }
                 val text = bytes?.takeIf { !revoked.get() }?.let(raw)?.toString(Charsets.UTF_8)?.let(TextRules::stripNonSpeech).orEmpty().trim()
                 if(c.isActive && !revoked.get()) {
-                    if(text.isEmpty() && !draft) c.resumeWithException(IllegalStateException("No speech recognized. Try a longer recording closer to the microphone.")) else c.resume(text)
+                    if(text.isEmpty() && !allowEmpty) c.resumeWithException(IllegalStateException("No speech recognized. Try a longer recording closer to the microphone.")) else c.resume(text)
                 }
             } catch(t: Throwable) { if(c.isActive && !revoked.get()) c.resumeWithException(t) }
             finally { native.release(token) }

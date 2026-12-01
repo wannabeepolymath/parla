@@ -55,6 +55,8 @@ class ParlaService : Service() {
     private var capturedAnchor: EditorAnchor? = null
     private var noteRecorder: NoteRecorder? = null
     private var noteEntry: WorkerEntry? = null
+    // Lane 13: transcript and notes. Built lazily (its store is lazy too), so no disk work runs before a note's startForeground.
+    private val processor by lazy { NoteProcessor.create(this, scope, recording = { note.value.recording }, onIdle = { if (scope.isActive) mainExecutor.execute(::processingEnded) }) }
     // Only this service creates the kept original, so it owns its suspend-safe expiry (see OriginalCopyOwner.screenChanged).
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { OriginalCopy.screenChanged(intent.action == Intent.ACTION_SCREEN_OFF) }
@@ -71,7 +73,8 @@ class ParlaService : Service() {
         )
         registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }, RECEIVER_NOT_EXPORTED)
         OriginalCopy.interactive = getSystemService(android.os.PowerManager::class.java).isInteractive
-        scope.launch(Dispatchers.IO) { runCatching { NoteStore.get(this@ParlaService) } } // finalises notes a killed process left recording
+        // Finalises notes a killed process left recording, then finishes every stopped note that has no transcript or notes yet.
+        scope.launch(Dispatchers.IO) { runCatching { NoteStore.get(this@ParlaService) }; processor.resume() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -213,6 +216,7 @@ class ParlaService : Service() {
         }
         mutableNote.value = NoteState(recording = true, startedAt = SystemClock.elapsedRealtime())
         val recorder = NoteRecorder(lazy { NoteStore.get(this) }, AndroidNoteMicrophone(), SystemClock::elapsedRealtime, { noBackupFilesDir.usableSpace },
+            publish = { id, capture -> NoteStore.get(this).writeCapture(id, capture); processor.kick(id) }, // each seal: transcribe while recording
             onPart = { id -> mutableNote.update { it.copy(id = id, startedAt = SystemClock.elapsedRealtime(), message = NoteRecorder.CONTINUED) }; updateNotification() },
             onPaused = { paused -> mutableNote.update { it.copy(paused = paused, level = 0f) }; updateNotification() },
             onLevel = { level -> mutableNote.update { it.copy(level = level) } })
@@ -221,6 +225,7 @@ class ParlaService : Service() {
         // (the store's first use runs launch recovery, on the worker below). With the bubble armed, keep its type.
         try { noteForeground() }
         catch (_: Exception) { endNote(recorder, "Couldn't start recording. Open parla and try again."); return }
+        processor.cancelWrite() // the earlier note keeps its transcript and is written after this recording
         // HIDE or onDestroy can cancel the scope before the worker starts; then its finally never runs and the note would stay "recording".
         val entry = WorkerEntry()
         noteEntry = entry
@@ -244,11 +249,18 @@ class ParlaService : Service() {
     private fun endNote(recorder: NoteRecorder, message: String) {
         if (noteRecorder !== recorder) return
         noteRecorder = null
+        val id = note.value.id
         mutableNote.value = NoteState(message = message)
+        id?.let(processor::kick) // hand off to lane 13; the foreground stays until processing ends or cannot continue
+        if (bubble == null && !processor.busy) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() } else updateNotification()
+    }
+
+    private fun processingEnded() {
+        if (noteRecorder != null || processor.busy) return
         if (bubble == null) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() } else updateNotification()
     }
 
-    private fun stopIfIdle() { if (noteRecorder == null) stopSelf() }
+    private fun stopIfIdle() { if (noteRecorder == null && !processor.busy) stopSelf() }
 
     private fun beginRecording(command: Boolean = false) {
         if (!requireAccessibilityConsent() || busy()) return
@@ -425,6 +437,10 @@ class ParlaService : Service() {
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setSilent(true).setOnlyAlertOnce(true)
             .addAction(0, "Stop", pending(STOP_NOTE, 3)).build()
+        if (bubble == null && processor.busy) return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(dev.parla.android.R.drawable.ic_parla_mark).setContentTitle("Finishing your note")
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setOngoing(true).setSilent(true).setOnlyAlertOnce(true).build()
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(dev.parla.android.R.drawable.ic_parla_mark)
             .setContentTitle(if (state.phase == Phase.RECORDING) "parla is listening" else "parla dictation")
@@ -434,7 +450,7 @@ class ParlaService : Service() {
             .addAction(0, if (state.phase == Phase.RECORDING) "Finish" else "Cancel", pending(if (state.phase == Phase.RECORDING) STOP else CANCEL, 1))
             .addAction(0, "Stop parla", pending(HIDE, 2)).build()
     }
-    private fun updateNotification() { if (bubble != null || noteRecorder != null) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification()) }
+    private fun updateNotification() { if (bubble != null || noteRecorder != null || processor.busy) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification()) }
     override fun onBind(intent: Intent?) = null
     override fun onDestroy() {
         unregisterReceiver(screen)
