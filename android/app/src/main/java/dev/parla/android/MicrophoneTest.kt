@@ -85,12 +85,13 @@ internal class MicrophoneTest(context: Context) {
         clear()
         OriginalCopy.clear() // desktop: starting a microphone test clears the last original
         if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { value.value = MicTestView("Allow microphone access in parla setup, then try again."); return }
+        if(ParlaService.note.value.recording) { value.value = MicTestView(ParlaService.NOTE_RECORDING); return }
         if(ParlaService.status.value.phase.let { it == Phase.RECORDING || it == Phase.PROCESSING }) { value.value = MicTestView("Finish the current dictation first."); return }
         val stop = AtomicBoolean(false); stopRequested = stop
         value.value = MicTestView(MicTestPolicy.State.starting.message,capturing = true)
         job = scope.launch {
             previous?.join() // a restarted test waits until the old recorder is released
-            if(!MicrophoneOwner.acquire(coroutineContext.job)) { value.value = MicTestView("Finish the current dictation first."); return@launch }
+            if(!MicrophoneOwner.acquire(coroutineContext.job)) { value.value = MicTestView(ParlaService.microphoneBusy("Finish the current dictation first.")); return@launch }
             val captured = try { withContext(Dispatchers.IO) { capture(stop) } }
             catch(c: CancellationException) { throw c }
             catch(e: Exception) { value.value = MicTestView(e.message ?: "Couldn’t start the microphone. Check access and your device."); return@launch }

@@ -9,6 +9,9 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -89,6 +92,9 @@ private fun UUID.text() = toString().uppercase(Locale.ROOT)
  */
 internal class NoteStore(private val root: File, private val clock: () -> Long = System::currentTimeMillis) {
     private val notes by lazy { PrivateFiles(root) }
+    private val changed = MutableStateFlow(0)
+    /** Counts writes, so the notes screens read again when a note changes (lane 14). */
+    val changes = changed.asStateFlow()
 
     @Synchronized fun create(record: NoteRecord) {
         val folder = notes.file(record.id.text())
@@ -167,10 +173,31 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
         if (data.size > NOTES_BYTES) throw NoteStoreException(NoteStoreFailure.tooLarge)
         val files = existing(id); settle(files)
         val current = files.file(NOTES)
-        if (!keepPrevious || !files.exists(current)) return files.atomic(current, data)
+        if (!keepPrevious || !files.exists(current)) return files.atomic(current, data).also { changed.update { it + 1 } }
         files.atomic(files.file(NEXT), data)
         files.publish(current, files.file(PREVIOUS))
         files.publish(files.file(NEXT), current)
+        changed.update { it + 1 }
+    }
+
+    @Synchronized fun hasPreviousNotes(id: UUID): Boolean = existing(id).let { settle(it); it.exists(it.file(PREVIOUS)) }
+
+    /** "Restore previous", single use: notes.previous.json replaces notes.json in one rename. False when there is none. */
+    @Synchronized fun takePreviousNotes(id: UUID): Boolean {
+        val files = existing(id); settle(files)
+        if (!files.exists(files.file(PREVIOUS))) return false
+        files.publish(files.file(PREVIOUS), files.file(NOTES)); changed.update { it + 1 }
+        return true
+    }
+
+    /** Lane 07's chunk Retry: lost chunks whose audio is still on disk are transcribed again. False when there is none. */
+    @Synchronized fun retryLostChunks(id: UUID): Boolean {
+        val capture = readCapture(id) ?: return false
+        val wavs = audioChunks(id).toSet()
+        val retried = capture.chunks.map { if (it.heard?.lost == true && it.file in wavs) it.copy(transcribed = false, heard = null) else it }
+        if (retried == capture.chunks) return false
+        write(existing(id), "capture.json", capture.copy(chunks = retried).encode().toByteArray(), CAPTURE_BYTES)
+        return true
     }
 
     /** Swaps notes.json and notes.previous.json; false when there is no previous file. */
@@ -197,6 +224,7 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
         removeAudio(id)
         files.names(MAX_ENTRIES).forEach { files.remove(files.file(it)) }
         Files.delete(files.root.toPath())
+        changed.update { it + 1 }
     }
 
     /**
@@ -272,6 +300,7 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
     private fun write(files: PrivateFiles, name: String, data: ByteArray, cap: Int) {
         if (data.size > cap) throw NoteStoreException(NoteStoreFailure.tooLarge)
         files.atomic(files.file(name), data)
+        changed.update { it + 1 }
     }
 
     companion object {
