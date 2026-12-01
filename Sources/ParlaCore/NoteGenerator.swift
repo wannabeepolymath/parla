@@ -76,7 +76,7 @@ public enum NoteGenerator {
         \(choices.count == 1 ? "Write this kind of note:" : "Choose the kind of note that fits best:")
         \(kindText)
 
-        Item types: prose is one sentence of summary, at most three in a section; point is a short statement; task is something someone agreed to do; quote is words copied exactly from the cited lines; question is a question that was left open.
+        Item types: prose is one sentence of summary; a prose section has two or three of them, or fewer when the lines say little, never more than three; point is a short statement; task is something someone agreed to do; quote is words copied exactly from the cited lines; question is a question that was left open.
 
         Output shape:
         {"kind":"<kind id>","title":"<short title>","sections":[{"id":"<section id>","items":[{"type":"<the section's item type>","text":"<item>","lines":[<line numbers>]}]}]}

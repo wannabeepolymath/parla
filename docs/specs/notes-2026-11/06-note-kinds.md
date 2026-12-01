@@ -62,8 +62,10 @@ Section order is display order. The id is what the model returns and what `notes
 | Quick thought (`quickThought`) | Thought (`thought`, prose) · To do (`todo`, task) |
 | To-do list (`todo`) | Tasks (`tasks`, task) |
 
-A `prose` section holds at most three items. `Summary` is two or three sentences, each its own item
-so each has its own proof. The "Thought" and "Today" headings are not displayed; the prose opens the
+A `prose` section holds at most three items per window; this is a writing rule in the prompt, not a
+parse rule. A note built from several windows keeps every window's prose items (lane 05 merge), so a
+long recording's Summary can be longer than three sentences. Nothing is cut, because cutting would
+lose later windows. `Summary` is two or three sentences, each its own item so each has its own proof. The "Thought" and "Today" headings are not displayed; the prose opens the
 note.
 
 Each kind also has one sentence of guidance for the prompt, for example Appointment: "Copy
