@@ -40,7 +40,9 @@ struct NoteCapture: Codable, Equatable {
     func save(_ folder: URL) throws { try NoteFiles.write(JSONEncoder().encode(self), to: folder.appendingPathComponent("capture.json")) }
 }
 
-/// Crash-safe files for a note: a crash or power loss leaves the old file or the new one, never a torn one.
+/// Crash-safe files for a note: a process crash leaves the old file or the new one, never a torn one.
+// ponytail: fsync is process-crash durability, not power-loss (the disk cache may still hold it); F_FULLFSYNC on the
+// file and folder is the upgrade path, skipped because a full flush every 30 s costs battery on a phone that rarely loses power.
 enum NoteFiles {
     /// Writes beside `url`, syncs, renames into place, then syncs the folder so the new entry is on disk too.
     static func write(_ data: Data, to url: URL) throws {
@@ -265,6 +267,7 @@ enum NoteFiles {
             if capture.state == .recording {
                 var kept: [NoteCapture.Chunk] = []
                 for chunk in capture.chunks {
+                    // Only the canonical header: lane 10 never shipped, so no older chunk format exists to migrate.
                     if NoteFiles.sealedFrames(folder.appendingPathComponent("audio/\(chunk.name)")) == chunk.frames { kept.append(chunk) }
                     else { capture.gaps.append(.init(startMs: chunk.startMs, endMs: chunk.endMs)) }
                 }
@@ -287,9 +290,10 @@ enum NoteFiles {
 
     private func open(continuing: UUID?) throws -> UUID {
         let id = UUID()
-        try library.create(NoteRecord(id: id, created: Int64(Date().timeIntervalSince1970 * 1_000_000_000),
-                                      sources: [.init(label: "Microphone", kind: "microphone")], status: .recording, route: route,
-                                      audioKept: true, continues: continuing))
+        let record = NoteRecord(id: id, created: Int64(Date().timeIntervalSince1970 * 1_000_000_000),
+                                sources: [.init(label: "Microphone", kind: "microphone")], status: .recording, route: route,
+                                audioKept: true, continues: continuing)
+        try library.create(record)
         let folder = Self.folder(root, id)
         do {
             let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
@@ -297,8 +301,11 @@ enum NoteFiles {
             try FileManager.default.createDirectory(at: folder.appendingPathComponent("audio", isDirectory: true), withIntermediateDirectories: false, attributes: protection)
             var location = folder; var values = URLResourceValues(); values.isExcludedFromBackup = true
             try location.setResourceValues(values)
-            // The note folder and its audio/ entry are on disk before capture.json can list a chunk (the save syncs the folder).
+            // NoteLibrary.create (shared with the Mac) writes note.json without syncing; write it again durably here.
+            try NoteFiles.write(JSONEncoder().encode(record), to: folder.appendingPathComponent("note.json"))
+            // notes/ in the root, the note folder and its audio/ entry are on disk before capture.json can list a chunk.
             try NoteFiles.sync(root.appendingPathComponent("notes", isDirectory: true))
+            try NoteFiles.sync(root)
             try NoteCapture().save(folder)
         } catch { try? library.remove(id); throw error }
         current = id; origin = clock(); chunkStart = 0; buffer.removeAll(keepingCapacity: true)
@@ -329,7 +336,7 @@ enum NoteFiles {
     }
     /// Starts the source for a new generation; input from any earlier start is dropped.
     private func listen() throws {
-        generation += 1
+        generation += 1; unread = 0
         let mine = generation
         try source.start { [weak self] input in
             guard let self, self.generation == mine else { return }

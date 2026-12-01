@@ -93,6 +93,8 @@ import ParlaCore
             if id != recorder.current, capture.state != .recording {
                 active = id
                 await write(id, capture)
+                // Cancelled mid-write: the note stays pending, so a worker started by resume() finishes it.
+                guard !Task.isCancelled else { return false }
                 pending.removeAll { $0 == id }; return true
             }
         }

@@ -744,6 +744,16 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertEqual(manifest.gaps, [.init(startMs: 1_000, endMs: 1_100), .init(startMs: 2_100, endMs: 3_200)])
         XCTAssertEqual(try record(id).status, .transcribing)
     }
+    func testUnreadableCountStartsAgainWithTheNextRecording() async throws {
+        let notes = recorder()
+        _ = try await notes.start(route: "off")
+        for _ in 0..<11 { try XCTUnwrap(fake.deliver)(.unreadable(frames: 1_600)) }
+        XCTAssertFalse(notes.recording, "Stopped for unreadable audio")
+        let id = try await notes.start(route: "off")
+        try XCTUnwrap(fake.deliver)(.unreadable(frames: 1_600))
+        XCTAssertTrue(notes.recording, "The last recording's unreadable audio does not count against this one")
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 0, endMs: 100)])
+    }
     func testRouteRestartWithStaleSamplesQueued() async throws {
         let notes = recorder()
         let id = try await notes.start(route: "off")
@@ -862,7 +872,7 @@ final class NotesHomeTests: XCTestCase {
         var ms: Int64 = 0, cool = true, text: String?, reply = "", settings = Settings()
         var acquired = 0, inFlight = 0, most = 0, writers = 0, begun = 0, ended = 0
         var calls: [Int] = []
-        var expire: (() -> Void)?, onRecognize: (() -> Void)?
+        var expire: (() -> Void)?, onRecognize: (() -> Void)?, onGenerate: (@MainActor () -> Void)?
     }
     private final class Keys: CredentialBackend {
         var reads = 0
@@ -899,7 +909,10 @@ final class NotesHomeTests: XCTestCase {
                     return .init(text: fake.text ?? "heard \(samples.count)", cues: nil)
                 }
             },
-            writer: { _ in fake.writers += 1; return .init(model: { _, _ in fake.reply }, name: "fake", windowBytes: NoteGenerator.onDeviceWindowBytes) },
+            writer: { _ in fake.writers += 1; return .init(model: { _, _ in
+                await MainActor.run { let hook = fake.onGenerate; fake.onGenerate = nil; hook?() }
+                return fake.reply
+            }, name: "fake", windowBytes: NoteGenerator.onDeviceWindowBytes) },
             mayTranscribe: { fake.cool },
             background: ProcessingBackgroundTime(begin: { expiration in fake.begun += 1; fake.expire = { expiration() }; return UIBackgroundTaskIdentifier(rawValue: 7) },
                                                  finish: { _ in fake.ended += 1 }))
@@ -989,6 +1002,20 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertEqual(try library.load(id).status, .ready, "The resume was not lost")
         XCTAssertEqual(try transcript(id)?.lines.count, 2)
         XCTAssertEqual(fake.begun, 2); XCTAssertEqual(fake.ended, 2); XCTAssertNil(processor.active)
+    }
+    func testResumeWhileWritingIsCancelledFinishesTheNote() async throws {
+        let (recorder, processor) = pair()
+        fake.text = Self.long; fake.reply = Self.meeting; fake.settings.notesRoute = "onDevice"
+        let id = try await recorder.start(route: "onDevice")
+        recorder.append(speech(16_000))
+        var during: NoteRecord.Status?
+        // Background time runs out while notes are generated, and the app comes back before that worker exits.
+        fake.onGenerate = { [fake] in during = try? self.library.load(id).status; fake.expire?(); processor.resume() }
+        recorder.stop()
+        await processor.drain()
+        XCTAssertEqual(during, .writing)
+        XCTAssertEqual(try library.load(id).status, .ready, "The resume was not lost")
+        XCTAssertEqual(try notes(id)?.kind, "meeting"); XCTAssertNil(processor.active)
     }
     func testAppleSpeechChunkBecomesOneLine() async throws {
         XCTAssertEqual(NoteProcessor.heard(text: "  hello there ", cues: nil), .init(text: "hello there", cues: nil))
