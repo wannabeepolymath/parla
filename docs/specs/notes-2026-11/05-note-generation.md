@@ -97,7 +97,7 @@ public enum NoteGenerator {
 
 Lines are taken in order. A window closes when adding the next line's rendered form would pass the
 byte budget. A line is never split. A single line larger than the budget is truncated to the budget
-at a character boundary for the prompt only.
+at a Unicode code point boundary (UTF-8 bytes) for the prompt only.
 
 ### Prompt
 
@@ -124,6 +124,12 @@ Model output:
 ```
 
 ### Parse and validate
+
+Counting unit: every "characters" limit in this lane (short transcript, title, text, due) counts
+UTF-16 code units, the same as Kotlin `String.length`, and a cut never splits a surrogate pair.
+Window budgets count UTF-8 bytes. Line numbers in `lines` must be exact JSON integers; a fraction or
+exponent form drops the item. A number too large to parse fails the whole response (`notJSON`),
+which the window retry handles.
 
 1. Trim. If the text is wrapped in one Markdown code fence, strip it. Parse as JSON. Not an object
    → throw `Failure.notJSON`.
