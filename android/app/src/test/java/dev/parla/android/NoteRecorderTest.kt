@@ -105,22 +105,68 @@ class NoteRecorderTest {
         assertEquals(NoteRecorder.CHUNK_FRAMES, samples(id, 1).size)
     }
 
-    @Test fun recoveryAddsASealedChunkTheManifestNeverListed() {
+    @Test fun recoveryDropsListedChunksWithoutASealedWav() {
         val id = notes.begin("off", null)
         notes.writeChunk(id, 1, ShortArray(NoteRecorder.CHUNK_FRAMES) { 700 }, NoteRecorder.CHUNK_FRAMES)
-        notes.writeCapture(id, NoteCapture("recording", listOf(NoteChunk(1, 0, NoteRecorder.CHUNK_FRAMES)), emptyList()))
-        // Chunk 2 was published; the process died before capture.json listed it. Chunk 3 is not a sealed chunk.
-        notes.writeChunk(id, 2, ShortArray(16_000) { 700 }, 16_000)
+        // Chunk 2's header does not match its size, chunk 3 is all zeros, chunk 4 was never written.
         val audio = File(temporary.root, "notes/${id.toString().uppercase()}/audio")
-        File(audio, "00003.wav").writeBytes(WavHeader.create(64_000) + ByteArray(100))
-        File(audio, "00004.wav").writeBytes(ByteArray(44 + 32_000))
+        File(audio, "00002.wav").writeBytes(WavHeader.create(64_000) + ByteArray(100))
+        File(audio, "00003.wav").writeBytes(ByteArray(44 + 32_000))
+        val listed = listOf(NoteChunk(1, 0, NoteRecorder.CHUNK_FRAMES), NoteChunk(2, 30_000, 50), NoteChunk(3, 30_000, 16_000), NoteChunk(4, 31_000, 16_000))
+        notes.writeCapture(id, NoteCapture("recording", listed, emptyList()))
         NoteStore(File(temporary.root, "notes")).recover()
         val capture = notes.readCapture(id)!!
         assertEquals("interrupted", capture.state)
-        assertEquals(listOf(NoteChunk(1, 0, NoteRecorder.CHUNK_FRAMES), NoteChunk(2, 30_000, 16_000)), capture.chunks)
-        assertEquals(listOf(NoteGap(31_000, null)), capture.gaps)
+        assertEquals(listOf(NoteChunk(1, 0, NoteRecorder.CHUNK_FRAMES)), capture.chunks)
+        assertEquals(listOf(NoteGap(30_000, null)), capture.gaps)
+        assertEquals(30_000L, notes.load(id).durationMs)
+    }
+
+    /** 1 s of audio, a 60 s pause, 0.5 s more; [crash] makes every capture.json write fail from its condition on, as a dead process. */
+    private fun pausedNote(crash: (UUID, NoteCapture) -> Boolean): UUID {
+        val clock = longArrayOf(0)
+        lateinit var r: NoteRecorder
+        val mic = FakeMic(clock, listOf(16_000, NoteMicrophone.SILENCED, 8_000)) { r.stop() }
+        val pausing = object : NoteMicrophone by mic {
+            override fun read(buffer: ShortArray) = mic.read(buffer).also { if (it == NoteMicrophone.SILENCED) clock[0] += 59_000 }
+        }
+        var dead = false
+        r = NoteRecorder(lazyOf(notes), pausing, { clock[0] }, { Long.MAX_VALUE }, retryMs = 0, publish = { id, capture ->
+            if (dead || crash(id, capture)) { dead = true; throw java.io.IOException("process died") }
+            notes.writeCapture(id, capture)
+        })
+        val id = notes.begin("off", null)
+        runCatching { runBlocking { r.record(id) } }
+        NoteStore(File(temporary.root, "notes")).recover()
+        return id
+    }
+
+    @Test fun crashAfterAResumedChunkKeepsItsTimeAndTheGap() {
+        // The process dies at the first capture.json write after chunk 2's WAV exists.
+        val id = pausedNote { id, _ -> File(temporary.root, "notes/${id.toString().uppercase()}/audio/00002.wav").exists() }
+        val capture = notes.readCapture(id)!!
+        assertEquals("interrupted", capture.state)
+        assertEquals(listOf(NoteChunk(1, 0, 16_000), NoteChunk(2, 61_000, 8_000)), capture.chunks)
+        assertEquals(listOf(NoteGap(1_000, 61_000), NoteGap(61_500, null)), capture.gaps)
         assertEquals(NoteStatus.saved, notes.load(id).status)
-        assertEquals(31_000L, notes.load(id).durationMs)
+        assertEquals(61_500L, notes.load(id).durationMs)
+        assertEquals(8_000, samples(id, 2).size)
+    }
+
+    @Test fun crashAfterAChunksEntryBeforeItsWavDropsOnlyThatEntry() {
+        // capture.json lists chunk 2; the process dies before its WAV is written.
+        val id = pausedNote { id, capture ->
+            if (capture.chunks.size == 2) notes.writeCapture(id, capture)
+            capture.chunks.size == 2
+        }
+        assertFalse(File(temporary.root, "notes/${id.toString().uppercase()}/audio/00002.wav").exists())
+        val capture = notes.readCapture(id)!!
+        assertEquals("interrupted", capture.state)
+        assertEquals(listOf(NoteChunk(1, 0, 16_000)), capture.chunks)
+        assertEquals(listOf(NoteGap(1_000, 61_000), NoteGap(61_000, null)), capture.gaps)
+        assertEquals(NoteStatus.saved, notes.load(id).status)
+        assertEquals(61_000L, notes.load(id).durationMs)
+        assertEquals(16_000, samples(id, 1).size)
     }
 
     @Test fun recoverySavesANoteLeftRecordingAfterFinalisingItsCapture() {

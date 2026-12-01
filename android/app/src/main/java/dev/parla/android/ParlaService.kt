@@ -23,6 +23,11 @@ internal suspend fun finishSession(cleanup: suspend () -> Unit, reset: () -> Uni
     try { withContext(NonCancellable + Dispatchers.IO) { cleanup() } } finally { reset() }
 }
 
+/** Dictation's entry guard: a job cancelled before [work] starts never runs its finally, so [unstarted] runs instead (on the completing thread). */
+internal fun CoroutineScope.launchGuarded(context: kotlin.coroutines.CoroutineContext, entered: java.util.concurrent.atomic.AtomicBoolean,
+                                          unstarted: () -> Unit, work: suspend CoroutineScope.() -> Unit): Job =
+    launch(context) { entered.set(true); work() }.apply { invokeOnCompletion { if (!entered.get()) unstarted() } }
+
 /** One foreground service owns the overlay and one cancellable session at a time. */
 class ParlaService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -38,6 +43,7 @@ class ParlaService : Service() {
     private var anchorOwner: ParlaAccessibilityService? = null
     private var capturedAnchor: EditorAnchor? = null
     private var noteRecorder: NoteRecorder? = null
+    private var noteEntered = java.util.concurrent.atomic.AtomicBoolean(true)
     // Only this service creates the kept original, so it owns its suspend-safe expiry (see OriginalCopyOwner.screenChanged).
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { OriginalCopy.screenChanged(intent.action == Intent.ACTION_SCREEN_OFF) }
@@ -204,7 +210,10 @@ class ParlaService : Service() {
         // (the store's first use runs launch recovery, on the worker below). With the bubble armed, keep its type.
         try { noteForeground() }
         catch (_: Exception) { endNote(recorder, "Couldn't start recording. Open parla and try again."); return }
-        scope.launch(Dispatchers.IO) {
+        // HIDE or onDestroy can cancel the scope before the worker starts; then its finally never runs and the note would stay "recording".
+        val entered = java.util.concurrent.atomic.AtomicBoolean(false)
+        noteEntered = entered
+        scope.launchGuarded(Dispatchers.IO, entered, unstarted = { mainExecutor.execute { endNote(recorder, "") } }) {
             var message = ""
             try {
                 check(MicrophoneOwner.acquire(coroutineContext.job)) { "Finish the current dictation or microphone test first." }
@@ -421,6 +430,8 @@ class ParlaService : Service() {
         OriginalCopy.clear() // nothing would observe screen-off any more
         cancelSession()
         scope.cancel()
+        // No worker running means no finally will end the note: clear it now, not when the completion's post lands.
+        noteRecorder?.let { if (!noteEntered.get()) endNote(it, "") }
         bubble?.close()
         bubble = null
         mutableArmed.value = false

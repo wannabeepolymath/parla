@@ -125,9 +125,11 @@ internal class NoteRecorder(
             if (filled == 0) return
             val sealed = NoteChunk((chunks.lastOrNull()?.index ?: 0) + 1, chunkStart, filled)
             try {
+                // Manifest first: its timing and gaps reach disk before the audio, so every WAV on disk has its true place.
+                // A crash between the two leaves an entry without a WAV, which recovery drops ([NoteStore.recover]).
+                publish(id, NoteCapture(NoteCapture.RECORDING, chunks + sealed, gaps.toList()))
                 store.writeChunk(id, sealed.index, chunk, filled)
                 filled = 0; chunks += sealed
-                publish(id, NoteCapture(NoteCapture.RECORDING, chunks.toList(), gaps.toList()))
             } catch (e: Exception) { throw IllegalStateException(WRITE_FAILED, e) }
         }
         fun finish(endMs: Long) {
