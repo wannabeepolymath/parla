@@ -180,6 +180,11 @@ import ParlaCore
     var onNoteChanged: ((UUID) -> Void)?
     /// Lane 04: transcribe each note after Stop. Off only in tests that pin the explicit Transcribe path.
     var automaticProcessing = true
+    /// Lane 07: who writes notes for a route. nil is production (`NoteModels`); tests inject a fake.
+    var noteModel: ((Settings) throws -> (model: NoteModel,name: String,windowBytes: Int))?
+    /// The queue's notes generation, cancelled with transcription so a recording never waits for a model.
+    private var notesTask: Task<NoteDocument,Error>?
+    private var regenerating: Set<UUID> = []
     var onNoteEvent: ((NoteEvent) -> Void)?
     func bind(_ dependencies: Dependencies) {
         guard self.dependencies == nil else { return }
@@ -624,7 +629,7 @@ import ParlaCore
             await self.recognition.settled(); return segments
         }
     }
-    func cancelTranscription() { batch?.revoke(); recognition.requestCancel(); owner?.cancelTranscription() }
+    func cancelTranscription() { batch?.revoke(); notesTask?.cancel(); recognition.requestCancel(); owner?.cancelTranscription() }
     func savedConfigurationChanged() {
         // Output review changes independently of the frozen microphone run.
         pageIntent = UUID(); owner?.revokeTextReads()
@@ -1064,13 +1069,30 @@ extension MeetingHubController {
             try await value.evaluateExpiry(deleteID:UUID()); self.armExpiry()
         }
     }
-    /// Re-queues from note.json `failedStep`; the queue runs it as soon as the controller is idle.
-    func retryNote(_ id: UUID) {
-        updateNote(id) {
-            guard $0.status == .failed else { return }
-            $0.status = $0.failedStep == "notes" ? .writing : .saved; $0.failure = nil
+    /// The Retry table (lane 07): `.saved` re-runs transcription then notes, `.writing` writes notes again from the
+    /// existing transcript, nil offers no Retry. No Retry replaces `notes.previous.json`.
+    static func retryStep(_ record: NoteRecord,transcript: NoteTranscript?,document: NoteDocument?) -> NoteRecord.Status? {
+        switch record.status {
+        case .failed: return record.failedStep == "notes" ? .writing : record.failedStep == "transcript" ? .saved : nil
+        // ponytail: a gap with an end is a lost chunk; capture losses look the same in transcript.json, and retrying
+        // them only re-runs a transcription that skips chunks without audio.
+        case .ready where transcript?.gaps.contains(where:{ $0.end != nil }) == true: return .saved
+        case .ready where document?.incompleteWindows.isEmpty == false: return .writing
+        default: return nil
         }
+    }
+    /// Re-queues by the Retry table; the queue runs it as soon as the controller is idle.
+    func retryNote(_ id: UUID) {
+        guard let d = dependencies,!regenerating.contains(id),let record = try? d.library.load(id),
+              let step = Self.retryStep(record,transcript:try? readTranscript(id,d),document:try? readNotes(id,d)) else { return }
+        updateNote(id) { $0.status = step; $0.failure = nil; $0.failedStep = nil }
         processQueue()
+    }
+    private func readTranscript(_ id: UUID,_ d: Dependencies) throws -> NoteTranscript? {
+        try d.library.readTranscript(id).map { try JSONDecoder().decode(NoteTranscript.self,from:$0) }
+    }
+    private func readNotes(_ id: UUID,_ d: Dependencies) throws -> NoteDocument? {
+        try d.library.readNotes(id).map { try JSONDecoder().decode(NoteDocument.self,from:$0) }
     }
     // MARK: Transcript (lane 04)
     private static let untranscribed = "This recording couldn't be transcribed."
@@ -1078,12 +1100,19 @@ extension MeetingHubController {
     /// `ready`, `failed` or, only when cancelled (a recording started, settings changed, quit), `saved` again.
     private func processQueue() {
         guard automaticProcessing,admits,idle,!busy,let d = dependencies,
-              let note = (try? d.library.list().notes)?.last(where:{ $0.status == .saved || $0.status == .transcribing })?.id,
-              updateNote(note,{ $0.status = .transcribing }) else { return } // a note that can't be marked is not retried in a loop
+              let next = (try? d.library.list().notes)?.last(where:{ [.saved,.transcribing,.writing].contains($0.status) }) else { return }
+        // Lane 07: a note left `.writing` (cancelled, quit, or Retry) needs only its transcript and the model.
+        let note = next.id, writing = next.status == .writing
+        guard updateNote(note,{ $0.status = writing ? .writing : .transcribing }) else { return } // a note that can't be marked is not retried in a loop
         let authority = MeetingRecognitionExecution.Authority(); batch = authority; activeNote = note
         launch(.transcription) { [weak self] in
             guard let self else { return }
-            do { try await self.transcribeNote(note,authority:authority,d) }
+            do {
+                if writing {
+                    guard let transcript = try self.readTranscript(note,d) else { throw MeetingSession.Failure.unavailable }
+                    try await self.writeNotes(note,transcript,authority:authority,d)
+                } else { try await self.transcribeNote(note,authority:authority,d) }
+            }
             catch where authority.current && self.admits {
                 self.updateNote(note) { $0.status = .failed; $0.failedStep = "transcript"; $0.failure = Self.untranscribed }
             } catch {}
@@ -1124,10 +1153,90 @@ extension MeetingHubController {
         let transcript = NoteTranscript.build(chunks:chunks,speakers:saved.selections.count > 1 ? ["You","Others"] : [],measuredGaps:[],approximate:true)
         try d.library.writeTranscript(note,JSONEncoder().encode(transcript))
         let unheard = !failed.isEmpty && texts.isEmpty // every chunk that had speech failed
-        updateNote(note) { // lane 07 inserts the notes step before .ready
-            $0.status = unheard ? .failed : .ready; $0.failedStep = unheard ? "transcript" : nil; $0.failure = unheard ? Self.untranscribed : nil
+        guard !unheard else {
+            updateNote(note) { $0.status = .failed; $0.failedStep = "transcript"; $0.failure = Self.untranscribed; Self.dateTitle(&$0) }
+            return
+        }
+        try await writeNotes(note,transcript,authority:authority,d)
+    }
+    // MARK: Notes (lane 07)
+    private static let notesFailed = "Notes couldn't be written."
+    /// A note with no title after processing is titled from its date.
+    private static func dateTitle(_ record: inout NoteRecord) {
+        if record.title.isEmpty,!record.titleEdited { record.title = NoteExport.dateTitle(record.created) }
+    }
+    /// After the transcript: notes unless the route is off or nothing was heard. A model failure keeps the transcript
+    /// and marks the note failed at "notes"; a cancel leaves it `.writing` for the queue.
+    private func writeNotes(_ note: UUID,_ transcript: NoteTranscript,authority: MeetingRecognitionExecution.Authority,_ d: Dependencies) async throws {
+        let settings = try d.settings()
+        guard settings.notesRoute != "off",!transcript.lines.isEmpty else {
+            updateNote(note) { $0.route = settings.notesRoute; $0.status = .ready; $0.failedStep = nil; $0.failure = nil; Self.dateTitle(&$0) }
+            return
+        }
+        guard let record = try? d.library.load(note),updateNote(note,{ $0.status = .writing; $0.route = settings.notesRoute }) else { return }
+        guard authority.current else { throw CancellationError() }
+        do {
+            let task = try generate(transcript,fixedKind:record.kindChosen,settings); notesTask = task
+            defer { if notesTask == task { notesTask = nil } }
+            let document = try await task.value
+            guard authority.current else { throw CancellationError() }
+            try d.library.writeNotes(note,JSONEncoder().encode(document),keepPrevious:false)
+            updateNote(note) { Self.adopt(document,into:&$0) }
+        } catch where authority.current && !(error is CancellationError) {
+            updateNote(note) { $0.status = .failed; $0.failedStep = "notes"; $0.failure = Self.notesFailed; Self.dateTitle(&$0) }
         }
     }
+    private static func adopt(_ document: NoteDocument,into record: inout NoteRecord) {
+        record.kind = document.kind; record.status = .ready; record.failedStep = nil; record.failure = nil
+        if !record.titleEdited { record.title = document.title }
+        dateTitle(&record)
+    }
+    private func generate(_ transcript: NoteTranscript,fixedKind: String?,_ settings: Settings) throws -> Task<NoteDocument,Error> {
+        let resolved = try (noteModel ?? productionNoteModel)(settings), now = (try? dependencies?.wall()) ?? 0
+        return Task {
+            try await NoteGenerator.generate(transcript:transcript,kinds:NoteKind.all,fixedKind:fixedKind,windowBytes:resolved.windowBytes,
+                                             route:settings.notesRoute,modelName:resolved.name,now:now,model:resolved.model)
+        }
+    }
+    private func productionNoteModel(_ settings: Settings) throws -> (model: NoteModel,name: String,windowBytes: Int) {
+        if settings.notesRoute == "provider",let d = dependencies {
+            let provider = try NoteModels.provider(settings:settings,credentials:d.settingsObject.credentials)
+            return (provider.model,provider.name,NoteGenerator.providerWindowBytes)
+        }
+        guard let model = NoteModels.onDevice() else { throw NoteGenerator.Failure.noNotes }
+        return (model,"Apple Intelligence",NoteGenerator.onDeviceWindowBytes)
+    }
+    /// Lane 06 "Switching kind": nil is Auto. Needs no store, so it runs while another note records. On success the
+    /// old notes become `notes.previous.json`; on failure nothing changes and the error is thrown.
+    func regenerateNote(_ id: UUID,kind: String?) async throws {
+        guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
+        let record = try d.library.load(id), settings = try d.settings()
+        guard record.status == .ready || (record.status == .failed && record.failedStep == "notes"),
+              settings.notesRoute != "off",let transcript = try readTranscript(id,d),!transcript.lines.isEmpty else { throw MeetingSession.Failure.held }
+        regenerating.insert(id); defer { regenerating.remove(id) }
+        let document = try await generate(transcript,fixedKind:kind,settings).value
+        try d.library.writeNotes(id,JSONEncoder().encode(document),keepPrevious:true)
+        updateNote(id) { $0.kindChosen = kind; $0.route = settings.notesRoute; Self.adopt(document,into:&$0) }
+    }
+    /// Swaps in `notes.previous.json`; false when there is none.
+    @discardableResult func restorePreviousNotes(_ id: UUID) throws -> Bool {
+        guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
+        guard try d.library.restorePreviousNotes(id) else { return false }
+        if let document = try readNotes(id,d) { updateNote(id) { $0.kindChosen = document.kind; Self.adopt(document,into:&$0) } }
+        return true
+    }
+    func renameNote(_ id: UUID,title: String) {
+        let trimmed = title.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateNote(id) { $0.title = String(trimmed.prefix(200)); $0.titleEdited = true }
+    }
+    /// Ticks are stored by item id, so a tick survives a reload, and a kind switch only where the item is unchanged.
+    func setTask(_ id: UUID,item: String,checked: Bool) {
+        updateNote(id) { $0.checked.removeAll { $0 == item }; if checked { $0.checked.append(item) } }
+    }
+    /// The note whose store is open, if any; its live store facts (`model.metadata`) belong to it.
+    var loadedNote: UUID? { ownerNote }
+    var library: NoteLibrary? { dependencies?.library }
     private func perform(_ kind: Kind,_ body: @escaping () async throws -> Void) async throws {
         guard work[kind] == nil else { throw MeetingSession.Failure.held }
         let outcome = Task { @MainActor in try await body() }
