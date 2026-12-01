@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 import UIKit
+import SwiftUI
 import ParlaCore
 #if !SOURCE_CHECK
 @testable import Parla
@@ -497,6 +498,39 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertEqual(NotesHome.filter(items, "dentist").map(\.title), ["Dentist follow-up"])
         XCTAssertEqual(NotesHome.filter(items, "").count, 2)
         XCTAssertTrue(NotesHome.filter(items, "zebra").isEmpty)
+    }
+    func testRecordedNoteBodyIsSearchable() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = NoteLibrary(root: root, legacyRecordingRoot: nil)
+        let spoken = record("Walk", at: 2), generated = record("Standup", at: 1)
+        try library.create(spoken); try library.create(generated)
+        try library.writeTranscript(spoken.id, JSONEncoder().encode(NoteTranscript(lines: [.init(id: 1, track: 0, start: 0, end: 900, text: "remember the pharmacy", audio: "a", offset: 0)], gaps: [], approximate: false, speakers: [])))
+        try library.writeTranscript(generated.id, JSONEncoder().encode(NoteTranscript(lines: [.init(id: 1, track: 0, start: 0, end: 900, text: "raw words", audio: "a", offset: 0)], gaps: [], approximate: false, speakers: [])))
+        try library.writeNotes(generated.id, JSONEncoder().encode(NoteDocument(kind: "meeting", title: "Standup", sections: [.init(id: "tasks", items: [.init(type: "task", text: "Book the venue", owner: nil, due: nil, lines: [1])])],
+                                                                              route: "onDevice", model: "m", generatedAt: 0, dropped: 0, incompleteWindows: [])), keepPrevious: false)
+        let scan = try NotesHome.scan(root: root)
+        let items = NotesHome.items(notes: [], records: scan.records, texts: scan.texts)
+        XCTAssertEqual(NotesHome.filter(items, "pharmacy").map(\.title), ["Walk"], "No notes.json: the transcript is searched")
+        XCTAssertEqual(NotesHome.filter(items, "venue").map(\.title), ["Standup"], "notes.json items are searched")
+        XCTAssertTrue(NotesHome.filter(items, "raw words").isEmpty, "Generated notes replace the transcript for search")
+    }
+    func testUnreadableRecordingsAreCountedNotHidden() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let broken = root.appendingPathComponent("notes/\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: broken.appendingPathComponent("note.json"))
+        let scan = try NotesHome.scan(root: root)
+        XCTAssertTrue(scan.records.isEmpty)
+        XCTAssertEqual(scan.unreadable, 1)
+        XCTAssertEqual(NotesHome.unreadableNotice(scan.unreadable), "1 recording couldn't be read")
+        XCTAssertEqual(NotesHome.unreadableNotice(3), "3 recordings couldn't be read")
+        XCTAssertNil(NotesHome.unreadableNotice(0))
+    }
+    @MainActor func testLastResultCardShowsOnlyWithAResult() {
+        XCTAssertNil(ImageRenderer(content: LastResultCard(text: "")).uiImage, "No result, no card")
+        XCTAssertNotNil(ImageRenderer(content: LastResultCard(text: "Pick up the keys")).uiImage)
     }
     func testHistoryStillReachableFromMenu() {
         XCTAssertTrue(RootView.destinations.map(\.0).contains("History"))

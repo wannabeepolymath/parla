@@ -12,14 +12,40 @@ struct NotesHomeItem: Identifiable, Equatable {
 }
 
 enum NotesHome {
-    static func items(notes: [Note], records: [NoteRecord]) -> [NotesHomeItem] {
+    /// Recorded notes plus the text search reads for each (generated note items, else the transcript).
+    struct Recorded: Equatable, Sendable {
+        var records: [NoteRecord] = []
+        var texts: [UUID: String] = [:]
+        var unreadable = 0
+    }
+    /// Reads the whole library from disk; call off the main actor.
+    static func scan(root: URL) throws -> Recorded {
+        let library = NoteLibrary(root: root, legacyRecordingRoot: nil)
+        let (records, unreadable) = try library.list()
+        var texts: [UUID: String] = [:]
+        for record in records { texts[record.id] = searchText(library, record.id) }
+        return Recorded(records: records, texts: texts, unreadable: unreadable)
+    }
+    static func searchText(_ library: NoteLibrary, _ id: UUID) -> String {
+        if let data = try? library.readNotes(id), let notes = try? JSONDecoder().decode(NoteDocument.self, from: data) {
+            return notes.sections.flatMap(\.items).map(\.text).joined(separator: "\n")
+        }
+        if let data = try? library.readTranscript(id), let transcript = try? JSONDecoder().decode(NoteTranscript.self, from: data) {
+            return transcript.lines.map(\.text).joined(separator: "\n")
+        }
+        return ""
+    }
+    static func unreadableNotice(_ count: Int) -> String? {
+        count == 0 ? nil : count == 1 ? "1 recording couldn't be read" : "\(count) recordings couldn't be read"
+    }
+    static func items(notes: [Note], records: [NoteRecord], texts: [UUID: String] = [:]) -> [NotesHomeItem] {
         let text = notes.map { note in
             let first = note.text.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
             return NotesHomeItem(id: note.id, date: note.date, title: first.isEmpty ? "Empty note" : String(first.prefix(60)), text: note.text, length: nil, note: note)
         }
         let recorded = records.map { record in
             NotesHomeItem(id: record.id, date: Date(timeIntervalSince1970: Double(record.created) / 1_000_000_000),
-                          title: record.title.isEmpty ? "Untitled note" : record.title, text: "", length: length(ms: record.durationMs), note: nil)
+                          title: record.title.isEmpty ? "Untitled note" : record.title, text: texts[record.id] ?? "", length: length(ms: record.durationMs), note: nil)
         }
         return (text + recorded).sorted { $0.date > $1.date }
     }
@@ -94,14 +120,14 @@ struct NotesHomeView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var coordinator: DictationCoordinator
     @State private var search = ""
-    @State private var records: [NoteRecord] = []
+    @State private var recorded = NotesHome.Recorded()
     @State private var editing: Note?
     @State private var deleting: Note?
     @State private var press = RecordPress()
     @State private var outside = false
     static let live = Color(red: 0.933, green: 0.416, blue: 0.416)
 
-    var items: [NotesHomeItem] { NotesHome.filter(NotesHome.items(notes: store.library.notes, records: records), search) }
+    var items: [NotesHomeItem] { NotesHome.filter(NotesHome.items(notes: store.library.notes, records: recorded.records, texts: recorded.texts), search) }
     var groups: [(Date, [NotesHomeItem])] {
         Dictionary(grouping: items) { Calendar.current.startOfDay(for: $0.date) }.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
     }
@@ -119,7 +145,14 @@ struct NotesHomeView: View {
                     TextField("Search", text: $search)
                 }.font(.system(size: 15)).padding(.horizontal, 10).padding(.vertical, 8).background(Color.ink.opacity(0.07)).clipShape(RoundedRectangle(cornerRadius: 10))
             }.listRowSeparator(.hidden).listRowBackground(Color.clear)
-            if items.isEmpty {
+            // Ordinary dictation (shortcuts, the keyboard's app hand-off) lands here on the default route.
+            if !coordinator.lastResult.isEmpty {
+                LastResultCard(text: coordinator.lastResult).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            }
+            if let notice = NotesHome.unreadableNotice(recorded.unreadable) {
+                Text(notice).font(.system(size: 12.5)).foregroundStyle(.secondary).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            }
+            if items.isEmpty && (recorded.unreadable == 0 || !search.isEmpty) {
                 Text(search.isEmpty ? "No notes yet. Tap the button and start talking." : "No matches.")
                     .font(.system(size: 15)).foregroundStyle(.secondary).listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
@@ -137,7 +170,7 @@ struct NotesHomeView: View {
             .confirmationDialog("Delete this note?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { if let deleting { do { try store.mutate { $0.notes.removeAll { $0.id == deleting.id } } } catch { store.error = error.localizedDescription } }; deleting = nil }
             }
-            .task(id: coordinator.busy) { loadRecords() }
+            .task(id: coordinator.busy) { await loadRecords() }
             // The take can end without a release: the five-minute cap, an interruption, the Live Activity.
             .onChange(of: coordinator.busy) { _, busy in if !busy { press.reset() } }
             .onChange(of: coordinator.recording, initial: true) { _, recording in
@@ -218,8 +251,9 @@ struct NotesHomeView: View {
             if coordinator.recording || coordinator.isStarting { coordinator.cancel() }
         }
     }
-    func loadRecords() {
-        do { records = try NoteLibrary(root: store.root, legacyRecordingRoot: nil).list().notes }
+    func loadRecords() async {
+        let root = store.root
+        do { recorded = try await Task.detached(priority: .userInitiated) { try NotesHome.scan(root: root) }.value }
         catch { store.error = error.localizedDescription }
     }
 }
