@@ -121,6 +121,9 @@ class NoteStoreTest {
         val created = 10 * day
         val s = store(now = created)
         val id = s.begin(route = "off", continues = null)
+        // The first chunk's manifest entry lands before its WAV, so audio/ must already exist (and be synced) at begin.
+        assertTrue("audio/ exists before the first manifest entry", File(File(temporary.root, "notes/${id.toString().uppercase()}"), "audio").isDirectory)
+        assertTrue(s.readCapture(id)!!.chunks.isEmpty())
         val begun = s.load(id)
         assertTrue("S2: Keep audio is on by default", begun.audioKept)
         assertNull(begun.audioExpires)

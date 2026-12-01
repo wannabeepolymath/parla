@@ -90,6 +90,8 @@ internal class NoteStore(private val root: File, private val clock: () -> Long =
         val record = NoteRecord(UUID.randomUUID(), clock() * 1_000_000, listOf(NoteSource("Microphone", "microphone")), NoteStatus.recording, route,
             audioKept = true, continues = continues)
         create(record)
+        // audio/ is durable in the note folder before capture.json can list a chunk; the recorder writes the manifest before each WAV.
+        existing(record.id).directory(AUDIO)
         writeCapture(record.id, NoteCapture(NoteCapture.RECORDING, emptyList(), emptyList()))
         return record.id
     }
