@@ -3,6 +3,7 @@ package dev.parla.android
 import java.security.MessageDigest
 import java.text.BreakIterator
 import java.text.Normalizer
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -162,7 +163,7 @@ internal object NoteGenerator {
         if (lines.size != rawLines.size || !lines.all(valid::contains)) return null
         val cited = lines.toSortedSet().mapNotNull { lineText[it] }
         val owner = (o["owner"] as? String)?.swiftTrim()?.takeIf { name ->
-            name.isNotEmpty() && (name in speakers || cited.any { it.contains(name, ignoreCase = true) }) // rule 6
+            name.isNotEmpty() && (name in speakers || cited.any { folded(it).contains(folded(name)) }) // rule 6
         }
         val due = (o["due"] as? String)?.let { prefix(it.swiftTrim(), 40) }?.ifEmpty { null } // rule 7
         if (type == "quote") { // rule 8
@@ -193,16 +194,24 @@ internal object NoteGenerator {
     private fun normalized(s: String): String {
         val kept = StringBuilder()
         Normalizer.normalize(s, Normalizer.Form.NFC).lowercase().codePoints().forEach { if (!punctuation(it)) kept.appendCodePoint(it) }
-        return kept.split { it.swiftSpace() }.filter { it.isNotEmpty() }.joinToString(" ")
+        return kept.toString().splitGraphemes { it[0].swiftSpace() }.filter { it.isNotEmpty() }.joinToString(" ")
     }
+    /** Swift `.caseInsensitive` with canonical equivalence: NFC, then full case folding ("STRASSE" matches "Straße"). */
+    private fun folded(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC).uppercase(Locale.ROOT).lowercase(Locale.ROOT)
     private fun punctuation(point: Int) = when (Character.getType(point).toByte()) {
         Character.CONNECTOR_PUNCTUATION, Character.DASH_PUNCTUATION, Character.START_PUNCTUATION, Character.END_PUNCTUATION,
         Character.INITIAL_QUOTE_PUNCTUATION, Character.FINAL_QUOTE_PUNCTUATION, Character.OTHER_PUNCTUATION -> true
         else -> false
     }
-    private fun CharSequence.split(separator: (Char) -> Boolean): List<String> {
-        val parts = mutableListOf<String>(); var start = 0
-        for (i in indices) if (separator(this[i])) { parts += substring(start, i); start = i + 1 }
+    /** Splits on Swift `Character`s (grapheme clusters) that [separator] matches; a mark after a space goes with the space. */
+    private fun String.splitGraphemes(separator: (String) -> Boolean): List<String> {
+        val graphemes = BreakIterator.getCharacterInstance().apply { setText(this@splitGraphemes) }
+        val parts = mutableListOf<String>(); var start = 0; var from = 0
+        while (from < length) {
+            val to = graphemes.following(from)
+            if (separator(substring(from, to))) { parts += substring(start, from); start = to }
+            from = to
+        }
         return parts + substring(start)
     }
 

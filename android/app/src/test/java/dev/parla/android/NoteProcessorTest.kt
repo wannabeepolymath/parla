@@ -163,6 +163,27 @@ class NoteProcessorTest {
         assertEquals(NoteStatus.ready, notes.load(id).status); assertEquals(2, calls.get())
     }
 
+    @Test fun aRecordingThatStartsWhileThePublishWaitsForTheStoreLockGetsNoNotes() = runBlocking {
+        val id = stoppedNote(listOf(1))
+        val recording = AtomicBoolean(false); val returned = CountDownLatch(1); val held = CountDownLatch(1); val release = CountDownLatch(1)
+        val holder = Thread { synchronized(notes) { held.countDown(); release.await(10, TimeUnit.SECONDS) } }
+        lateinit var p: NoteProcessor
+        p = processor({ TimedTranscript(long, it.size, null) }, route = { "provider" }, recording = recording::get, writer = writerOf({ _, _ ->
+            if (returned.count > 0L) { holder.start(); held.await(); returned.countDown() } // the store is busy as the reply arrives
+            reply
+        }))
+        try {
+            p.kick(id)
+            assertTrue(withContext(Dispatchers.IO) { returned.await(5, TimeUnit.SECONDS) })
+            delay(500) // the worker has passed its last check and waits for the store lock
+            recording.set(true); p.cancelWrite() // ParlaService.startNote's order: the flag, then the cancel
+        } finally { release.countDown() }
+        p.drain(); holder.join()
+        assertEquals(NoteStatus.writing, notes.load(id).status); assertNull("No notes are published once a recording started", notes.readNotes(id))
+        recording.set(false); p.kick(); p.drain()
+        assertEquals(NoteStatus.ready, notes.load(id).status); assertNotNull(notes.readNotes(id))
+    }
+
     @Test fun regenerateKeepsPreviousNotesAndSavesTheChosenKind() = runBlocking {
         val id = stoppedNote(listOf(1))
         val p = processor({ TimedTranscript(long, it.size, null) }, route = { "provider" }, writer = writerOf({ _, _ -> reply }))
@@ -232,6 +253,49 @@ class NoteProcessorTest {
         assertEquals("Bonjour.", line.text); assertEquals(0L to 1_000L, line.start to line.end)
     }
 
+    private fun refusal(): Nothing = throw IllegalStateException(TIMESTAMPS_UNAVAILABLE)
+
+    @Test fun aTimestampRefusalFallsBackToTheUntimedPassAndIsRememberedForTheModel() = runBlocking {
+        val id = stoppedNote(listOf(1, 2))
+        val native = FakeNative({ refusal() }, untimed = { " Hello.".toByteArray() })
+        val speech = LocalSpeech(native, null)
+        processor({ speech.transcribeChunk(it, modelFile, catalog, emptyList(), "en") }).apply { kick(id); drain() }
+        assertEquals("The next chunk uses the cached refusal", 1, native.timedCalls.get()); assertEquals(2, native.untimedCalls.get())
+        assertEquals(List(2) { NoteHeard("Hello.", null) }, notes.readCapture(id)!!.chunks.map { it.heard })
+        val t = transcript(id)
+        assertEquals(listOf(0L to 1_000L, 1_000L to 2_000L), t.lines.map { it.start to it.end }) // chunk-level timing
+        assertEquals(emptyList<NoteTranscript.Gap>(), t.gaps)
+    }
+
+    @Test fun theTimestampRefusalCacheIsClearedWhenTheModelChanges() = runBlocking {
+        var refuse = true
+        val native = FakeNative({ if (refuse) refusal() else payload(Triple(" Timed.", 10, 50)) }, untimed = { " Plain.".toByteArray() })
+        val speech = LocalSpeech(native, null)
+        val other = byteArrayOf(1, 2, 3)
+        val otherCatalog = SpeechModel("other", "Other", other.size.toLong(), MessageDigest.getInstance("SHA-256").digest(other).joinToString("") { "%02x".format(it) })
+        val otherFile = File(temporary.root, "other.bin").apply { writeBytes(other) }
+        val samples = FloatArray(16_000) { 0.1f }
+        suspend fun chunk(file: File, model: SpeechModel) = speech.transcribeChunk(samples, file, model, emptyList(), "en")!!
+        assertNull(chunk(modelFile, catalog).cues); assertNull(chunk(modelFile, catalog).cues)
+        assertEquals(1, native.timedCalls.get()); assertEquals(2, native.untimedCalls.get())
+        refuse = false
+        assertEquals(listOf(Cue(" Timed.", 10, 50)), chunk(otherFile, otherCatalog).cues)
+        assertEquals("Back on the first model, timing is tried again", listOf(Cue(" Timed.", 10, 50)), chunk(modelFile, catalog).cues)
+        assertEquals(3, native.timedCalls.get()); assertEquals(2, native.untimedCalls.get())
+    }
+
+    @Test fun otherTimedFailuresDoNotFallBack() = runBlocking {
+        for (message in listOf("On-device transcription failed", "Model could not be loaded. Verify the model or choose a smaller one.",
+            "Choose a language to transcribe with timestamps.")) {
+            val id = stoppedNote(listOf(1, 2))
+            val native = FakeNative({ throw IllegalStateException(message) }, untimed = { " Hello.".toByteArray() })
+            processor(speech(native)).apply { kick(id); drain() }
+            assertEquals(message, 0, native.untimedCalls.get()); assertEquals(message, 2, native.timedCalls.get())
+            assertTrue(message, notes.readCapture(id)!!.chunks.all { it.heard == NoteHeard(null, null, lost = true) })
+            assertEquals(message, NoteStatus.failed, notes.load(id).status)
+        }
+    }
+
     @Test fun cancelWaitsForNativeExitBeforeDeletingChunk() = runBlocking {
         val id = stoppedNote(listOf(1))
         val entered = CountDownLatch(1); val exit = CountDownLatch(1)
@@ -247,6 +311,7 @@ class NoteProcessorTest {
             assertTrue(File(temporary.root, "notes/${id.toString().uppercase()}/audio/00001.wav").isFile)
             exit.countDown(); withTimeout(5_000) { removing.await() }
             assertFalse(File(temporary.root, "notes/${id.toString().uppercase()}").exists())
+            assertEquals("A cancelled chunk never falls back to the untimed pass", 0, native.untimedCalls.get())
         } finally { exit.countDown() }
     }
 
@@ -339,6 +404,11 @@ class NoteProcessorTest {
             server.enqueue(MockResponse().setBody("{}").setHeadersDelay(3, TimeUnit.SECONDS))
             val late = runCatching { api.completion(Endpoint("custom", base, "m"), "sk-test-123", "S", "U", 300) }.exceptionOrNull() as ApiFailure
             assertEquals(ApiFailure.Kind.timeout, late.kind)
+            // Model discovery shares the deadline: each request fits alone, both together don't.
+            server.enqueue(MockResponse().setBody("""{"data":[{"id":"m"}]}""").setHeadersDelay(500, TimeUnit.MILLISECONDS))
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"NOTE JSON"},"finish_reason":"stop"}]}""").setHeadersDelay(500, TimeUnit.MILLISECONDS))
+            val shared = runCatching { api.completion(Endpoint("custom", base, ""), "sk-test-123", "S", "U", 800) }.exceptionOrNull() as ApiFailure
+            assertEquals(ApiFailure.Kind.timeout, shared.kind)
         }
     }
 }

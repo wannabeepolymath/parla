@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
@@ -180,9 +181,16 @@ internal class NoteProcessor(
             if (recording()) return false // set after `writing`, so a recording that starts now either is seen here or cancels below
             val kind = store.load(id).kindChosen
             val document = generate(transcript, kind, route)
+            val encoded = document.encode().toByteArray()
+            val job = currentCoroutineContext().job
+            // The commit boundary. A recording raises its flag before its note begins under this same lock, then cancels this job;
+            // so a recording that started at any point before here is seen here, and one that starts later waits for the publish.
+            val published = synchronized(store) {
+                if (!job.isActive || recording()) false
+                else { store.writeNotes(id, encoded, keepPrevious = false); update(id) { adopt(it, document) }; true }
+            }
             currentCoroutineContext().ensureActive()
-            store.writeNotes(id, document.encode().toByteArray(), keepPrevious = false)
-            update(id) { adopt(it, document) }
+            if (!published) return false // still writing; resumes from transcript.json after the recording
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (_: Exception) { update(id) { it.copy(status = NoteStatus.failed, failedStep = "notes", failure = NOTES_FAILED) }
         } finally { synchronized(this) { writing = false } }
@@ -214,13 +222,14 @@ internal class NoteProcessor(
             val app = context.applicationContext
             val settings = Store.get(app)
             val power = app.getSystemService(PowerManager::class.java)
+            val speech = lazy { LocalSpeech(safeStart = SafeStart.get(app)) } // one instance: it remembers a model that can't be timed
             return NoteProcessor(lazy { NoteStore.get(app) }, scope,
                 recognize = { samples ->
                     val data = settings.data.value
                     val models = ModelManager.get(app)
                     val model = models.selected(data.settings)?.takeIf { models.file(it).isFile } ?: error("Your speech model is missing. Download it in Models.")
                     check(!SafeStart.get(app).paused(model)) { SafeStart.PAUSED }
-                    LocalSpeech().transcribeChunk(samples, models.file(model), model, data.dictionary, data.settings.language)
+                    speech.value.transcribeChunk(samples, models.file(model), model, data.dictionary, data.settings.language)
                 },
                 route = { settings.data.value.settings.notesRoute },
                 writer = {

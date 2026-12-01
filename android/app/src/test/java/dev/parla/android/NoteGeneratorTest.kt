@@ -129,6 +129,23 @@ class NoteGeneratorTest {
         assertNull((NoteGenerator.StrictJson.parse("1E0") as NoteGenerator.StrictJson.Number).integer())
     }
 
+    @Test fun ownerMatchesWithFullCaseFoldingAndCanonicalEquivalence() {
+        fun owner(name: String, line: String) = G.parse("""{"kind":"meeting","title":"T","sections":[{"id":"actions","items":[{"type":"task","text":"Send it","owner":"$name","lines":[1]}]}]}""",
+            setOf(1L), mapOf(1L to line), emptyList(), NoteKind.all, null).first.sections.single().items.single().owner
+        assertEquals("STRASSE", owner("STRASSE", "Ask Straße to send it."))
+        assertEquals("Straße", owner("Straße", "Ask STRASSE to send it."))
+        assertEquals("Ren\u00e9e", owner("Ren\u00e9e", "Ask RENE\u0301E to send it.")) // precomposed and decomposed é
+        assertNull(owner("Nobody", "Ask Straße to send it."))
+    }
+
+    @Test fun quoteWhitespaceSplitsOnGraphemes() {
+        fun quote(text: String, line: String) = G.parse("""{"kind":"interview","title":"T","sections":[{"id":"said","items":[{"type":"quote","text":"$text","lines":[1]}]}]}""",
+            setOf(1L), mapOf(1L to line), emptyList(), NoteKind.all, null).first.sections.flatMap { it.items }
+        // A combining mark after a space belongs to the space's Character, so it goes with the separator (Swift split(whereSeparator: \.isWhitespace)).
+        assertEquals(1, quote("hello world", "Hello \u0301world!").size)
+        assertEquals(1, quote("hello \u0301world", "Hello world!").size)
+    }
+
     @Test fun fenceLanguageTagUpToTheJsonIsDropped() {
         val body = """{"kind":"meeting","title":"T"}"""
         for (fenced in listOf("```json\n$body\n```", "```\n$body```", "```JSON $body```")) {

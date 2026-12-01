@@ -11,6 +11,7 @@ import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -119,11 +120,14 @@ class ApiClient(client: OkHttpClient = OkHttpClient()) {
 
     /**
      * Lane 13: a plain completion for notes, without the cleanup prompt. Same headers, redirect refusal, size cap and fixed failure text
-     * as [generate]. [deadlineMs] bounds the whole call, and its read and write timeouts follow it (cleanup keeps 15 seconds).
+     * as [generate]. [deadlineMs] bounds the whole call, model discovery included; read and write timeouts follow it (cleanup keeps 15 seconds).
      */
     internal suspend fun completion(endpoint: Endpoint, key: String, system: String, user: String, deadlineMs: Long): String {
         requireKey(endpoint, key)
-        return text(complete(endpoint, model(endpoint, key), key, system, user, NOTES_MAX_TOKENS, { deadlineMs }, deadlineMs), endpoint.anthropic)
+        // One deadline: discovery's time comes out of the completion's; cancelling the scope cancels the HTTP call in flight.
+        return withTimeoutOrNull(deadlineMs) {
+            text(complete(endpoint, model(endpoint, key), key, system, user, NOTES_MAX_TOKENS, { deadlineMs }, deadlineMs), endpoint.anthropic)
+        } ?: throw ApiFailure(PROVIDER_TIMEOUT, ApiFailure.Kind.timeout)
     }
 
     // Mac OpenAICompatClient: a blank custom model uses the server's first chat model.
