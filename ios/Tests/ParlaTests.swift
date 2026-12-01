@@ -446,3 +446,64 @@ final class CleanupTransportTests: XCTestCase {
                        "Microphone is unavailable or in use.")
     }
 }
+final class NotesHomeTests: XCTestCase {
+    private func record(_ title: String, at seconds: TimeInterval, durationMs: Int64 = 0) -> NoteRecord {
+        NoteRecord(id: UUID(), created: Int64(seconds * 1_000_000_000), sources: [], status: .ready, route: "onDevice", audioKept: true,
+                   title: title, durationMs: durationMs)
+    }
+    func testListMergesTextNotesAndRecordedNotesNewestFirst() {
+        let text = Note(date: Date(timeIntervalSince1970: 2_000), text: "Gift idea for Ma\nsomething small")
+        let long = Note(date: Date(timeIntervalSince1970: 500), text: String(repeating: "a", count: 80))
+        let items = NotesHome.items(notes: [long, text], records: [record("Kitchen plan with Ravi", at: 3_000, durationMs: 1_620_000), record("Walk", at: 1_000, durationMs: 21_000)])
+        XCTAssertEqual(items.map(\.title), ["Kitchen plan with Ravi", "Gift idea for Ma", "Walk", String(repeating: "a", count: 60)])
+        XCTAssertEqual(items[1].note, text, "A text note keeps its Note so it opens in NoteEditor")
+        XCTAssertNil(items[0].note)
+        XCTAssertEqual(items.map(\.length), ["27 min", nil, "21 sec", nil])
+        XCTAssertEqual(NotesHome.length(ms: 4_320_000), "1 h 12 min")
+    }
+    func testPressUnderThresholdIsTapOverIsHold() {
+        XCTAssertFalse(RecordPress.isHold(0.349)); XCTAssertTrue(RecordPress.isHold(0.35))
+        let t = Date()
+        var press = RecordPress()
+        XCTAssertEqual(press.down(at: t, blocked: false), .start(.note))
+        XCTAssertEqual(press.up(at: t.addingTimeInterval(0.2), inside: true), .none, "A short press keeps recording until the second tap")
+        XCTAssertEqual(press.down(at: t.addingTimeInterval(5), blocked: true), .none)
+        XCTAssertEqual(press.up(at: t.addingTimeInterval(5.1), inside: true), .stop)
+        XCTAssertEqual(press.phase, .idle)
+        XCTAssertEqual(press.down(at: t, blocked: true), .none, "A press while another session is active is refused")
+        XCTAssertEqual(press.phase, .idle)
+        press.adopt(at: t)
+        XCTAssertEqual(press.down(at: t, blocked: true), .none)
+        XCTAssertEqual(press.up(at: t, inside: true), .stop, "A note dictation started by the shortcut stops on a tap")
+    }
+    func testHoldReleaseSavesNoteThroughNoteDestination() {
+        let t = Date()
+        var press = RecordPress()
+        XCTAssertEqual(press.down(at: t, blocked: false), .start(.note))
+        XCTAssertFalse(press.holding(at: t.addingTimeInterval(0.3))); XCTAssertTrue(press.holding(at: t.addingTimeInterval(0.4)))
+        XCTAssertEqual(press.up(at: t.addingTimeInterval(2), inside: true), .stop)
+        XCTAssertEqual(press.phase, .idle)
+    }
+    func testSlideOffCancelsHold() {
+        let t = Date()
+        var press = RecordPress()
+        _ = press.down(at: t, blocked: false)
+        XCTAssertEqual(press.up(at: t.addingTimeInterval(2), inside: false), .cancel)
+        XCTAssertEqual(press.phase, .idle)
+    }
+    func testSearchMatchesTitleAndText() {
+        let items = NotesHome.items(notes: [Note(text: "Shopping\nbuy oat milk")], records: [record("Dentist follow-up", at: 1)])
+        XCTAssertEqual(NotesHome.filter(items, "oat").map(\.title), ["Shopping"])
+        XCTAssertEqual(NotesHome.filter(items, "dentist").map(\.title), ["Dentist follow-up"])
+        XCTAssertEqual(NotesHome.filter(items, "").count, 2)
+        XCTAssertTrue(NotesHome.filter(items, "zebra").isEmpty)
+    }
+    func testHistoryStillReachableFromMenu() {
+        XCTAssertTrue(RootView.destinations.map(\.0).contains("History"))
+        XCTAssertEqual(RootView.screen("History"), .history)
+        XCTAssertFalse(RootView.destinations.map(\.0).contains("Scratchpad"))
+    }
+    func testScratchpadRouteOpensNotes() {
+        for route in ["Scratchpad", "Notes", "Home", "unknown"] { XCTAssertEqual(RootView.screen(route), .notes, route) }
+    }
+}

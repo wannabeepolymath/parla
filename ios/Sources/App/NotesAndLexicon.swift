@@ -2,41 +2,6 @@ import SwiftUI
 import UIKit
 import ParlaCore
 
-struct NotesView: View {
-    @EnvironmentObject private var store: LibraryStore
-    @EnvironmentObject private var coordinator: DictationCoordinator
-    @State private var search = ""
-    @State private var editing: Note?
-    @State private var deleting: Note?
-    var notes: [Note] { store.library.notes.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }.sorted { $0.date > $1.date } }
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack { Text("Scratchpad").font(.custom("EBGaramond-Regular", size: 38)); Spacer() }
-                Text("A place for the things on your mind. Saved only on this iPhone.").foregroundStyle(.secondary)
-                TextField("Search notes", text: $search).padding(14).background(.white).clipShape(RoundedRectangle(cornerRadius: 14))
-                if notes.isEmpty { EmptyCard(icon: "note.text", title: "Catch a thought", detail: "Create a note, or dictate directly into your scratchpad.") }
-                ForEach(notes) { note in
-                    Button { editing = note } label: {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(note.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
-                            Text(note.text.isEmpty ? "Empty note" : note.text).lineLimit(6).multilineTextAlignment(.leading)
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(20).background(.white).clipShape(RoundedRectangle(cornerRadius: 18))
-                    }.buttonStyle(.plain).contextMenu {
-                        ShareLink(item: note.text)
-                        Button("Delete", systemImage: "trash", role: .destructive) { deleting = note }
-                    }
-                }
-                Button("Dictate a new note", systemImage: "mic") { coordinator.start(destination: .note) }.buttonStyle(ParlaButtonStyle(dark: false)).disabled(coordinator.busy)
-            }.padding(24).padding(.bottom, 64)
-        }.overlay(alignment: .bottomTrailing) {
-            Button { editing = Note() } label: { Image(systemName: "plus").font(.title2).frame(width: 56, height: 56).background(Color.ink).foregroundStyle(.white).clipShape(Circle()).shadow(color: .black.opacity(0.12), radius: 8, y: 3) }.accessibilityLabel("New note").padding(24)
-        }.sheet(item: $editing) { NoteEditor(note: $0) }
-            .confirmationDialog("Delete this note?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { if let deleting { do { try store.mutate { $0.notes.removeAll { $0.id == deleting.id } } } catch { store.error = error.localizedDescription } }; deleting = nil }
-            }
-    }
-}
 struct NoteEditor: View {
     let note: Note
     @EnvironmentObject private var coordinator: DictationCoordinator
@@ -68,7 +33,7 @@ struct NoteEditor: View {
                         }
                     }.disabled(coordinator.busy && coordinator.session?.id != dictationID)
                 }.padding(.vertical, 12)
-            }.padding(24).background(Color.paper).navigationTitle("Scratchpad").navigationBarTitleDisplayMode(.inline)
+            }.padding(24).background(Color.paper).navigationTitle("Note").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { cancelOwnedRecording(); coordinator.closeNoteEditor(); dismiss() } }
                     ToolbarItem(placement: .confirmationAction) { Button("Save") {
