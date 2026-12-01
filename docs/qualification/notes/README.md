@@ -28,16 +28,27 @@ per line. Lines that start with `#` are headings and are skipped. A leading `- `
 ```sh
 swift run parla-eval notes recordings --route onDevice    # needs Apple Intelligence on this Mac
 ANTHROPIC_API_KEY=… swift run parla-eval notes recordings --route provider
+OPENAI_API_KEY=… swift run parla-eval notes recordings --route provider --model gpt-…
+OPENAI_BASE_URL=http://localhost:11434/v1 swift run parla-eval notes recordings --route provider   # keyless local server
 ```
 
-The provider route uses the provider, model and base URL from Parla's `settings.json`. It reads the key
-only from the environment: `ANTHROPIC_API_KEY`, or the variable named in `cleanup.apiKeyEnvVar` for an
-OpenAI-compatible server. It never reads Keychain and never prints the key.
+The provider route takes everything from the environment. It never reads Parla's `settings.json` or
+Keychain, and never prints the key.
+
+- `ANTHROPIC_API_KEY` selects Anthropic.
+- Otherwise `OPENAI_API_KEY` selects an OpenAI-compatible server: OpenAI, or the one at `OPENAI_BASE_URL`.
+- `OPENAI_BASE_URL` with no key is allowed for a local server; the tool says on stderr that it runs without a key.
+- `--model` picks the model. Without it, Anthropic uses Parla's default cleanup model and an
+  OpenAI-compatible server uses its first listed model.
+- With none of these set, the tool names the variables and exits with status 2.
 
 Each run writes three files beside each transcript: `notes.<route>.json`, `review.<route>.csv`, and
 `stats.<route>.json`. The stats file holds items, dropped, incomplete windows, model calls, seconds and
-transcript bytes. An existing review sheet is never overwritten. To regenerate a recording, delete its
-sheet first.
+transcript bytes. If generation fails, it writes `failed.<route>.txt` with the reason instead. A recording
+that already has any of these files for the route is skipped, so nothing is overwritten. To regenerate a
+recording, delete its files for that route first.
+
+Do not run two evaluations at once on the same folder.
 
 ## Score
 
@@ -54,11 +65,17 @@ The score prints, for each arrangement:
 
 Blank answers are counted as unfilled and are reported, not scored.
 
+Every recording folder is accounted for. A recording whose generation failed, that has no sheet, or whose
+sheet cannot be read is listed as missing, and the tool gives no verdict and exits with status 1 until it
+is fixed. A sheet cannot be read if its header row or its reference block is missing, if an answer is not
+one of the allowed values, or if its item rows do not match the item count in the stats file. When both
+arrangements were run, each is scored only on the recordings that both have.
+
 ## Gates (proposal, S5)
 
 Change these numbers before the first run, not after. With fewer than ten recordings, the tool reports
 "not enough recordings" instead of pass or fail. It also gives no verdict while any answer is still
-blank.
+blank, while any recording is missing, or when there are no items or no reference lines to judge.
 
 | Measure | Release notes | On-device as default |
 |---|---|---|

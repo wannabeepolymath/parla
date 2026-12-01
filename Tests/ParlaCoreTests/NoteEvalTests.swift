@@ -37,6 +37,8 @@ final class NoteEvalTests: XCTestCase {
         a,y,L1: y, Yes ,
         a,z,L1: z,partly,"half, right"
         a,w,L1: w,no,
+
+        reference,covered
         """)
         XCTAssertEqual(sheet, NoteEval.Sheet(supported: 2, partly: 1, notSupported: 1))
         XCTAssertThrowsError(try NoteEval.score(sheet: "section,text,cited,supported,comment\na,x,L1,maybe,\n"))
@@ -95,6 +97,101 @@ final class NoteEvalTests: XCTestCase {
         let mid = run(10, NoteEval.Sheet(supported: 99, notSupported: 1, covered: 3, notCovered: 1))
         XCTAssertTrue(mid.contains("release notes: fail") && mid.contains("on-device default: pass"), mid)
         XCTAssertFalse(NoteEval.report(arrangement: "provider", recordings: []).contains("on-device default"))
+    }
+
+    func testMalformedSheetsAreRefused() throws {
+        let header = "section,text,cited,supported,comment\n"
+        for csv in ["", "\n\n", header, header + "a,x,L1,yes,\n", "reference,covered\nr,yes\n"] {
+            XCTAssertThrowsError(try NoteEval.score(sheet: csv), csv)
+        }
+        let full = header + "a,x,L1,yes,\n\nreference,covered\nr,yes\n"
+        XCTAssertEqual(try NoteEval.score(sheet: full, stats: stats()), NoteEval.Sheet(supported: 1, covered: 1))
+        // A sheet cut short loses item rows; the stats still know how many there were.
+        XCTAssertThrowsError(try NoteEval.score(sheet: header + "\nreference,covered\nr,yes\n", stats: stats())) {
+            XCTAssertTrue(String(describing: $0).contains("0 item rows, but the notes had 1"), "\($0)")
+        }
+    }
+
+    func testEmptyTotalsAndMissingRecordingsGiveNoVerdict() {
+        func run(_ sheet: NoteEval.Sheet, missing: [String] = []) -> String {
+            NoteEval.report(arrangement: "onDevice", recordings: (0..<10).map { .init(name: "r\($0)", sheet: sheet, stats: stats()) },
+                            missing: missing)
+        }
+        for (report, reason) in [(run(NoteEval.Sheet()), "no items"), (run(NoteEval.Sheet(supported: 1)), "no reference lines"),
+                                 (run(NoteEval.Sheet(supported: 1, covered: 1), missing: ["r10: no review.onDevice.csv"]), "1 recording missing")] {
+            XCTAssertTrue(report.contains("not judged: \(reason)"), report)
+            XCTAssertFalse(report.contains("pass") || report.contains("fail"), report)
+        }
+        XCTAssertTrue(run(NoteEval.Sheet(supported: 1, covered: 1), missing: ["r10: no review.onDevice.csv"])
+            .contains("missing r10: no review.onDevice.csv"))
+    }
+
+    func testProviderComesOnlyFromTheEnvironment() throws {
+        XCTAssertThrowsError(try NoteEval.providerSettings(env: [:], model: nil)) {
+            XCTAssertTrue("\($0)".contains("ANTHROPIC_API_KEY") && "\($0)".contains("OPENAI_API_KEY") && "\($0)".contains("OPENAI_BASE_URL"))
+        }
+        let anthropic = try NoteEval.providerSettings(env: ["ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "o"], model: nil)
+        XCTAssertEqual(anthropic.settings.cleanup.provider, "anthropic")
+        XCTAssertEqual(anthropic.settings.cleanupModel, Settings().cleanupModel)
+        XCTAssertNil(anthropic.notice)
+        XCTAssertEqual(try NoteEval.providerSettings(env: ["ANTHROPIC_API_KEY": "k"], model: "claude-x").settings.cleanupModel, "claude-x")
+        let openAI = try NoteEval.providerSettings(env: ["OPENAI_API_KEY": "o"], model: "gpt-x")
+        XCTAssertEqual(openAI.settings.cleanup.provider, "openai-compatible")
+        XCTAssertEqual(openAI.settings.cleanup.baseURL, "https://api.openai.com/v1")
+        XCTAssertEqual(openAI.settings.cleanup.apiKeyEnvVar, "OPENAI_API_KEY")
+        XCTAssertEqual(openAI.settings.cleanup.model, "gpt-x")
+        XCTAssertNil(openAI.notice)
+        let local = try NoteEval.providerSettings(env: ["OPENAI_BASE_URL": "http://localhost:11434/v1"], model: nil)
+        XCTAssertEqual(local.settings.cleanup.baseURL, "http://localhost:11434/v1")
+        XCTAssertNil(local.settings.cleanup.apiKeyEnvVar)
+        XCTAssertNil(local.settings.cleanup.model)
+        XCTAssertTrue(local.notice?.contains("without a key") == true)
+        XCTAssertEqual(local.settings.notesRoute, "provider")
+        // The chosen settings build a provider without Keychain (no request is made).
+        XCTAssertEqual(try NoteModels.provider(settings: local.settings, env: [:], credentials: CredentialStore(backend: FakeCredentialBackend())).name,
+                       "server default")
+    }
+
+    func testAKeyEchoedInASuccessfulReplyIsScrubbed() async throws {
+        let key = "sk-ant-test-0123456789"
+        let http = MockHTTP()
+        http.body = Data(#"{"content":[{"type":"text","text":"your key is \#(key)."}],"stop_reason":"end_turn"}"#.utf8)
+        let settings = try NoteEval.providerSettings(env: ["ANTHROPIC_API_KEY": key], model: nil).settings
+        let model = try NoteModels.provider(settings: settings, env: ["ANTHROPIC_API_KEY": key],
+                                            credentials: CredentialStore(backend: FakeCredentialBackend()), http: http).model
+        let reply = try await model("s", "u")
+        XCTAssertEqual(reply, "your key is [redacted].")
+    }
+
+    /// The built `parla-eval`, run with an empty environment in a temp folder. No model, no network.
+    func testCLIListsEveryRecordingAndKeepsAFolderNamedNotes() throws {
+        guard let bundle = CommandLine.arguments.first(where: { $0.hasSuffix(".xctest") }) else { throw XCTSkip("no test bundle path") }
+        let tool = URL(fileURLWithPath: bundle).deletingLastPathComponent().appendingPathComponent("parla-eval")
+        guard FileManager.default.isExecutableFile(atPath: tool.path) else { throw XCTSkip("parla-eval not built") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["a", "b"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("notes/\(name)"), withIntermediateDirectories: true)
+        }
+        try Data("timed out\n".utf8).write(to: root.appendingPathComponent("notes/a/failed.provider.txt"))
+        func run(_ arguments: [String]) throws -> (Int32, String) {
+            let p = Process(), out = Pipe()
+            p.executableURL = tool; p.arguments = arguments; p.currentDirectoryURL = root; p.environment = [:]
+            p.standardOutput = out; p.standardError = out
+            try p.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        }
+        let (code, output) = try run(["notes", "--score", "notes"])
+        XCTAssertEqual(code, 1, output)
+        XCTAssertTrue(output.contains("missing a: generation failed: timed out"), output)
+        XCTAssertTrue(output.contains("missing b: no review.provider.csv"), output)
+        XCTAssertTrue(output.contains("not judged: 2 recordings missing"), output)
+        XCTAssertFalse(output.contains("onDevice"), output)
+        let (providerCode, providerOutput) = try run(["notes", "notes", "--route", "provider"])
+        XCTAssertEqual(providerCode, 2, providerOutput)
+        XCTAssertTrue(providerOutput.contains("ANTHROPIC_API_KEY") && providerOutput.contains("OPENAI_BASE_URL"), providerOutput)
     }
 
     private func stats(incompleteWindows: Int = 0) -> NoteEval.Stats {

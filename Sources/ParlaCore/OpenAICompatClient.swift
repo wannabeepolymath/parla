@@ -35,7 +35,7 @@ public struct OpenAICompatClient: CleanupProviding {
         try Task.checkCancellation()
         guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw CleanupError.api(statusCode: code, data: data)
+            throw CleanupError.api(statusCode: code, data: data, key: apiKey)
         }
         struct Models: Decodable {
             struct Model: Decodable { let id: String }
@@ -118,7 +118,7 @@ public struct OpenAICompatClient: CleanupProviding {
         defer { executionPolicy?.release(data.count * 2) }
         guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw CleanupError.api(statusCode: code, data: data)
+            throw CleanupError.api(statusCode: code, data: data, key: apiKey)
         }
 
         struct Response: Decodable {

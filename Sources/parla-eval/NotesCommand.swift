@@ -3,13 +3,17 @@ import ParlaCore
 
 // parla-eval notes <folder> --route onDevice|provider
 //   Each subfolder holds transcript.json and reference.md (written by a person, before reading the notes).
-//   Writes notes.<route>.json, review.<route>.csv and stats.<route>.json beside them. A review sheet that
-//   already exists is kept, never overwritten: it may hold a person's answers.
+//   Writes notes.<route>.json, review.<route>.csv and stats.<route>.json beside them, or failed.<route>.txt.
+//   A recording that already has any of these for the route is skipped: a sheet may hold a person's answers.
 // parla-eval notes --score <folder>
-//   Reads the filled sheets and prints the counts and the lane 15 gates, per arrangement.
+//   Reads the filled sheets and prints the counts and the lane 15 gates, per arrangement, listing every
+//   recording that has no usable sheet.
 //
-// The provider route reads the provider, model and base URL from settings.json and the key only from the
-// environment (ANTHROPIC_API_KEY, or the variable named by cleanup.apiKeyEnvVar). Never Keychain.
+// The provider route takes everything from the environment (NoteEval.providerSettings), never settings.json
+// and never Keychain. `--model` overrides the notes default.
+//
+// ponytail: no locking. Do not run two evaluations at once on the same folder; the exclusive-create writes
+// only stop one run from overwriting the other's files, not from both spending model calls.
 
 /// A credential backend with nothing in it, so a command-line run can never reach Keychain.
 private struct NoKeychain: CredentialBackend {
@@ -39,7 +43,7 @@ private func recordings(_ folder: URL) throws -> [URL] {
 }
 
 func runNotes(_ arguments: [String]) async -> Int32 {
-    var args = arguments.filter { $0 != "notes" }
+    var args = Array(arguments.dropFirst()) // the subcommand token only; a folder may be named "notes"
     func option(_ name: String) -> String? {
         guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
         defer { args.removeSubrange(i...(i + 1)) }
@@ -47,35 +51,52 @@ func runNotes(_ arguments: [String]) async -> Int32 {
     }
     let scoring = args.contains("--score")
     args.removeAll { $0 == "--score" }
-    let route = option("--route")
-    guard args.count == 1 else { return fail("usage: parla-eval notes <folder> --route onDevice|provider | parla-eval notes --score <folder>") }
+    let route = option("--route"), model = option("--model")
+    guard args.count == 1 else { return fail("usage: parla-eval notes <folder> --route onDevice|provider [--model id] | parla-eval notes --score <folder>") }
     let folder = URL(fileURLWithPath: args[0], isDirectory: true)
     guard let subfolders = try? recordings(folder) else { return fail("cannot read \(folder.path)") }
-    return scoring ? score(subfolders) : await generate(subfolders, route: route)
+    return scoring ? score(subfolders) : await generate(subfolders, route: route, model: model)
 }
 
 private func score(_ subfolders: [URL]) -> Int32 {
-    var printed = false
-    defer { if !printed { print("no review sheets found") } }
+    func exists(_ url: URL) -> Bool { (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil }
+    var scored: [String: [NoteEval.Recording]] = [:], missing: [String: [String]] = [:]
     for arrangement in NoteEval.arrangements {
-        var found: [NoteEval.Recording] = []
-        for dir in subfolders {
-            let sheetURL = dir.appendingPathComponent("review.\(arrangement).csv")
-            guard let csv = try? String(contentsOf: sheetURL, encoding: .utf8) else { continue }
+        let files = subfolders.map { dir in ["review", "stats", "notes"].map { dir.appendingPathComponent("\($0).\(arrangement).\($0 == "review" ? "csv" : "json")") }
+            + [dir.appendingPathComponent("failed.\(arrangement).txt")] }
+        guard files.joined().contains(where: exists) else { continue } // this arrangement was never run
+        for (dir, urls) in zip(subfolders, files) {
+            let name = dir.lastPathComponent
+            if let reason = try? String(contentsOf: urls[3], encoding: .utf8) {
+                missing[arrangement, default: []].append("\(name): generation failed: \(reason.trimmingCharacters(in: .whitespacesAndNewlines))"); continue
+            }
+            guard exists(urls[0]) else { missing[arrangement, default: []].append("\(name): no review.\(arrangement).csv"); continue }
             do {
-                let stats = try JSONDecoder().decode(NoteEval.Stats.self,
-                                                     from: Data(contentsOf: dir.appendingPathComponent("stats.\(arrangement).json")))
-                found.append(.init(name: dir.lastPathComponent, sheet: try NoteEval.score(sheet: csv), stats: stats))
+                let stats = try JSONDecoder().decode(NoteEval.Stats.self, from: Data(contentsOf: urls[1]))
+                let sheet = try NoteEval.score(sheet: String(contentsOf: urls[0], encoding: .utf8), stats: stats)
+                scored[arrangement, default: []].append(.init(name: name, sheet: sheet, stats: stats))
             } catch {
-                return fail("\(dir.lastPathComponent), \(arrangement): \(error)")
+                missing[arrangement, default: []].append("\(name): \(urls[0].lastPathComponent) unreadable: \(error)")
             }
         }
-        if !found.isEmpty { printed = true; print(NoteEval.report(arrangement: arrangement, recordings: found) + "\n") }
     }
-    return 0
+    let reported = NoteEval.arrangements.filter { scored[$0] != nil || missing[$0] != nil }
+    guard !reported.isEmpty else { print("no review sheets found"); return 0 }
+    // Two arrangements are compared only on the recordings both have.
+    let shared = reported.count == 2 ? Set(scored[reported[0], default: []].map(\.name)).intersection(scored[reported[1], default: []].map(\.name)) : nil
+    for arrangement in reported {
+        var found = scored[arrangement, default: []]
+        if let shared {
+            let left = found.filter { !shared.contains($0.name) }
+            found.removeAll { !shared.contains($0.name) }
+            if !left.isEmpty { print("\(arrangement): left out, not in both arrangements: \(left.map(\.name).joined(separator: ", "))") }
+        }
+        print(NoteEval.report(arrangement: arrangement, recordings: found, missing: missing[arrangement, default: []]) + "\n")
+    }
+    return missing.values.joined().isEmpty ? 0 : 1
 }
 
-private func generate(_ subfolders: [URL], route: String?) async -> Int32 {
+private func generate(_ subfolders: [URL], route: String?, model chosenModel: String?) async -> Int32 {
     let model: NoteModel, name: String, windowBytes: Int
     switch route {
     case "onDevice":
@@ -86,15 +107,11 @@ private func generate(_ subfolders: [URL], route: String?) async -> Int32 {
         (model, name, windowBytes) = (onDevice, "Apple Intelligence", NoteGenerator.onDeviceWindowBytes)
     case "provider":
         let env = ProcessInfo.processInfo.environment
-        let credentials = CredentialStore(backend: NoKeychain())
-        var settings = SettingsStore(credentials: credentials).load()
-        settings.notesRoute = "provider" // this run only; settings.json is never written
-        let variable = settings.cleanup.provider == "openai-compatible" ? settings.cleanup.apiKeyEnvVar : "ANTHROPIC_API_KEY"
-        if let variable, (env[variable] ?? "").isEmpty {
-            return fail("set \(variable) in the environment; the command line never reads Keychain.")
-        }
-        do { (model, name) = try NoteModels.provider(settings: settings, env: env, credentials: credentials) }
-        catch { return fail(String(describing: error)) }
+        do {
+            let chosen = try NoteEval.providerSettings(env: env, model: chosenModel)
+            if let notice = chosen.notice { FileHandle.standardError.write(Data("notes: \(notice)\n".utf8)) }
+            (model, name) = try NoteModels.provider(settings: chosen.settings, env: env, credentials: CredentialStore(backend: NoKeychain()))
+        } catch { return fail(String(describing: error)) }
         windowBytes = NoteGenerator.providerWindowBytes
     default:
         return fail("choose --route onDevice or --route provider")
@@ -104,7 +121,15 @@ private func generate(_ subfolders: [URL], route: String?) async -> Int32 {
     for dir in subfolders {
         let label = dir.lastPathComponent
         let sheetURL = dir.appendingPathComponent("review.\(arrangement).csv")
-        if FileManager.default.fileExists(atPath: sheetURL.path) { print("\(label): kept, review.\(arrangement).csv exists"); continue }
+        let outputs = ["notes.\(arrangement).json", "stats.\(arrangement).json", "review.\(arrangement).csv", "failed.\(arrangement).txt"]
+        // lstat, so a dangling symlink counts as existing too.
+        if let kept = outputs.first(where: { (try? FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent($0).path)) != nil }) {
+            print("\(label): kept, \(kept) exists"); continue
+        }
+        func failed(_ message: String) {
+            print("\(label): \(message)"); code = 1
+            try? Data((message + "\n").utf8).write(to: dir.appendingPathComponent("failed.\(arrangement).txt"), options: .withoutOverwriting)
+        }
         do {
             let transcript = try JSONDecoder().decode(NoteTranscript.self, from: Data(contentsOf: dir.appendingPathComponent("transcript.json")))
             let reference = NoteEval.referenceLines(try String(contentsOf: dir.appendingPathComponent("reference.md"), encoding: .utf8))
@@ -120,21 +145,21 @@ private func generate(_ subfolders: [URL], route: String?) async -> Int32 {
                     route: arrangement, modelName: name, now: Int64(Date().timeIntervalSince1970 * 1_000_000_000), model: counted)
             } catch {
                 // Provider errors arrive already redacted by NoteModels; nothing here prints a key.
-                print("\(label): no notes (\(error)); last model error: \(log.snapshot.lastError ?? "none")"); code = 1; continue
+                failed("no notes (\(error)); last model error: \(log.snapshot.lastError ?? "none")"); continue
             }
             let elapsed = started.duration(to: clock.now)
             let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
             let stats = NoteEval.stats(document: document, transcript: transcript, modelCalls: log.snapshot.calls, seconds: seconds)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(document).write(to: dir.appendingPathComponent("notes.\(arrangement).json"))
-            try encoder.encode(stats).write(to: dir.appendingPathComponent("stats.\(arrangement).json"))
+            try encoder.encode(document).write(to: dir.appendingPathComponent("notes.\(arrangement).json"), options: .withoutOverwriting)
+            try encoder.encode(stats).write(to: dir.appendingPathComponent("stats.\(arrangement).json"), options: .withoutOverwriting)
             try Data(NoteEval.reviewSheet(document: document, transcript: transcript, reference: reference).utf8)
                 .write(to: sheetURL, options: .withoutOverwriting)
             print("\(label): \(stats.items) items, \(stats.dropped) dropped, \(stats.incompleteWindows) incomplete windows, "
                 + "\(stats.modelCalls) model calls, \(String(format: "%.1f", stats.seconds)) s")
         } catch {
-            print("\(label): skipped (\(error))"); code = 1
+            failed("skipped (\(error))")
         }
     }
     return code

@@ -237,8 +237,11 @@ public struct CleanupError: Error, CustomStringConvertible {
         if codes.contains(where: { ["invalid_request_error", "not_found_error", "model_not_found"].contains($0) }) { return .configuration }
         return nil
     }
-    static func api(statusCode: Int, data: Data) -> CleanupError {
-        let snippet = String(decoding: data.prefix(300), as: UTF8.self)
+    /// `key` is redacted from the whole body before the snippet is cut, so a key straddling the cut leaves no fragment.
+    static func api(statusCode: Int, data: Data, key: String? = nil) -> CleanupError {
+        var text = String(decoding: data, as: UTF8.self)
+        if let key, !key.isEmpty { text = text.replacingOccurrences(of: key, with: "[redacted]") }
+        let snippet = String(decoding: Data(text.utf8).prefix(300), as: UTF8.self)
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let body = json?["error"] as? [String: Any]
         let code = body?["code"] as? String
@@ -475,7 +478,7 @@ public struct CleanupClient: CleanupProviding {
         defer { executionPolicy?.release(data.count * 2) }
         guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw CleanupError.api(statusCode: code, data: data)
+            throw CleanupError.api(statusCode: code, data: data, key: apiKey)
         }
 
         struct Response: Decodable {

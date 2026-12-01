@@ -39,7 +39,8 @@ public enum NoteModels {
                                             http: http, usage: noUsage)
             return ({ system, user in
                 try await redactingCredential(access) {
-                    try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout)
+                    // A reply that echoes the key is scrubbed before anything writes or prints it.
+                    access.redacting(try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout))
                 }
             }, model?.isEmpty == false ? model! : "server default")
         }
@@ -49,7 +50,8 @@ public enum NoteModels {
         let client = CleanupClient(apiKey: key, model: model, http: http, usage: noUsage)
         return ({ system, user in
             try await redactingCredential(access) {
-                try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout)
+                // A reply that echoes the key is scrubbed before anything writes or prints it.
+                    access.redacting(try await client.complete(system: system, user: user, maxTokens: providerMaxTokens, timeout: providerTimeout))
             }
         }, model)
     }

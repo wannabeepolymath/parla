@@ -24,6 +24,7 @@ public enum NoteEval {
             self.supported = supported; self.partly = partly; self.notSupported = notSupported; self.unfilledItems = unfilledItems
             self.covered = covered; self.notCovered = notCovered; self.unfilledReference = unfilledReference
         }
+        public var items: Int { supported + partly + notSupported + unfilledItems }
         static func + (a: Sheet, b: Sheet) -> Sheet {
             Sheet(supported: a.supported + b.supported, partly: a.partly + b.partly, notSupported: a.notSupported + b.notSupported,
                   unfilledItems: a.unfilledItems + b.unfilledItems, covered: a.covered + b.covered,
@@ -97,9 +98,14 @@ public enum NoteEval {
     }
 
     /// Counts a filled sheet. Blank answers are unfilled; anything but yes / partly / no (or yes / no) is refused.
+    /// A sheet without its header or its reference block is refused: an empty or cut-off file must not score.
     public static func score(sheet csv: String) throws -> Sheet {
         var sheet = Sheet(), inReference = false
-        for (index, row) in try rows(csv).enumerated() {
+        let all = try rows(csv)
+        guard let header = all.first, header.starts(with: ["section", "text", "cited", "supported"]) else {
+            throw InvalidSheet(description: "the header row is missing")
+        }
+        for (index, row) in all.enumerated() {
             if row.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) || index == 0 { continue }
             if row.first == "reference", row.count >= 2, row[1] == "covered" { inReference = true; continue }
             let answer = (row.count > (inReference ? 1 : 3) ? row[inReference ? 1 : 3] : "").trimmingCharacters(in: .whitespaces).lowercased()
@@ -115,11 +121,46 @@ public enum NoteEval {
                 throw InvalidSheet(description: "row \(index + 1): \"\(answer)\" is not \(inReference ? "yes or no" : "yes, partly or no")")
             }
         }
+        guard inReference else { throw InvalidSheet(description: "the reference block is missing") }
         return sheet
     }
 
+    /// `score(sheet:)`, then the item rows must match the items the notes had.
+    public static func score(sheet csv: String, stats: Stats) throws -> Sheet {
+        let sheet = try score(sheet: csv)
+        guard sheet.items == stats.items else {
+            throw InvalidSheet(description: "\(sheet.items) item rows, but the notes had \(stats.items) items")
+        }
+        return sheet
+    }
+
+    /// `--route provider` chooses from the environment only, never settings.json: ANTHROPIC_API_KEY, else
+    /// OPENAI_API_KEY with an optional OPENAI_BASE_URL. OPENAI_BASE_URL alone is a keyless local server, and
+    /// `notice` says so. `model` nil keeps the notes default (Anthropic's cleanup model, or the server's choice).
+    public static func providerSettings(env: [String: String], model: String?) throws -> (settings: Settings, notice: String?) {
+        var settings = Settings()
+        settings.notesRoute = "provider"
+        let model = model.map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+        if !(env["ANTHROPIC_API_KEY"] ?? "").isEmpty {
+            settings.cleanup.provider = "anthropic"
+            if let model { settings.cleanupModel = model }
+            return (settings, nil)
+        }
+        let key = env["OPENAI_API_KEY"] ?? "", base = env["OPENAI_BASE_URL"] ?? ""
+        guard !key.isEmpty || !base.isEmpty else {
+            throw CredentialFailure("set ANTHROPIC_API_KEY, or OPENAI_API_KEY (with OPENAI_BASE_URL for another server), "
+                + "or OPENAI_BASE_URL alone for a keyless local server.")
+        }
+        settings.cleanup.provider = "openai-compatible"
+        settings.cleanup.baseURL = base.isEmpty ? "https://api.openai.com/v1" : base
+        settings.cleanup.apiKeyEnvVar = key.isEmpty ? nil : "OPENAI_API_KEY"
+        settings.cleanup.model = model
+        return (settings, key.isEmpty ? "OPENAI_API_KEY is not set: calling \(base) without a key." : nil)
+    }
+
     /// Lane 15 gates (a proposal, S5), judged only on ten or more recordings whose sheets are complete.
-    public static func report(arrangement: String, recordings: [Recording]) -> String {
+    /// `missing` lists recordings with no usable sheet ("name: reason"); any of them blocks a verdict.
+    public static func report(arrangement: String, recordings: [Recording], missing: [String] = []) -> String {
         let total = recordings.map(\.sheet).reduce(Sheet(), +)
         let judged = total.supported + total.partly + total.notSupported
         let referenced = total.covered + total.notCovered
@@ -131,11 +172,16 @@ public enum NoteEval {
                    "  reference lines covered \(share(total.covered, referenced)) (\(total.covered) of \(referenced); \(total.unfilledReference) unfilled)",
                    "  recordings with an incomplete window: \(incomplete) of \(recordings.count)"]
         out += recordings.map { "  \($0.name): dropped \($0.stats.dropped), \(String(format: "%.1f", $0.stats.seconds)) s to notes" }
+        out += missing.map { "  missing \($0)" }
         let unfilled = total.unfilledItems + total.unfilledReference
-        if recordings.count < minimumRecordings {
+        if !missing.isEmpty {
+            out.append("  gates: not judged: \(missing.count) recording\(missing.count == 1 ? "" : "s") missing or unreadable")
+        } else if recordings.count < minimumRecordings {
             out.append("  gates: not enough recordings (\(recordings.count) of \(minimumRecordings))")
         } else if unfilled > 0 {
             out.append("  gates: not judged: \(unfilled) rows unfilled")
+        } else if judged == 0 || referenced == 0 {
+            out.append("  gates: not judged: no \(judged == 0 ? "items" : "reference lines") to judge")
         } else {
             // Integer comparisons: a share exactly at the limit must not flip on rounding.
             func gate(_ name: String, coverage: Int) -> String {
