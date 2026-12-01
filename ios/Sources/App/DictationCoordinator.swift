@@ -11,6 +11,7 @@ import ParlaCore
     let settings: AppSettings
     let models = ModelDownloads()
     let notes: NoteRecorder
+    let processor: NoteProcessor
     @Published private(set) var session: DictationSession?
     @Published private(set) var isStarting = false
     @Published var message: String?
@@ -38,9 +39,13 @@ import ParlaCore
     private init() {
         settings = AppSettings(root: library.root)
         notes = NoteRecorder(root: library.root, source: .microphone { [library] in library.library.preferences.microphoneID }, live: true)
+        processor = NoteProcessor(root: library.root, recorder: notes, settings: { [settings] in settings.current },
+                                  acquire: { try await NoteProcessor.recognizer($0) },
+                                  writer: { [settings] in try NoteProcessor.writer($0, credentials: settings.store.credentials) })
         do {
             try library.prepareDirectories(); try library.sweepAudio()
             notes.recover() // before the dictation check below, which must not fail a note's session
+            processor.resume()
             if let stale = try SessionStore().read(), stale.kind != .note, [.recording, .processing].contains(stale.phase) {
                 try SessionStore().update(id: stale.id, generation: stale.generation) {
                     $0.phase = .failed; $0.error = "The previous dictation ended when Parla closed. Start a new dictation."; $0.result = nil
@@ -58,12 +63,17 @@ import ParlaCore
             self.stop(warning: warning)
             self.message = warning
         }
+        // Transcription waits while the phone is hot or in Low Power Mode; look again when either changes.
+        for name in [ProcessInfo.thermalStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.processor.kick() } }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
     }
     func foreground() {
         settings.reload()
         do { try library.reload(); try library.sweepAudio() }
         catch { message = error.localizedDescription }
+        processor.resume()
         tick()
     }
     func start(destination: DeliveryDestination = .app, pending: DictationSession? = nil, requiresActivity: Bool = false) {

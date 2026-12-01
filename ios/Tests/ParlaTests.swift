@@ -732,3 +732,181 @@ final class NotesHomeTests: XCTestCase {
         }
     }
 }
+@MainActor final class NoteProcessorTests: XCTestCase {
+    private final class Fake {
+        var ms: Int64 = 0, cool = true, text: String?, reply = "", settings = Settings()
+        var acquired = 0, inFlight = 0, most = 0, writers = 0, begun = 0, ended = 0
+        var calls: [Int] = []
+        var expire: (() -> Void)?, onRecognize: (() -> Void)?
+    }
+    private final class Keys: CredentialBackend {
+        var reads = 0
+        func status(_ scope: CredentialScope) -> CredentialStatus { .missing }
+        func read(_ scope: CredentialScope, interactive: Bool) -> CredentialRead { reads += 1; return .missing }
+        func add(_ value: String, scope: CredentialScope, interactive: Bool) -> CredentialMutation { .error }
+        func update(_ value: String, scope: CredentialScope, interactive: Bool) -> CredentialMutation { .error }
+        func delete(_ scope: CredentialScope) -> CredentialMutation { .error }
+    }
+    private static let meeting = #"{"kind":"meeting","title":"Planning","sections":[{"id":"decisions","items":[{"type":"point","text":"Ship on Friday","lines":[1]}]}]}"#
+    private static let lecture = #"{"kind":"lecture","title":"Shipping talk","sections":[{"id":"ideas","items":[{"type":"point","text":"Ship on Friday","lines":[1]}]}]}"#
+    private static let long = String(repeating: "We agreed to ship on Friday. ", count: 8)
+    private var root: URL!
+    private var store: SessionStore!
+    private let fake = Fake()
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        store = SessionStore(file: ProtectedFile(url: root.appendingPathComponent("session.json"), initial: { SessionEnvelope() }))
+        fake.settings.notesRoute = "off"
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+    private func pair() -> (NoteRecorder, NoteProcessor) {
+        let fake = fake, store = store!
+        let recorder = NoteRecorder(root: root, sessions: { store }, source: .init(start: { _ in }, stop: {}), clock: { fake.ms }, freeSpace: { 1 << 40 })
+        let processor = NoteProcessor(root: root, recorder: recorder, settings: { fake.settings },
+            acquire: { _ in
+                fake.acquired += 1
+                return { samples in
+                    fake.inFlight += 1; fake.most = max(fake.most, fake.inFlight); fake.calls.append(samples.count)
+                    await Task.yield()
+                    fake.onRecognize?()
+                    fake.inFlight -= 1
+                    return .init(text: fake.text ?? "heard \(samples.count)", cues: nil)
+                }
+            },
+            writer: { _ in fake.writers += 1; return .init(model: { _, _ in fake.reply }, name: "fake", windowBytes: NoteGenerator.onDeviceWindowBytes) },
+            mayTranscribe: { fake.cool },
+            background: ProcessingBackgroundTime(begin: { expiration in fake.begun += 1; fake.expire = { expiration() }; return UIBackgroundTaskIdentifier(rawValue: 7) },
+                                                 finish: { _ in fake.ended += 1 }))
+        return (recorder, processor)
+    }
+    private func speech(_ count: Int) -> [Float] { (0..<count).map { Float(sin(Double($0) / 9)) * 0.2 } }
+    private func capture(_ id: UUID) throws -> NoteCapture { try NoteCapture.load(NoteRecorder.folder(root, id)) }
+    private var library: NoteLibrary { NoteLibrary(root: root, legacyRecordingRoot: nil) }
+    private func transcript(_ id: UUID) throws -> NoteTranscript? { try library.readTranscript(id).map { try JSONDecoder().decode(NoteTranscript.self, from: $0) } }
+    private func notes(_ id: UUID) throws -> NoteDocument? { try library.readNotes(id).map { try JSONDecoder().decode(NoteDocument.self, from: $0) } }
+
+    func testChunksTranscribedInOrderOneAtATime() async throws {
+        let (recorder, processor) = pair()
+        let id = try await recorder.start(route: "off")
+        recorder.append(speech(NoteRecorder.chunkFrames))
+        await processor.drain()
+        XCTAssertEqual(fake.calls, [480_000], "A sealed chunk is transcribed while recording goes on")
+        XCTAssertTrue(recorder.recording); XCTAssertEqual(processor.lines, ["heard 480000"])
+        recorder.append(speech(NoteRecorder.chunkFrames)); recorder.append(speech(16_000)); recorder.stop()
+        await processor.drain()
+        XCTAssertEqual(fake.calls, [480_000, 480_000, 16_000]); XCTAssertEqual(fake.most, 1); XCTAssertEqual(fake.acquired, 1)
+        XCTAssertEqual(try capture(id).chunks.map(\.transcribed), [true, true, true])
+        let lines = try XCTUnwrap(try transcript(id)).lines
+        XCTAssertEqual(lines.map(\.audio), ["00001.wav", "00002.wav", "00003.wav"])
+        XCTAssertEqual(lines.map(\.start), [0, 30_000, 60_000])
+        XCTAssertFalse(try XCTUnwrap(try transcript(id)).approximate, "Phone times are measured")
+        XCTAssertEqual(try library.load(id).status, .ready)
+    }
+    func testTranscriptionPausesWhenThermalStateSerious() async throws {
+        let (recorder, processor) = pair()
+        fake.cool = false
+        let id = try await recorder.start(route: "off")
+        recorder.append(speech(NoteRecorder.chunkFrames))
+        await processor.drain()
+        XCTAssertEqual(fake.calls, []); XCTAssertTrue(recorder.recording, "Recording goes on while transcription waits")
+        XCTAssertEqual(try capture(id).chunks.map(\.transcribed), [false])
+        fake.cool = true; processor.kick()
+        await processor.drain()
+        XCTAssertEqual(fake.calls, [480_000]); XCTAssertEqual(try capture(id).chunks.map(\.transcribed), [true])
+    }
+    func testStopFinishesRemainingChunksThenWritesTranscriptAndNotes() async throws {
+        let (recorder, processor) = pair()
+        fake.cool = false; fake.text = Self.long; fake.reply = Self.meeting; fake.settings.notesRoute = "onDevice"
+        let id = try await recorder.start(route: "onDevice")
+        recorder.append(speech(NoteRecorder.chunkFrames + 16_000))
+        fake.cool = true; recorder.stop()
+        XCTAssertEqual(fake.begun, 1, "Remaining work runs under a background task")
+        await processor.drain()
+        XCTAssertEqual(fake.calls, [480_000, 16_000])
+        XCTAssertEqual(try transcript(id)?.lines.count, 2)
+        let document = try XCTUnwrap(try notes(id))
+        XCTAssertEqual(document.kind, "meeting"); XCTAssertEqual(document.route, "onDevice"); XCTAssertEqual(document.model, "fake")
+        let record = try library.load(id)
+        XCTAssertEqual(record.status, .ready); XCTAssertEqual(record.title, "Planning"); XCTAssertEqual(record.kind, "meeting")
+        XCTAssertEqual(fake.ended, 1); XCTAssertFalse(processor.holdsRecognizer, "The recognizer is released after the recording")
+    }
+    func testBackgroundExpiryLeavesNoteTranscribingAndResumesLater() async throws {
+        let (recorder, processor) = pair()
+        fake.cool = false
+        let id = try await recorder.start(route: "off")
+        recorder.append(speech(NoteRecorder.chunkFrames + 16_000))
+        fake.cool = true
+        fake.onRecognize = { [fake] in fake.onRecognize = nil; fake.expire?() }
+        recorder.stop()
+        await processor.drain()
+        XCTAssertEqual(try library.load(id).status, .transcribing)
+        XCTAssertEqual(try capture(id).chunks.map(\.transcribed), [false, false], "A result that arrives after expiry is not kept")
+        XCTAssertNil(try transcript(id)); XCTAssertEqual(fake.ended, 1)
+        processor.resume()
+        await processor.drain()
+        XCTAssertEqual(try library.load(id).status, .ready)
+        XCTAssertEqual(try transcript(id)?.lines.count, 2)
+    }
+    func testAppleSpeechChunkBecomesOneLine() async throws {
+        XCTAssertEqual(NoteProcessor.heard(text: "  hello there ", cues: nil), .init(text: "hello there", cues: nil))
+        XCTAssertEqual(NoteProcessor.heard(text: " ", cues: nil), .init(text: nil, cues: nil), "Blank is silence, not a line")
+        XCTAssertEqual(NoteProcessor.heard(text: "a b", cues: [.init(text: " a", start: 0, end: 40), .init(text: " b", start: 40, end: 90)]),
+                       .init(text: "a b", cues: [.init(start: 0, end: 40, text: " a"), .init(start: 40, end: 90, text: " b")]))
+        let (recorder, processor) = pair()
+        fake.text = "hello there"
+        let id = try await recorder.start(route: "off")
+        recorder.append(speech(NoteRecorder.chunkFrames + 32_000)); recorder.stop()
+        await processor.drain()
+        XCTAssertEqual(try transcript(id)?.lines, [
+            .init(id: 1, track: 0, start: 0, end: 30_000, text: "hello there", audio: "00001.wav", offset: 0),
+            .init(id: 2, track: 0, start: 30_000, end: 32_000, text: "hello there", audio: "00002.wav", offset: 0),
+        ])
+    }
+    func testProviderRouteUsedOnlyWhenChosen() async throws {
+        let keys = Keys(), credentials = CredentialStore(backend: keys)
+        var settings = Settings()
+        settings.cleanup.provider = "openai-compatible"; settings.cleanup.baseURL = "https://fixture.invalid"
+        for route in ["onDevice", "off"] {
+            settings.notesRoute = route
+            do { let writer = try NoteProcessor.writer(settings, credentials: credentials); XCTAssertEqual(writer.name, "Apple Intelligence", route) }
+            catch { XCTAssertEqual(error as? NoteGenerator.Failure, .noNotes, route) }
+        }
+        XCTAssertEqual(keys.reads, 0, "No provider is touched unless chosen")
+        settings.notesRoute = "provider"
+        let writer = try NoteProcessor.writer(settings, credentials: credentials)
+        XCTAssertEqual(writer.name, "server default"); XCTAssertEqual(writer.windowBytes, NoteGenerator.providerWindowBytes)
+        XCTAssertEqual(keys.reads, 1)
+        // With notes off, a finished note never asks for a writer.
+        let (recorder, processor) = pair()
+        fake.text = Self.long
+        let id = try await recorder.start(route: "off")
+        recorder.append(speech(32_000)); recorder.stop()
+        await processor.drain()
+        XCTAssertEqual(fake.writers, 0); XCTAssertNil(try notes(id)); XCTAssertEqual(try library.load(id).status, .ready)
+    }
+    func testNotesTransportAllowsNinetySeconds() async throws {
+        var seen: [TimeInterval] = []
+        CleanupURLProtocol.reply = { seen.append($0.request.timeoutInterval); $0.respond(Data("{}".utf8)) }
+        let configuration = { let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CleanupURLProtocol.self]; return config }
+        let request = URLRequest(url: URL(string: "https://fixture.invalid/v1/messages")!, timeoutInterval: NoteModels.providerTimeout)
+        _ = try await NotesHTTP(configuration: configuration).post(request)
+        _ = try await CleanupHTTP(configuration: configuration).post(request)
+        XCTAssertEqual(seen, [90, 15])
+    }
+    func testRegenerateWithKindKeepsPreviousNotes() async throws {
+        let (recorder, processor) = pair()
+        fake.text = Self.long; fake.reply = Self.meeting; fake.settings.notesRoute = "onDevice"
+        let id = try await recorder.start(route: "onDevice")
+        recorder.append(speech(32_000)); recorder.stop()
+        await processor.drain()
+        XCTAssertEqual(try notes(id)?.kind, "meeting")
+        fake.reply = Self.lecture
+        try await processor.regenerate(id: id, kind: "lecture")
+        XCTAssertEqual(try notes(id)?.kind, "lecture")
+        let record = try library.load(id)
+        XCTAssertEqual(record.kindChosen, "lecture"); XCTAssertEqual(record.kind, "lecture"); XCTAssertEqual(record.status, .ready)
+        XCTAssertTrue(try library.restorePreviousNotes(id))
+        XCTAssertEqual(try notes(id)?.kind, "meeting", "The previous notes were kept")
+    }
+}

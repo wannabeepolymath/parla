@@ -12,8 +12,17 @@ struct NoteCapture: Codable, Equatable {
         var startMs: Int64
         var frames: Int              // 16 kHz mono PCM16, at most `NoteRecorder.chunkFrames`
         var transcribed = false
+        var heard: Heard?            // set with `transcribed` by NoteProcessor
         var name: String { String(format: "%05d.wav", index) }
         var endMs: Int64 { startMs + Int64(frames / 16) }
+    }
+    /// One chunk's recognition. Cues (Whisper) are 10 ms units from the chunk's first sample; text alone (Apple Speech)
+    /// becomes one line. No text and no cues is silence; `lost` is a failure the transcript shows as a gap.
+    struct Heard: Codable, Equatable {
+        struct Cue: Codable, Equatable { var start: Int64; var end: Int64; var text: String }
+        var text: String?
+        var cues: [Cue]?
+        var lost = false
     }
     struct Gap: Codable, Equatable {
         var startMs: Int64
