@@ -110,10 +110,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }))
         _ = noteControls // subscribes to the controller's note events
         hud.onNoteStop = { [weak self] in MainActor.assumeIsolated { self?.noteControls.stop() } }
-        // ponytail: opens the Notes page; selecting `noteControls.lastSaved` there is lane 07's.
+        // Lane 07: the Notes page records and stops through the same controls as the pill and menu bar.
+        meetingHub.noteRecordAction = { [weak self] in MainActor.assumeIsolated { self?.noteControls.toggle() } }
+        meetingHub.noteStopAction = { [weak self] in MainActor.assumeIsolated { self?.noteControls.stop() } }
         hud.onNoteOpen = { [weak self] in
             guard let self else { return }
-            self.templates.cancel("Form canceled."); self.hubModel.requestedPage = .meetings; self.hubController.show()
+            MainActor.assumeIsolated { self.meetingHub.requestedNote = self.noteControls.lastSaved }
+            self.templates.cancel("Form canceled."); self.hubModel.requestedPage = .notes; self.hubController.show()
         }
         meetingIndicatorObserver = meetingHub.$model.sink { [weak self] model in
             guard let self else { return }

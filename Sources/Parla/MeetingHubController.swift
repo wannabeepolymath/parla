@@ -185,6 +185,13 @@ import ParlaCore
     /// The queue's notes generation, cancelled with transcription so a recording never waits for a model.
     private var notesTask: Task<NoteDocument,Error>?
     private var regenerating: Set<UUID> = []
+    private var playback: MeetingRecognitionExecution.Authority?
+    /// Set before the Notes page opens to select a note (the pill's Open).
+    @Published var requestedNote: UUID?
+    /// The Notes page's Record and Stop go through `NoteControls` (acknowledgement, remembered source, pending
+    /// fallback), set by the app. Never `stopAndSave()` directly from the page.
+    var noteRecordAction: () -> Void = {}
+    var noteStopAction: () -> Void = {}
     var onNoteEvent: ((NoteEvent) -> Void)?
     func bind(_ dependencies: Dependencies) {
         guard self.dependencies == nil else { return }
@@ -468,7 +475,7 @@ import ParlaCore
     /// Leaving the page or closing the window ends page concerns only; recording and processing go on.
     func leavePage() {
         page = false; pageIntent = UUID(); challenge = nil; recordingChallenge = nil
-        verifiedText = nil; owner?.revokeTextReads(); publish()
+        verifiedText = nil; owner?.revokeTextReads(); playback?.revoke(); playback = nil; publish()
     }
     func windowClosed() { leavePage() }
     /// Focus loss deliberately has no recording side effect.
@@ -1233,6 +1240,27 @@ extension MeetingHubController {
     /// Ticks are stored by item id, so a tick survives a reload, and a kind switch only where the item is unchanged.
     func setTask(_ id: UUID,item: String,checked: Bool) {
         updateNote(id) { $0.checked.removeAll { $0 == item }; if checked { $0.checked.append(item) } }
+    }
+    /// "Restore previous" is offered while the note has `notes.previous.json`.
+    func hasPreviousNotes(_ id: UUID) -> Bool {
+        // ponytail: NoteLibrary's layout (notes/<id>/) read here; NoteLibrary has no presence query.
+        guard let d = dependencies else { return false }
+        return FileManager.default.fileExists(atPath:d.libraryRoot.appendingPathComponent("notes/\(id.uuidString)/notes.previous.json").path)
+    }
+    /// One sealed chunk's audio, for playing a proof. Needs the note's store, so it waits while busy; the read is
+    /// page-bound (leaving the page revokes it).
+    func readNoteAudio(_ id: UUID,chunk: UUID) async throws -> Data {
+        guard page,!busy,admits,idle else { throw MeetingSession.Failure.held }
+        let authority = MeetingRecognitionExecution.Authority(); playback?.revoke(); playback = authority
+        var data: Data?
+        try await perform(.text) { [weak self] in
+            guard let self else { return }
+            let value = try await self.switchOwner(to:id,explicitReentry:true)
+            try await value.openMetadata()
+            data = try await value.readSource(chunk:chunk,authorized:authority.currentClosure)
+        }
+        guard authority.current,let data else { throw CancellationError() }
+        return data
     }
     /// The note whose store is open, if any; its live store facts (`model.metadata`) belong to it.
     var loadedNote: UUID? { ownerNote }

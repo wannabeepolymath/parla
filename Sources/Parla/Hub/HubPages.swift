@@ -189,8 +189,43 @@ struct GeneralPage: View {
                     ShortcutPill(text: "Esc")
                 }
             }
+            HubSection("Notes") {
+                HubRow("Record a note", detail: "Press to start, press again to stop and save") {
+                    ShortcutRecorder(model: model, optionalPath: \.recordNote)
+                }
+                HubDivider()
+                HubRow("Write notes", detail: notesRouteDetail) {
+                    Picker("Write notes", selection: $model.settings.notesRoute) {
+                        Text("On this Mac").tag("onDevice")
+                        Text(notesProvider.prefix(1).uppercased() + notesProvider.dropFirst()).tag("provider")
+                        Text("Off").tag("off")
+                    }
+                    .labelsHidden().frame(width: 210)
+                }
+                if let accepted = model.settings.notesAcknowledgedAt {
+                    HubDivider()
+                    HubRow("Recording notice accepted on \(accepted.formatted(date: .abbreviated, time: .omitted))",
+                           detail: "Reset to see it again before the next recording") {
+                        Button("Reset") { model.settings.notesAcknowledgedAt = nil }.buttonStyle(HubButtonStyle())
+                    }
+                }
+            }
         }
         .onReceive(permissionTick) { _ in model.refreshPermissions() }
+    }
+
+    /// The AI Cleanup provider notes would be sent to.
+    private var notesProvider: String {
+        if model.settings.usesAppleIntelligence { return "your AI Cleanup provider" }
+        return model.settings.cleanup.provider == "openai-compatible" ? "OpenAI-compatible server" : "Anthropic"
+    }
+
+    private var notesRouteDetail: String? {
+        switch model.settings.notesRoute {
+        case "provider": return "Sends the transcript text to \(notesProvider). Audio stays on this Mac."
+        case "onDevice": return LocalCleanupNative.availability([]) == nil ? nil : "Apple Intelligence isn't available on this Mac, so notes can't be written here."
+        default: return nil
+        }
     }
 
     private func shortcutRow(_ label: String, _ detail: String?,
