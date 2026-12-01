@@ -2,8 +2,7 @@
 
 Wave 4 · Risk: Medium · Depends on: lane 13
 
-Code facts were corrected against `a4e212d` where the check found differences. Lane 12's first step
-(a fresh read of the Android code) applies to this lane too.
+Code facts were re-read against `14104da` (lane 12's first step).
 
 ## Goal
 
@@ -12,31 +11,44 @@ A Notes tab with the list and record button, a recording screen, and the note sc
 Design reference: `docs/design/parla-notes-mobile.html`. Use the app's existing Compose and
 Material 3 styling; the mockup shows layout and content.
 
-## What exists today (Android map §5, §7)
+## What exists today (re-read at `14104da`)
 
-- One `MainActivity` with Compose. A `rememberSaveable` string route, a drawer, and tabs: Home,
-  Dictionary, Style, Snippets. No Navigation component and no `ViewModel` classes; state comes from
-  `Store` and service flows.
-- Home is the dictation history (`HomeScreen`, `HistoryCard`). There is no history search.
-- `AudioRecoveryScreen` already plays a stored WAV under an exclusive lease, with Play and Stop.
-  Its player, `RecoveryPlayback`, only accepts `RecordingStore` recovery files; note audio cannot be
-  handed to it.
+- One `MainActivity` with Compose (`ParlaApp` in `K/MainActivity.kt`). A `rememberSaveable` string
+  route (default "Home"), a `ModalNavigationDrawer`, and tabs from `val tabs = listOf("Home",
+  "Dictionary", "Style", "Snippets")`. `when (route)` has no `else`: an unknown route draws an empty
+  page. Other code opens a route through `MainActivity.requestedRoute` or the activity's `route`
+  intent extra. No Navigation component and no `ViewModel` classes; state comes from `Store` and
+  service flows.
+- Home is the dictation history (`HomeScreen`, `HistoryCard`, both private in `K/MainActivity.kt`),
+  grouped by day. Search and export live on a separate History page (`HistoryScreen` in
+  `K/HistoryScreen.kt`, route "History"), reached from Settings → Tools and from Home's
+  `HistoryExportControls` ("Search history").
+- `AudioRecoveryScreen` (`K/CoreScreens.kt`) already plays a stored WAV under an exclusive lease,
+  with Play and Stop, and stops playback on `ON_STOP`. `RecoveryPlayback` (`K/AudioRecovery.kt`)
+  only accepts `RecordingStore` recovery files; note audio cannot be handed to it. The player
+  underneath, `RecoveryPlayer` / `AndroidRecoveryPlayer` (`MediaPlayer`), takes any `File`.
+- The Settings screen is `SettingsScreen` (private in `K/MainActivity.kt`), built from
+  `SettingsSection` and `SettingsRow`.
+- Sharing text: `shareHistory` and `MAX_HISTORY_SHARE_BYTES = 100 * 1024` in `K/HistoryExport.kt`.
+- `NoteExport.swift` (lane 07) does not exist yet at `14104da`.
 
 ## Decisions
 
 - **Notes becomes the first tab.** Home (history) stays as the second. Nothing is removed.
 - **Same content rules as lanes 07 and 11.** This lane lists only what is Android-specific.
 - **Playback follows `AudioRecoveryScreen`'s pattern** with a small player of its own:
-  screen-owned, stops on navigation and when the app is backgrounded.
+  screen-owned, stops on navigation and when the app is backgrounded. It may reuse
+  `AndroidRecoveryPlayer`, which is not tied to `RecordingStore`.
 - **Export text is checked on its own,** not byte-for-byte against the Mac.
 
 ## Files owned
 
-- `K/MainActivity.kt` (route and tab)
+- `K/MainActivity.kt` (route, tab, and the Settings screen's Notes group)
 - `K/NotesScreens.kt` (new): `NotesScreen`, `NoteRecordingScreen`, `NoteScreen`
 - `K/NoteExport.kt` (new; same shape as `NoteExport.swift`)
-- the Settings screen (a Notes group: "Write notes": \<provider\> / Off, with "Sends the transcript
-  text to \<provider\>. Audio stays on this phone."; the recording notice date with Reset)
+- the Settings screen, `SettingsScreen` in `K/MainActivity.kt` (a Notes group: "Write notes":
+  \<provider\> / Off, with "Sends the transcript text to \<provider\>. Audio stays on this phone.";
+  the recording notice date with Reset)
 - `android/app/src/test/java/dev/parla/android/NotesScreensTest.kt`, `NoteExportTest.kt` (new)
 
 ## Android-specific behaviour
