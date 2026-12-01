@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 import ParlaCore
 
-/// `capture.json`: what the recorder has sealed to disk, rewritten atomically after every change.
+/// `capture.json`: what the recorder has sealed to disk, rewritten atomically and synced after every change.
 /// `startMs` comes from a continuous clock since the part began, so gaps are measured, not guessed.
 struct NoteCapture: Codable, Equatable {
     enum State: String, Codable { case recording, stopped, interrupted }
@@ -32,13 +32,57 @@ struct NoteCapture: Codable, Equatable {
     var state = State.recording
     var chunks: [Chunk] = []
     var gaps: [Gap] = []
-    var endMs: Int64 { chunks.last?.endMs ?? 0 }
+    /// The end of what is accounted for: the last chunk or the last gap, whichever is later.
+    var endMs: Int64 { max(chunks.last?.endMs ?? 0, gaps.map { $0.endMs ?? $0.startMs }.max() ?? 0) }
     static func load(_ folder: URL) throws -> NoteCapture {
         try JSONDecoder().decode(Self.self, from: Data(contentsOf: folder.appendingPathComponent("capture.json")))
     }
-    func save(_ folder: URL) throws {
-        try JSONEncoder().encode(self).write(to: folder.appendingPathComponent("capture.json"),
-                                             options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    func save(_ folder: URL) throws { try NoteFiles.write(JSONEncoder().encode(self), to: folder.appendingPathComponent("capture.json")) }
+}
+
+/// Crash-safe files for a note: a crash or power loss leaves the old file or the new one, never a torn one.
+enum NoteFiles {
+    /// Writes beside `url`, syncs, renames into place, then syncs the folder so the new entry is on disk too.
+    static func write(_ data: Data, to url: URL) throws {
+        let folder = url.deletingLastPathComponent(), temp = folder.appendingPathComponent(".\(url.lastPathComponent).tmp")
+        try data.write(to: temp, options: .completeFileProtectionUntilFirstUserAuthentication)
+        do {
+            let handle = try FileHandle(forWritingTo: temp)
+            defer { try? handle.close() }
+            try handle.synchronize()
+            guard rename(temp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch { try? FileManager.default.removeItem(at: temp); throw error }
+        try sync(folder)
+    }
+    static func sync(_ folder: URL) throws {
+        let fd = Darwin.open(folder.path, O_RDONLY)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(fd) }
+        guard fsync(fd) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+    /// 16 kHz mono PCM16 with the canonical 44-byte header, so recovery can check a chunk by its header and size alone.
+    static func wav(_ samples: [Float]) -> Data {
+        var data = header(frames: samples.count)
+        let pcm = samples.map { Int16((($0.isFinite ? max(-1, min(1, $0)) : 0) * 32_767).rounded()).littleEndian }
+        pcm.withUnsafeBytes { data.append(contentsOf: $0) }
+        return data
+    }
+    static func header(frames: Int) -> Data {
+        var data = Data()
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        data.append(contentsOf: Array("RIFF".utf8)); put(UInt32(36 + frames * 2)); data.append(contentsOf: Array("WAVEfmt ".utf8))
+        put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(16_000)); put(UInt32(32_000)); put(UInt16(2)); put(UInt16(16))
+        data.append(contentsOf: Array("data".utf8)); put(UInt32(frames * 2))
+        return data
+    }
+    /// The frames of a chunk exactly as `wav` wrote it, else nil (missing, torn, or not ours).
+    static func sealedFrames(_ url: URL) -> Int? {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+              size > 44, size <= 44 + NoteRecorder.chunkFrames * 2, size % 2 == 0,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let frames = (size - 44) / 2
+        return (try? handle.read(upToCount: 44)) == header(frames: frames) ? frames : nil
     }
 }
 
@@ -46,12 +90,15 @@ struct NoteCapture: Codable, Equatable {
 /// the chunk in memory. The note holds the shared session (kind `note`): dictation and the keyboard are refused and the
 /// lock-screen Stop and Cancel find it.
 @MainActor final class NoteRecorder: ObservableObject {
-    /// Delivers 16 kHz mono samples on the main actor between `start` and `stop`.
+    /// What a source hands over on main: 16 kHz mono samples, or the length of audio that never arrived — buffers the
+    /// converter refused (`unreadable`), or audio dropped because main fell behind (`overflow`). Lengths are 16 kHz frames.
+    enum Input: Equatable { case audio([Float]), unreadable(frames: Int), overflow(frames: Int) }
+    /// Delivers input on the main actor between `start` and `stop`. `stop` delivers whatever it still holds before it returns.
     struct Source {
-        var start: @MainActor (@escaping @MainActor ([Float]) -> Void) throws -> Void
+        var start: @MainActor (@escaping @MainActor (Input) -> Void) throws -> Void
         var stop: @MainActor () -> Void
     }
-    static let chunkFrames = 480_000
+    nonisolated static let chunkFrames = 480_000
     static let maximumMs: Int64 = 4 * 3_600_000
     // ponytail: PCM WAV is about 115 MB an hour; move to AAC if storage complaints arrive.
     static let freeSpaceFloor: Int64 = 200 * 1_048_576
@@ -63,7 +110,10 @@ struct NoteCapture: Codable, Equatable {
     static let saveFailed = "Recording stopped because it couldn't be saved. Everything before that was kept."
     static let inputLost = "Recording stopped because the microphone was lost. Saved."
     static let pausedByCall = "Paused by a call"
-    static let closedEarly = "Recording stopped when the app was closed."
+    nonisolated static let closedEarly = "Recording stopped when the app was closed."
+    static let unreadable = "Recording stopped: the microphone audio couldn't be read."
+    /// More unreadable audio than this in a row (about a second) stops the note; less is a gap.
+    static let unreadableLimit = 16_000
 
     @Published private(set) var current: UUID?
     @Published private(set) var paused = false
@@ -87,6 +137,8 @@ struct NoteCapture: Codable, Equatable {
     private var origin: Int64 = 0       // clock at the start of this part
     private var chunkStart: Int64 = 0   // ms since `origin` of buffer[0]
     private var part = 1
+    private var generation = 0          // bumped when the source stops; input from an earlier start is dropped
+    private var unread = 0              // consecutive unreadable frames
     private var route = "off"
     private var session: DictationSession?
     private var observers: [NSObjectProtocol] = []
@@ -121,7 +173,7 @@ struct NoteCapture: Codable, Equatable {
             guard let owned = try store.updateSnapshot(id: request.id, generation: request.generation, { $0.phase = .recording }) else { throw CancellationError() }
             session = owned; self.route = route; part = 1
             id = try open(continuing: continuing)
-            try source.start { [weak self] in self?.append($0) }
+            try listen()
         } catch {
             if let id { try? library.remove(id) }
             current = nil; endSession()
@@ -136,6 +188,7 @@ struct NoteCapture: Codable, Equatable {
 
     func append(_ samples: [Float]) {
         guard current != nil, !paused else { return }
+        unread = 0
         level = AudioRecorder.rms(samples)
         var rest = samples[...]
         while !rest.isEmpty, current != nil {
@@ -148,21 +201,17 @@ struct NoteCapture: Codable, Equatable {
 
     /// A call or Siri: keep what was heard, then record where the gap starts.
     func interruptionBegan() {
-        guard let id = current, !paused else { return }
-        source.stop()
-        do {
-            try seal()
-            var capture = try NoteCapture.load(Self.folder(root, id))
-            capture.gaps.append(.init(startMs: chunkStart, endMs: nil))
-            try capture.save(Self.folder(root, id))
-        } catch { return end(notice: Self.saveFailed, seal: false) }
+        guard current != nil, !paused else { return }
+        silence()
+        guard current != nil else { return } // the drained tail can end the note
+        do { try seal(gap: .init(startMs: heardMs, endMs: nil)) } catch { return end(notice: Self.saveFailed, seal: false) }
         paused = true; notice = Self.pausedByCall
         showActivity(RecordingActivity.ContentState.notePaused)
     }
     /// Without iOS's permission to resume, the note stays paused with its gap open; Stop still saves it.
     func interruptionEnded(shouldResume: Bool) {
         guard let id = current, paused, shouldResume else { return }
-        do { try source.start { [weak self] in self?.append($0) } } catch { return }
+        do { try listen() } catch { return }
         let at = clock() - origin
         do {
             var capture = try NoteCapture.load(Self.folder(root, id))
@@ -174,18 +223,14 @@ struct NoteCapture: Codable, Equatable {
     }
     /// Route change or media reset: reinstall the tap on the new input. A gap is recorded only if samples were lost.
     func inputChanged() {
-        guard let id = current, !paused else { return }
-        source.stop()
-        let heard = chunkStart + Int64(buffer.count / 16)
-        do { try source.start { [weak self] in self?.append($0) } } catch { return end(notice: Self.inputLost) }
+        guard current != nil, !paused else { return }
+        silence() // what the old tap queued is counted against the current chunk
+        guard current != nil else { return }
+        let heard = heardMs
+        do { try listen() } catch { return end(notice: Self.inputLost) }
         let at = clock() - origin
         guard at - heard > Self.gapThresholdMs else { return }
-        do {
-            try seal()
-            var capture = try NoteCapture.load(Self.folder(root, id))
-            capture.gaps.append(.init(startMs: heard, endMs: at))
-            try capture.save(Self.folder(root, id))
-        } catch { return end(notice: Self.saveFailed, seal: false) }
+        do { try seal(gap: .init(startMs: heard, endMs: at)) } catch { return end(notice: Self.saveFailed, seal: false) }
         chunkStart = at
     }
 
@@ -202,22 +247,38 @@ struct NoteCapture: Codable, Equatable {
         if clock() - origin >= Self.maximumMs { paused ? stop() : rollOver() }
     }
 
-    /// Launch recovery. A note whose capture still says `recording` was cut off: its sealed chunks stay, the unsealed
-    /// tail is lost and an open gap says so. A note session left by the dead process is released for the keyboard.
+    /// Launch recovery. A crash can land between any two writes, so each file is repaired on its own and a second run
+    /// finishes what the first could not. A capture still `recording` was cut off: listed chunks whose WAV is missing or
+    /// not the listed length become gaps, the unsealed tail is lost and an open gap says so. A note still `recording`
+    /// beside a finished capture goes to processing. A note session left by the dead process is released for the keyboard.
     @discardableResult func recover() -> [UUID] {
         guard current == nil else { return [] }
         if let store = try? sessions(), let stale = try? store.read(), stale.kind == .note, stale.active {
             _ = try? store.update(id: stale.id, generation: stale.generation) { $0.phase = .completed; $0.command = .none; $0.expires = Date().addingTimeInterval(120) }
         }
-        let folders = (try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("notes"), includingPropertiesForKeys: nil)) ?? []
         var recovered: [UUID] = []
-        for folder in folders {
-            guard let id = UUID(uuidString: folder.lastPathComponent), var capture = try? NoteCapture.load(folder), capture.state == .recording else { continue }
-            capture.state = .interrupted
-            if capture.gaps.last.map({ $0.endMs != nil }) ?? true { capture.gaps.append(.init(startMs: capture.endMs, endMs: nil)) }
-            guard (try? capture.save(folder)) != nil else { continue }
-            _ = try? library.update(id) { $0.status = .transcribing; $0.durationMs = capture.endMs }
-            recovered.append(id)
+        for record in (try? library.list().notes) ?? [] {
+            let folder = Self.folder(root, record.id)
+            // Killed between note.json and capture.json: nothing was recorded.
+            guard var capture = (try? NoteCapture.load(folder)) ?? (record.status == .recording ? NoteCapture() : nil) else { continue }
+            var repaired = false
+            if capture.state == .recording {
+                var kept: [NoteCapture.Chunk] = []
+                for chunk in capture.chunks {
+                    if NoteFiles.sealedFrames(folder.appendingPathComponent("audio/\(chunk.name)")) == chunk.frames { kept.append(chunk) }
+                    else { capture.gaps.append(.init(startMs: chunk.startMs, endMs: chunk.endMs)) }
+                }
+                capture.chunks = kept; capture.gaps.sort { $0.startMs < $1.startMs }
+                if capture.gaps.last.map({ $0.endMs != nil }) ?? true { capture.gaps.append(.init(startMs: capture.endMs, endMs: nil)) }
+                capture.state = .interrupted
+                guard (try? capture.save(folder)) != nil else { continue }
+                repaired = true
+            }
+            if record.status == .recording {
+                guard (try? library.update(record.id, { $0.status = .transcribing; $0.durationMs = max($0.durationMs, capture.endMs) })) != nil else { continue }
+                repaired = true
+            }
+            if repaired { recovered.append(record.id) }
         }
         return recovered
     }
@@ -236,25 +297,66 @@ struct NoteCapture: Codable, Equatable {
             try FileManager.default.createDirectory(at: folder.appendingPathComponent("audio", isDirectory: true), withIntermediateDirectories: false, attributes: protection)
             var location = folder; var values = URLResourceValues(); values.isExcludedFromBackup = true
             try location.setResourceValues(values)
+            // The note folder and its audio/ entry are on disk before capture.json can list a chunk (the save syncs the folder).
+            try NoteFiles.sync(root.appendingPathComponent("notes", isDirectory: true))
             try NoteCapture().save(folder)
         } catch { try? library.remove(id); throw error }
         current = id; origin = clock(); chunkStart = 0; buffer.removeAll(keepingCapacity: true)
         return id
     }
-    /// Writes the WAV, then lists it in `capture.json`. A chunk the manifest could not list is removed.
-    private func seal() throws {
-        guard let id = current, !buffer.isEmpty else { return }
+    /// Where the buffered audio ends, in ms since the part began.
+    private var heardMs: Int64 { chunkStart + Int64(buffer.count / 16) }
+    /// Lists the buffered chunk, with its start and any new gap, in `capture.json`, then writes its WAV. A crash between
+    /// the two leaves an entry whose WAV is missing or short, which recovery turns into a gap; every WAV on disk has its
+    /// true place. A gap that starts where the last one ended extends it.
+    private func seal(gap: NoteCapture.Gap? = nil) throws {
+        guard let id = current, !buffer.isEmpty || gap != nil else { return }
         let folder = Self.folder(root, id)
         var capture = try NoteCapture.load(folder)
-        let chunk = NoteCapture.Chunk(index: capture.chunks.count + 1, startMs: chunkStart, frames: buffer.count)
-        let url = folder.appendingPathComponent("audio/\(chunk.name)")
-        do {
-            try RecordingStore.writeWAV(buffer, to: url)
-            capture.chunks.append(chunk)
-            try capture.save(folder)
-        } catch { try? FileManager.default.removeItem(at: url); throw error }
+        let chunk = buffer.isEmpty ? nil : NoteCapture.Chunk(index: (capture.chunks.last?.index ?? 0) + 1, startMs: chunkStart, frames: buffer.count)
+        if let chunk { capture.chunks.append(chunk) }
+        if let gap {
+            if let last = capture.gaps.indices.last, capture.gaps[last].endMs == gap.startMs { capture.gaps[last].endMs = gap.endMs } else { capture.gaps.append(gap) }
+        }
+        try capture.save(folder)
+        guard let chunk else { return }
+        do { try NoteFiles.write(NoteFiles.wav(buffer), to: folder.appendingPathComponent("audio/\(chunk.name)")) } catch {
+            capture.chunks.removeLast(); try? capture.save(folder) // unlisted again; if this fails too, recovery or the processor sees no WAV
+            throw error
+        }
         chunkStart = chunk.endMs; buffer.removeAll(keepingCapacity: true)
         onSealed(id)
+    }
+    /// Starts the source for a new generation; input from any earlier start is dropped.
+    private func listen() throws {
+        generation += 1
+        let mine = generation
+        try source.start { [weak self] input in
+            guard let self, self.generation == mine else { return }
+            self.receive(input)
+        }
+    }
+    /// Stops the source. Its queued input arrives during `stop`, still current, so it counts against this chunk.
+    private func silence() {
+        source.stop()
+        generation += 1
+    }
+    private func receive(_ input: Input) {
+        switch input {
+        case .audio(let samples): append(samples)
+        case .unreadable(let frames): lose(frames, unreadable: true)
+        case .overflow(let frames): lose(frames, unreadable: false)
+        }
+    }
+    /// Audio that never reached the buffer: what was heard is sealed and the lost span becomes a gap, so the timeline
+    /// stays true and nothing is filled with silence. Unreadable audio for more than about a second stops the note.
+    private func lose(_ frames: Int, unreadable: Bool) {
+        guard current != nil, !paused, frames > 0 else { return }
+        let at = heardMs, ms = Int64((frames + 15) / 16)
+        do { try seal(gap: .init(startMs: at, endMs: at + ms)) } catch { return end(notice: Self.saveFailed, seal: false) }
+        chunkStart = at + ms
+        unread = unreadable ? unread + frames : 0
+        if unread > Self.unreadableLimit { end(notice: Self.unreadable) }
     }
     private func sealOrStop() {
         do { try seal() } catch { return end(notice: Self.saveFailed, seal: false) }
@@ -276,13 +378,16 @@ struct NoteCapture: Codable, Equatable {
         guard let id = current else { return }
         do { try seal() } catch { return end(notice: Self.saveFailed, seal: false) }
         close(id)
-        do { _ = try open(continuing: id) } catch { source.stop(); return teardown(notice: "Four hours reached, so recording stopped. Saved.") }
+        do { _ = try open(continuing: id) } catch { current = nil; silence(); return teardown(notice: "Four hours reached, so recording stopped. Saved.") }
         part += 1
         notice = "Four hours reached. Saved, and recording goes on as part \(part)."
     }
     private func end(notice: String?, seal sealing: Bool = true) {
+        guard current != nil else { return }
+        silence() // the queued tail lands in the buffer before the final seal
+        // That tail may already have ended the note (a failed seal, low space, unreadable audio): nothing left to do.
+        // If it crossed four hours, the part it rolled into is the one to end.
         guard let id = current else { return }
-        source.stop()
         var notice = notice
         if sealing { do { try seal() } catch { notice = Self.saveFailed } }
         close(id)
@@ -334,25 +439,57 @@ struct NoteCapture: Codable, Equatable {
 }
 
 extension NoteRecorder.Source {
-    /// The shared session and tap (`AudioInput`), converted to 16 kHz mono on the audio thread and delivered in order on main.
+    /// The shared session and tap (`AudioInput`), converted to 16 kHz mono on the audio thread into a bounded queue
+    /// that main drains in order. `stop` removes the tap, then delivers the queue and the resampler's tail.
     static func microphone(_ microphoneID: @escaping @MainActor () -> String?) -> Self {
         final class Tap: @unchecked Sendable {
-            let resampler = Resampler()
-            let deliver: @MainActor ([Float]) -> Void
-            init(_ deliver: @escaping @MainActor ([Float]) -> Void) { self.deliver = deliver }
-            // ponytail: a buffer the converter refuses is dropped; dictation cancels instead, a note keeps going.
+            typealias Input = NoteRecorder.Input
+            /// Five seconds waiting for main; past that main has fallen behind and the rest becomes a gap, not memory.
+            static let queueLimit = 80_000
+            private let lock = NSLock(), resampler = Resampler()
+            private let deliver: @MainActor (Input) -> Void
+            private var queue: [Input] = [], queued = 0, closed = false
+            init(_ deliver: @escaping @MainActor (Input) -> Void) { self.deliver = deliver }
+            /// Audio thread. A buffer the converter refuses is reported, never replaced with silence.
             func receive(_ buffer: AVAudioPCMBuffer) {
-                guard let samples = resampler.convert(buffer), !samples.isEmpty else { return }
-                DispatchQueue.main.async { MainActor.assumeIsolated { self.deliver(samples) } }
+                let wake: Bool = lock.withLock {
+                    guard !closed else { return false }
+                    let input: Input
+                    if let samples = resampler.convert(buffer) {
+                        guard !samples.isEmpty else { return false }
+                        input = queued + samples.count > Self.queueLimit ? .overflow(frames: samples.count) : .audio(samples)
+                    } else { input = .unreadable(frames: Int(Double(buffer.frameLength) * 16_000 / buffer.format.sampleRate)) }
+                    let wasEmpty = queue.isEmpty
+                    switch (queue.last, input) {
+                    case (.overflow(let a)?, .overflow(let b)): queue[queue.count - 1] = .overflow(frames: a + b)
+                    case (.unreadable(let a)?, .unreadable(let b)): queue[queue.count - 1] = .unreadable(frames: a + b)
+                    case (_, .audio(let samples)): queued += samples.count; queue.append(input)
+                    default: queue.append(input)
+                    }
+                    return wasEmpty
+                }
+                if wake { DispatchQueue.main.async { MainActor.assumeIsolated { self.drain() } } }
+            }
+            @MainActor func drain() {
+                let inputs: [Input] = lock.withLock { defer { queue = []; queued = 0 }; return queue }
+                for input in inputs { deliver(input) }
+            }
+            /// After the tap is removed: what was queued, then what the resampler still holds. Later buffers are ignored.
+            @MainActor func close() {
+                let tail: [Float] = lock.withLock { closed = true; return resampler.flush() }
+                drain()
+                if !tail.isEmpty { deliver(.audio(tail)) }
             }
         }
-        var engine: AVAudioEngine?
+        var engine: AVAudioEngine?, tap: Tap?
         return Self(start: { deliver in
             try AudioInput.activate(microphoneID: microphoneID())
-            let tap = Tap(deliver)
-            engine = try AudioInput.tap { tap.receive($0) }
+            let next = Tap(deliver)
+            engine = try AudioInput.tap { next.receive($0) }
+            tap = next
         }, stop: {
             engine?.inputNode.removeTap(onBus: 0); engine?.stop(); engine = nil
+            let last = tap; tap = nil; last?.close()
         })
     }
 }

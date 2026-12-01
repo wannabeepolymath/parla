@@ -15,6 +15,8 @@ import ParlaCore
     @Published private(set) var linesNote: UUID?
     /// Stopped notes this run will finish.
     @Published private(set) var pending: [UUID] = []
+    /// The note a worker is transcribing or writing right now.
+    @Published private(set) var active: UUID?
     var holdsRecognizer: Bool { recognizer != nil }
 
     private let root: URL
@@ -68,7 +70,10 @@ import ParlaCore
         } while again && !Task.isCancelled
         // The handle is held for the recording and released at stop; a cancelled one may be revoked, so it goes too.
         if recorder.current == nil || Task.isCancelled { recognizer = nil }
-        work = nil
+        work = nil; active = nil
+        // A request that came in while this worker was finishing or cancelled (resume after expiry) gets a new worker,
+        // which keeps the background time that request started.
+        if again { return kick() }
         background.end()
     }
     /// One unit of work: the next chunk of the recording note, else the next chunk or the write of a stopped note.
@@ -82,9 +87,11 @@ import ParlaCore
             }
             if let chunk = capture.chunks.first(where: { !$0.transcribed }) {
                 guard mayTranscribe() else { continue }
+                active = id
                 return await transcribe(id, chunk)
             }
             if id != recorder.current, capture.state != .recording {
+                active = id
                 await write(id, capture)
                 pending.removeAll { $0 == id }; return true
             }

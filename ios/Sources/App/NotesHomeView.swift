@@ -11,6 +11,10 @@ struct NotesHomeItem: Identifiable, Equatable {
     let note: Note?
     var record: NoteRecord? = nil
     var interrupted = false
+    /// Where the row sorts and which day it is listed under: a linked part takes its first part's date.
+    var anchor: Date? = nil
+    var chain: UUID? = nil
+    var part = 1
 }
 
 enum NotesHome {
@@ -44,10 +48,15 @@ enum NotesHome {
     static func unreadableNotice(_ count: Int) -> String? {
         count == 0 ? nil : count == 1 ? "1 recording couldn't be read" : "\(count) recordings couldn't be read"
     }
-    /// S4: part 2 onwards of a long recording carries the first part's title, so the parts read as one.
-    static func title(_ record: NoteRecord, among records: [UUID: NoteRecord]) -> String {
+    /// S4: a long recording's first part and its part number.
+    static func firstPart(_ record: NoteRecord, among records: [UUID: NoteRecord]) -> (NoteRecord, part: Int) {
         var first = record, part = 1, seen: Set<UUID> = [record.id]
         while let previous = first.continues.flatMap({ records[$0] }), seen.insert(previous.id).inserted { first = previous; part += 1 }
+        return (first, part)
+    }
+    /// S4: part 2 onwards of a long recording carries the first part's title, so the parts read as one.
+    static func title(_ record: NoteRecord, among records: [UUID: NoteRecord]) -> String {
+        let (first, part) = firstPart(record, among: records)
         let title = first.title.isEmpty ? "Untitled note" : first.title
         return part == 1 ? title : "\(title), part \(part)"
     }
@@ -57,12 +66,33 @@ enum NotesHome {
             return NotesHomeItem(id: note.id, date: note.date, title: first.isEmpty ? "Empty note" : String(first.prefix(60)), text: note.text, length: nil, note: note)
         }
         let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func date(_ record: NoteRecord) -> Date { Date(timeIntervalSince1970: Double(record.created) / 1_000_000_000) }
         let recorded = records.map { record in
-            NotesHomeItem(id: record.id, date: Date(timeIntervalSince1970: Double(record.created) / 1_000_000_000),
-                          title: title(record, among: byID), text: texts[record.id] ?? "", length: length(ms: record.durationMs), note: nil,
-                          record: record, interrupted: interrupted.contains(record.id))
+            let (first, part) = firstPart(record, among: byID)
+            return NotesHomeItem(id: record.id, date: date(record), title: title(record, among: byID), text: texts[record.id] ?? "",
+                                 length: length(ms: record.durationMs), note: nil, record: record, interrupted: interrupted.contains(record.id),
+                                 anchor: date(first), chain: first.id, part: part)
         }
-        return (text + recorded).sorted { $0.date > $1.date }
+        // Newest first; the parts of one recording stay together, in order, where the first part sorts.
+        return (text + recorded).sorted {
+            let a = $0.anchor ?? $0.date, b = $1.anchor ?? $1.date
+            if a != b { return a > b }
+            let x = ($0.chain ?? $0.id).uuidString, y = ($1.chain ?? $1.id).uuidString
+            return x != y ? x < y : $0.part < $1.part
+        }
+    }
+    /// Day sections, newest first. A linked part is listed under its first part's day, right after it.
+    static func groups(_ items: [NotesHomeItem], calendar: Calendar = .current) -> [(Date, [NotesHomeItem])] {
+        Dictionary(grouping: items) { calendar.startOfDay(for: $0.anchor ?? $0.date) }.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
+    }
+    /// Where a recorded note stands, when it is not simply ready. "Transcribing…" only while a worker is on it.
+    static func status(_ item: NotesHomeItem, active: UUID?) -> String? {
+        guard let record = item.record else { return nil }
+        switch record.status {
+        case .failed: return record.failure
+        case .transcribing, .writing: return active == record.id ? "Transcribing…" : "Finishes when you open Parla."
+        case .recording, .saved, .ready: return item.interrupted ? NoteRecorder.closedEarly : nil
+        }
     }
     static func filter(_ items: [NotesHomeItem], _ search: String) -> [NotesHomeItem] {
         search.isEmpty ? items : items.filter { $0.title.localizedCaseInsensitiveContains(search) || $0.text.localizedCaseInsensitiveContains(search) }
@@ -149,9 +179,7 @@ struct NotesHomeView: View {
     var items: [NotesHomeItem] {
         NotesHome.filter(NotesHome.items(notes: store.library.notes, records: recorded.records, texts: recorded.texts, interrupted: recorded.interrupted), search)
     }
-    var groups: [(Date, [NotesHomeItem])] {
-        Dictionary(grouping: items) { Calendar.current.startOfDay(for: $0.date) }.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
-    }
+    var groups: [(Date, [NotesHomeItem])] { NotesHome.groups(items) }
     var body: some View {
         List {
             VStack(alignment: .leading, spacing: 10) {
@@ -231,15 +259,7 @@ struct NotesHomeView: View {
                 }
             }
     }
-    /// Where a recorded note stands, when it is not simply ready.
-    func status(_ item: NotesHomeItem) -> String? {
-        guard let record = item.record else { return nil }
-        switch record.status {
-        case .failed: return record.failure
-        case .transcribing, .writing: return processor.pending.contains(record.id) ? "Transcribing…" : "Finishes when you open Parla."
-        case .recording, .saved, .ready: return item.interrupted ? NoteRecorder.closedEarly : nil
-        }
-    }
+    func status(_ item: NotesHomeItem) -> String? { NotesHome.status(item, active: processor.active) }
     var dock: some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { context in
             let holding = press.holding(at: context.date)
