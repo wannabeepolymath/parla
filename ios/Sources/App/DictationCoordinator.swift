@@ -333,6 +333,16 @@ import ParlaCore
         try Task.checkCancellation()
         guard recording else { throw ParlaError.message(message ?? "Recording did not start.") }
     }
+    /// A tap on the record button: the dictation its touch-down began (in case it was a hold) gives way to a note.
+    func yieldToNote() async {
+        if busy { cancel() }
+        while let running = work { await running.value }
+    }
+    func startNote() async {
+        guard !busy, !notes.recording else { return }
+        if let issue = DictationEngine.recognitionIssue(settings.current) { route = "Models"; message = issue; return }
+        do { try await notes.start(route: settings.current.notesRoute) } catch { message = error.localizedDescription }
+    }
     func openNoteEditor(_ note: Note) {
         draft.open(note)
     }

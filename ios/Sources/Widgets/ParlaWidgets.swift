@@ -35,6 +35,7 @@ struct ParlaWidget: Widget {
 struct ParlaLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RecordingActivity.self) { context in
+            if context.state.note { NoteActivityView(context: context) } else {
             HStack(spacing: 16) {
                 Image(systemName: "waveform").font(.title)
                 VStack(alignment: .leading) { Text("Parla · \(context.state.phase)").font(.headline); Text(context.state.started, style: .timer).monospacedDigit() }
@@ -44,22 +45,49 @@ struct ParlaLiveActivity: Widget {
                 }
                 Button(intent: CancelRecordingIntent(session: context.attributes.sessionID, generation: context.attributes.generation)) { Image(systemName: "xmark") }.buttonStyle(.bordered).accessibilityLabel("Cancel dictation")
             }.padding(20).activityBackgroundTint(Color("buttonPurple")).activitySystemActionForegroundColor(.black).widgetURL(URL(string: "parla://home"))
+            }
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Label("Parla", systemImage: "waveform") }
                 DynamicIslandExpandedRegion(.trailing) { Text(context.state.started, style: .timer).monospacedDigit() }
                 DynamicIslandExpandedRegion(.center) { Text(context.state.phase) }
                 DynamicIslandExpandedRegion(.bottom) {
+                    // A note offers Stop only: it is never thrown away from the lock screen.
+                    if context.state.note {
+                        Button(intent: StopRecordingIntent(session: context.attributes.sessionID, generation: context.attributes.generation)) { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.bordered)
+                    } else {
                     HStack {
                         if context.state.phase == "Listening" { Button(intent: StopRecordingIntent(session: context.attributes.sessionID, generation: context.attributes.generation)) { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.bordered) }
                         Button(intent: CancelRecordingIntent(session: context.attributes.sessionID, generation: context.attributes.generation)) { Label("Cancel", systemImage: "xmark") }.buttonStyle(.bordered)
                     }
+                    }
                 }
             } compactLeading: { Image(systemName: "waveform") }
-              compactTrailing: { Image(systemName: context.state.phase == "Listening" ? "mic.fill" : "ellipsis") }
+              compactTrailing: { Image(systemName: context.state.phase == RecordingActivity.ContentState.notePaused ? "pause.fill" : ["Listening", RecordingActivity.ContentState.noteRecording].contains(context.state.phase) ? "mic.fill" : "ellipsis") }
               minimal: { Image(systemName: "waveform") }
                 .widgetURL(URL(string: "parla://home"))
         }
+    }
+}
+/// A note on the lock screen (mobile mockup, fourth phone): state, elapsed time, and Stop.
+struct NoteActivityView: View {
+    let context: ActivityViewContext<RecordingActivity>
+    var paused: Bool { context.state.phase == RecordingActivity.ContentState.notePaused }
+    static let live = Color(red: 0.933, green: 0.416, blue: 0.416)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                Image("ParlaLogo").renderingMode(.template).resizable().scaledToFit().frame(height: 15).foregroundStyle(Self.live)
+                Text(context.state.phase).font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Text(context.state.started, style: .timer).font(.system(size: 22, weight: .light)).monospacedDigit().multilineTextAlignment(.trailing)
+            }
+            Text(paused ? "Saved so far. Recording goes on after the call." : "Saved on this iPhone as you go").font(.system(size: 12)).foregroundStyle(.secondary)
+            Button(intent: StopRecordingIntent(session: context.attributes.sessionID, generation: context.attributes.generation)) {
+                Text("Stop").font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent).tint(Self.live).foregroundStyle(.black).accessibilityLabel("Stop and save")
+        }.padding(14).foregroundStyle(.white).activityBackgroundTint(Color.black.opacity(0.82)).activitySystemActionForegroundColor(.white)
+            .widgetURL(URL(string: "parla://home"))
     }
 }
 struct ParlaRecordingControl: ControlWidget {

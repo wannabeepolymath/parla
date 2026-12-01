@@ -467,9 +467,7 @@ final class NotesHomeTests: XCTestCase {
         let t = Date()
         var press = RecordPress()
         XCTAssertEqual(press.down(at: t, blocked: false), .start(.note))
-        XCTAssertEqual(press.up(at: t.addingTimeInterval(0.2), inside: true), .none, "A short press keeps recording until the second tap")
-        XCTAssertEqual(press.down(at: t.addingTimeInterval(5), blocked: true), .none)
-        XCTAssertEqual(press.up(at: t.addingTimeInterval(5.1), inside: true), .stop)
+        XCTAssertEqual(press.up(at: t.addingTimeInterval(0.2), inside: true), .record, "A tap hands over to a long note recording (lane 10)")
         XCTAssertEqual(press.phase, .idle)
         XCTAssertEqual(press.down(at: t, blocked: true), .none, "A press while another session is active is refused")
         XCTAssertEqual(press.phase, .idle)
@@ -491,6 +489,13 @@ final class NotesHomeTests: XCTestCase {
         _ = press.down(at: t, blocked: false)
         XCTAssertEqual(press.up(at: t.addingTimeInterval(2), inside: false), .cancel)
         XCTAssertEqual(press.phase, .idle)
+    }
+    func testLinkedPartsShowTogetherUnderTheFirstTitle() {
+        let first = record("Distributed systems", at: 1_000, durationMs: 14_400_000)
+        let second = NoteRecord(id: UUID(), created: 15_400_000_000_000, sources: [], status: .ready, route: "off", audioKept: true, title: "Consensus", continues: first.id)
+        let third = NoteRecord(id: UUID(), created: 29_800_000_000_000, sources: [], status: .ready, route: "off", audioKept: true, continues: second.id)
+        let items = NotesHome.items(notes: [Note(date: Date(timeIntervalSince1970: 50_000), text: "Later")], records: [first, third, second])
+        XCTAssertEqual(items.map(\.title), ["Later", "Distributed systems, part 3", "Distributed systems, part 2", "Distributed systems"])
     }
     func testSearchMatchesTitleAndText() {
         let items = NotesHome.items(notes: [Note(text: "Shopping\nbuy oat milk")], records: [record("Dentist follow-up", at: 1)])

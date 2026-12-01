@@ -9,6 +9,8 @@ struct NotesHomeItem: Identifiable, Equatable {
     let text: String
     let length: String?
     let note: Note?
+    var record: NoteRecord? = nil
+    var interrupted = false
 }
 
 enum NotesHome {
@@ -17,14 +19,18 @@ enum NotesHome {
         var records: [NoteRecord] = []
         var texts: [UUID: String] = [:]
         var unreadable = 0
+        var interrupted: Set<UUID> = []
     }
     /// Reads the whole library from disk; call off the main actor.
     static func scan(root: URL) throws -> Recorded {
         let library = NoteLibrary(root: root, legacyRecordingRoot: nil)
         let (records, unreadable) = try library.list()
-        var texts: [UUID: String] = [:]
-        for record in records { texts[record.id] = searchText(library, record.id) }
-        return Recorded(records: records, texts: texts, unreadable: unreadable)
+        var texts: [UUID: String] = [:], interrupted: Set<UUID> = []
+        for record in records {
+            texts[record.id] = searchText(library, record.id)
+            if (try? NoteCapture.load(NoteRecorder.folder(root, record.id)))?.state == .interrupted { interrupted.insert(record.id) }
+        }
+        return Recorded(records: records, texts: texts, unreadable: unreadable, interrupted: interrupted)
     }
     static func searchText(_ library: NoteLibrary, _ id: UUID) -> String {
         if let data = try? library.readNotes(id), let notes = try? JSONDecoder().decode(NoteDocument.self, from: data) {
@@ -38,14 +44,23 @@ enum NotesHome {
     static func unreadableNotice(_ count: Int) -> String? {
         count == 0 ? nil : count == 1 ? "1 recording couldn't be read" : "\(count) recordings couldn't be read"
     }
-    static func items(notes: [Note], records: [NoteRecord], texts: [UUID: String] = [:]) -> [NotesHomeItem] {
+    /// S4: part 2 onwards of a long recording carries the first part's title, so the parts read as one.
+    static func title(_ record: NoteRecord, among records: [UUID: NoteRecord]) -> String {
+        var first = record, part = 1, seen: Set<UUID> = [record.id]
+        while let previous = first.continues.flatMap({ records[$0] }), seen.insert(previous.id).inserted { first = previous; part += 1 }
+        let title = first.title.isEmpty ? "Untitled note" : first.title
+        return part == 1 ? title : "\(title), part \(part)"
+    }
+    static func items(notes: [Note], records: [NoteRecord], texts: [UUID: String] = [:], interrupted: Set<UUID> = []) -> [NotesHomeItem] {
         let text = notes.map { note in
             let first = note.text.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
             return NotesHomeItem(id: note.id, date: note.date, title: first.isEmpty ? "Empty note" : String(first.prefix(60)), text: note.text, length: nil, note: note)
         }
+        let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let recorded = records.map { record in
             NotesHomeItem(id: record.id, date: Date(timeIntervalSince1970: Double(record.created) / 1_000_000_000),
-                          title: record.title.isEmpty ? "Untitled note" : record.title, text: texts[record.id] ?? "", length: length(ms: record.durationMs), note: nil)
+                          title: title(record, among: byID), text: texts[record.id] ?? "", length: length(ms: record.durationMs), note: nil,
+                          record: record, interrupted: interrupted.contains(record.id))
         }
         return (text + recorded).sorted { $0.date > $1.date }
     }
@@ -72,7 +87,8 @@ enum NotesHome {
 struct RecordPress: Equatable {
     static let holdThreshold: TimeInterval = 0.35
     enum Phase: Equatable { case idle, pressed(Date), tapRecording(Date), stopping(Date) }
-    enum Action: Equatable { case none, start(DeliveryDestination), stop, cancel }
+    /// `record`: the press was a tap, so the dictation begun on touch-down gives way to a long note recording.
+    enum Action: Equatable { case none, start(DeliveryDestination), stop, cancel, record }
     private(set) var phase = Phase.idle
 
     static func isHold(_ duration: TimeInterval) -> Bool { duration >= holdThreshold }
@@ -82,7 +98,7 @@ struct RecordPress: Equatable {
         case .pressed(let s), .tapRecording(let s), .stopping(let s): s
         }
     }
-    /// Recording after a short press, waiting for the second tap.
+    /// A note dictation the shortcut started, waiting for the tap that stops it.
     var tapMode: Bool {
         switch phase { case .tapRecording, .stopping: true; case .idle, .pressed: false }
     }
@@ -103,8 +119,8 @@ struct RecordPress: Equatable {
         switch phase {
         case .pressed(let s):
             if !inside { phase = .idle; return .cancel }
-            if Self.isHold(now.timeIntervalSince(s)) { phase = .idle; return .stop }
-            phase = .tapRecording(s); return .none
+            phase = .idle
+            return Self.isHold(now.timeIntervalSince(s)) ? .stop : .record
         case .stopping(let s):
             if inside { phase = .idle; return .stop }
             phase = .tapRecording(s); return .none
@@ -119,6 +135,9 @@ struct RecordPress: Equatable {
 struct NotesHomeView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var coordinator: DictationCoordinator
+    @ObservedObject private var notes = DictationCoordinator.shared.notes
+    @ObservedObject private var processor = DictationCoordinator.shared.processor
+    @State private var acknowledging = false
     @State private var search = ""
     @State private var recorded = NotesHome.Recorded()
     @State private var editing: Note?
@@ -127,7 +146,9 @@ struct NotesHomeView: View {
     @State private var outside = false
     static let live = Color(red: 0.933, green: 0.416, blue: 0.416)
 
-    var items: [NotesHomeItem] { NotesHome.filter(NotesHome.items(notes: store.library.notes, records: recorded.records, texts: recorded.texts), search) }
+    var items: [NotesHomeItem] {
+        NotesHome.filter(NotesHome.items(notes: store.library.notes, records: recorded.records, texts: recorded.texts, interrupted: recorded.interrupted), search)
+    }
     var groups: [(Date, [NotesHomeItem])] {
         Dictionary(grouping: items) { Calendar.current.startOfDay(for: $0.date) }.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
     }
@@ -148,6 +169,9 @@ struct NotesHomeView: View {
             // Ordinary dictation (shortcuts, the keyboard's app hand-off) lands here on the default route.
             if !coordinator.lastResult.isEmpty {
                 LastResultCard(text: coordinator.lastResult).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            }
+            if !notes.recording, let notice = notes.notice {
+                Text(notice).font(.system(size: 12.5)).foregroundStyle(.secondary).listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
             if let notice = NotesHome.unreadableNotice(recorded.unreadable) {
                 Text(notice).font(.system(size: 12.5)).foregroundStyle(.secondary).listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -170,7 +194,15 @@ struct NotesHomeView: View {
             .confirmationDialog("Delete this note?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { if let deleting { do { try store.mutate { $0.notes.removeAll { $0.id == deleting.id } } } catch { store.error = error.localizedDescription } }; deleting = nil }
             }
-            .task(id: coordinator.busy) { await loadRecords() }
+            .task(id: "\(coordinator.busy) \(notes.current?.uuidString ?? "") \(processor.pending)") { await loadRecords() }
+            .fullScreenCover(isPresented: .constant(notes.recording)) { NoteRecordingView(notes: notes, processor: processor, input: coordinator.inputName) }
+            .alert("Record a note?", isPresented: $acknowledging) {
+                Button("Record") {
+                    coordinator.settings.update { $0.notesAcknowledgedAt = Date() }
+                    Task { await coordinator.startNote() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Everyone in this meeting knows it's being recorded.") }
             // The take can end without a release: the five-minute cap, an interruption, the Live Activity.
             .onChange(of: coordinator.busy) { _, busy in if !busy { press.reset() } }
             .onChange(of: coordinator.recording, initial: true) { _, recording in
@@ -186,6 +218,7 @@ struct NotesHomeView: View {
                     Text(item.date, style: .time)
                     if let length = item.length { Text(length) }
                 }.font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
+                if let status = status(item) { Text(status).font(.system(size: 12.5)).foregroundStyle(.secondary) }
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(item.note == nil)
             // ponytail: recorded notes open, share and delete in lane 11, which owns the note screen and its store.
@@ -197,6 +230,15 @@ struct NotesHomeView: View {
                     Button("Delete", systemImage: "trash", role: .destructive) { deleting = note }
                 }
             }
+    }
+    /// Where a recorded note stands, when it is not simply ready.
+    func status(_ item: NotesHomeItem) -> String? {
+        guard let record = item.record else { return nil }
+        switch record.status {
+        case .failed: return record.failure
+        case .transcribing, .writing: return processor.pending.contains(record.id) ? "Transcribing…" : "Finishes when you open Parla."
+        case .recording, .saved, .ready: return item.interrupted ? NoteRecorder.closedEarly : nil
+        }
     }
     var dock: some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { context in
@@ -215,7 +257,7 @@ struct NotesHomeView: View {
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             outside = !Self.hitArea.contains(value.location)
-                            if value.translation == .zero { perform(press.down(at: .now, blocked: coordinator.busy || coordinator.session?.phase == .requested)) }
+                            if value.translation == .zero { perform(press.down(at: .now, blocked: blocked)) }
                         }
                         .onEnded { value in outside = false; perform(press.up(at: .now, inside: Self.hitArea.contains(value.location))) })
                     .accessibilityElement().accessibilityAddTraits(.isButton)
@@ -234,8 +276,9 @@ struct NotesHomeView: View {
     }
     /// The 74 pt button plus finger slop; leaving it before release cancels.
     static let hitArea = CGRect(x: 0, y: 0, width: 74, height: 74).insetBy(dx: -24, dy: -24)
+    var blocked: Bool { coordinator.busy || coordinator.session?.phase == .requested || notes.recording }
     func tap() {
-        perform(press.down(at: .now, blocked: coordinator.busy || coordinator.session?.phase == .requested))
+        perform(press.down(at: .now, blocked: blocked))
         perform(press.up(at: .now, inside: true))
     }
     func perform(_ action: RecordPress.Action) {
@@ -249,6 +292,12 @@ struct NotesHomeView: View {
             if coordinator.recording { coordinator.stop() } else if coordinator.isStarting { coordinator.cancel() }
         case .cancel:
             if coordinator.recording || coordinator.isStarting { coordinator.cancel() }
+        case .record:
+            Task {
+                await coordinator.yieldToNote()
+                // S1: ask once, the first time; afterwards the recording screen and Live Activity are the notice.
+                if coordinator.settings.current.notesAcknowledgedAt == nil { acknowledging = true } else { await coordinator.startNote() }
+            }
         }
     }
     func loadRecords() async {
@@ -258,5 +307,55 @@ struct NotesHomeView: View {
             let result = try await Task.detached(priority: .userInitiated) { try NotesHome.scan(root: root) }.value
             if !Task.isCancelled { recorded = result }
         } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
+    }
+}
+
+/// While a note records: dark, the time, live level, the last two lines heard, and Stop.
+struct NoteRecordingView: View {
+    @ObservedObject var notes: NoteRecorder
+    @ObservedObject var processor: NoteProcessor
+    let input: String
+    private static let grey = Color(red: 0.651, green: 0.651, blue: 0.635)
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { context in
+            VStack(spacing: 0) {
+                HStack(spacing: 7) {
+                    Circle().fill(NotesHomeView.live).frame(width: 8, height: 8)
+                    Text(notes.paused ? NoteRecorder.pausedByCall : "Recording")
+                }.font(.system(size: 13.5, weight: .semibold)).foregroundStyle(NotesHomeView.live)
+                Text(Duration.seconds(context.date.timeIntervalSince(notes.started ?? context.date)), format: .time(pattern: .minuteSecond))
+                    .font(.system(size: 62, weight: .ultraLight)).monospacedDigit().padding(.top, 8)
+                Text(input).font(.system(size: 12.5)).foregroundStyle(Self.grey)
+                bars(at: context.date).frame(height: 74).padding(.vertical, 24).accessibilityHidden(true)
+                heard.frame(maxWidth: .infinity, alignment: .leading)
+                Spacer()
+                if let notice = notes.notice, !notes.paused {
+                    Text(notice).font(.system(size: 12.5)).foregroundStyle(Self.grey).multilineTextAlignment(.center).padding(.bottom, 10)
+                }
+                Label { Text("Saved on this iPhone as you speak") } icon: { Image(systemName: "checkmark").foregroundStyle(Color(red: 0.435, green: 0.812, blue: 0.561)) }
+                    .font(.system(size: 12.5)).foregroundStyle(Self.grey)
+                Button { notes.stop() } label: {
+                    Image(systemName: "stop.fill").font(.system(size: 24)).foregroundStyle(Color.ink)
+                        .frame(width: 74, height: 74).background(NotesHomeView.live, in: Circle())
+                }.buttonStyle(.plain).padding(.top, 18).accessibilityLabel("Stop and save")
+                Text("Stop").font(.system(size: 11.5)).padding(.top, 7)
+            }.padding(EdgeInsets(top: 22, leading: 22, bottom: 34, trailing: 22))
+        }.foregroundStyle(.white).background(Color.ink.ignoresSafeArea())
+    }
+    /// Level bars that breathe out of step; flat while paused.
+    func bars(at date: Date) -> some View {
+        let level = notes.paused ? 0 : min(1, CGFloat(notes.level) * 8), t = date.timeIntervalSinceReferenceDate
+        return HStack(spacing: 3) {
+            ForEach(0..<34, id: \.self) { i in
+                let shape = 0.2 + abs(sin(Double(i) * 1.7) * 0.48 + sin(Double(i) * 0.37) * 0.32)
+                let breath = 0.7 + 0.3 * sin(t * 6 + Double(i * 37 % 100) / 16)
+                Capsule().fill(.white).frame(width: 3, height: max(3, 74 * min(1, shape) * (0.15 + 0.85 * level) * breath))
+            }
+        }
+    }
+    var heard: some View {
+        let lines = processor.lines(for: notes.current), older = lines.dropLast().joined(separator: " ")
+        return Text("\(Text(older).foregroundStyle(Color(red: 0.467, green: 0.467, blue: 0.435)))\(older.isEmpty ? "" : " ")\(lines.last ?? "")")
+            .font(.system(size: 18, design: .serif)).lineSpacing(4)
     }
 }

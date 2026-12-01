@@ -1,3 +1,4 @@
+import ActivityKit
 import AVFoundation
 import Foundation
 import UIKit
@@ -89,6 +90,7 @@ struct NoteCapture: Codable, Equatable {
     private var route = "off"
     private var session: DictationSession?
     private var observers: [NSObjectProtocol] = []
+    private var activity: Activity<RecordingActivity>?
 
     init(root: URL, sessions: @escaping () throws -> SessionStore = { try SessionStore() }, source: Source,
          clock: @escaping () -> Int64 = { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1_000_000) },
@@ -96,7 +98,7 @@ struct NoteCapture: Codable, Equatable {
         self.root = root; library = NoteLibrary(root: root, legacyRecordingRoot: nil)
         self.sessions = sessions; self.source = source; self.clock = clock; self.freeSpace = freeSpace; self.live = live
     }
-    static func folder(_ root: URL, _ id: UUID) -> URL { root.appendingPathComponent("notes/\(id.uuidString)", isDirectory: true) }
+    nonisolated static func folder(_ root: URL, _ id: UUID) -> URL { root.appendingPathComponent("notes/\(id.uuidString)", isDirectory: true) }
     nonisolated static func volumeFreeSpace() -> Int64 {
         let home = URL(fileURLWithPath: NSHomeDirectory())
         return (try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 0
@@ -128,6 +130,7 @@ struct NoteCapture: Codable, Equatable {
         }
         if live { observe() }
         started = Date(); notice = nil
+        showActivity(RecordingActivity.ContentState.noteRecording)
         return id!
     }
 
@@ -154,6 +157,7 @@ struct NoteCapture: Codable, Equatable {
             try capture.save(Self.folder(root, id))
         } catch { return end(notice: Self.saveFailed, seal: false) }
         paused = true; notice = Self.pausedByCall
+        showActivity(RecordingActivity.ContentState.notePaused)
     }
     /// Without iOS's permission to resume, the note stays paused with its gap open; Stop still saves it.
     func interruptionEnded(shouldResume: Bool) {
@@ -166,6 +170,7 @@ struct NoteCapture: Codable, Equatable {
             try capture.save(Self.folder(root, id))
         } catch { return end(notice: Self.saveFailed, seal: false) }
         chunkStart = at; paused = false; notice = nil
+        showActivity(RecordingActivity.ContentState.noteRecording)
     }
     /// Route change or media reset: reinstall the tap on the new input. A gap is recorded only if samples were lost.
     func inputChanged() {
@@ -288,7 +293,17 @@ struct NoteCapture: Codable, Equatable {
         self.notice = notice
         endSession()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }; observers.removeAll()
+        if let activity { Task { await activity.end(nil, dismissalPolicy: .immediate) } }
+        activity = nil
         if live { Self.deactivate() }
+    }
+    /// The lock-screen Stop. Optional: without Live Activities the note still records, and stops in the app.
+    private func showActivity(_ phase: String) {
+        guard live, let started else { return }
+        let content = ActivityContent(state: RecordingActivity.ContentState(phase: phase, started: started, words: 0), staleDate: nil)
+        if let activity { Task { await activity.update(content) }; return }
+        guard let session, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        activity = try? Activity.request(attributes: RecordingActivity(sessionID: session.id, generation: session.generation), content: content, pushType: nil)
     }
     private func endSession() {
         if let own = session, let store = try? sessions() {
