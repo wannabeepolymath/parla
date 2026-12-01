@@ -1181,15 +1181,18 @@ extension MeetingHubController {
         }
         let texts = Dictionary(try await value.acceptedTexts(authorized:authority.currentClosure).map { ($0.chunk,$0.text) },uniquingKeysWith:{ a,_ in a })
         guard let saved = value.metadata else { throw MeetingSession.Failure.unavailable }
+        // Lane 08: on the host clock when every chunk has one; otherwise lane 04's sample-count order, approximate.
+        let clock = NoteTimeline.place(saved.chunks.map { ($0.id,$0.timing) },gaps:saved.gaps)
         let chunks = saved.chunks.map { c in
-            NoteTranscript.Chunk(audio:c.id.uuidString,track:c.track,start:Int64(clamping:c.canonicalStart/16),duration:Int64(clamping:c.frames/16),
+            NoteTranscript.Chunk(audio:c.id.uuidString,track:c.track,start:clock?.starts[c.id] ?? Int64(clamping:c.canonicalStart/16),duration:Int64(clamping:c.frames/16),
                 text:texts[c.id],cues:cues[c.id],lost:failed.contains(c.id) || c.stage == .interrupted || c.stage == .unavailable)
         }
         // Lane 07: the store's unknown coverage stays with the note as a gap with no end, so the page shows it for any
         // note without opening its store.
-        let end = saved.chunks.map { Int64(clamping:($0.canonicalStart + $0.frames) / 16) }.max() ?? 0
+        let end = chunks.map { $0.start + $0.duration }.max() ?? 0
         let transcript = NoteTranscript.build(chunks:chunks,speakers:saved.selections.count > 1 ? ["You","Others"] : [],
-                                              measuredGaps:saved.unknownCoverage ? [.init(track:0,start:end,end:nil)] : [],approximate:true)
+                                              measuredGaps:(clock?.gaps ?? []) + (saved.unknownCoverage ? [.init(track:0,start:end,end:nil)] : []),
+                                              approximate:clock == nil)
         try d.library.writeTranscript(note,JSONEncoder().encode(transcript))
         let unheard = !failed.isEmpty && texts.isEmpty // every chunk that had speech failed
         guard !unheard else {

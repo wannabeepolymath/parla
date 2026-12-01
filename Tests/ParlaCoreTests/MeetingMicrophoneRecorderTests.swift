@@ -413,3 +413,31 @@ final class MeetingMicrophoneRecorderTests: XCTestCase {
     }
 
 }
+
+// Lane 08: the host time passed on is the first output frame's, moved back by what the converter still holds.
+private final class HoldingConverter: MeetingPCMConverting {
+    private var calls = 0
+    func feed(_ input: AVAudioPCMBuffer, output: UnsafeMutableBufferPointer<Float>) -> MeetingConversionStep {
+        calls += 1; let n = Int(input.frameLength)/3-(calls == 1 ? 16 : 0) // 48 kHz to 16 kHz, holding 16 frames once
+        for i in 0..<n { output[i] = 0 }
+        return .init(frames:n,status:.inputExhausted)
+    }
+    func finish(output: UnsafeMutableBufferPointer<Float>) -> MeetingConversionStep { .init(frames:0,status:.endOfStream) }
+}
+extension MeetingMicrophoneRecorderTests {
+    func testHostTimeIsMovedBackByTheConverterHold() throws {
+        let ingress = MeetingAudioIngress(context:.init(session:UUID(),ownerGeneration:1,source:UUID(),sourceGeneration:1,segment:UUID(),epoch:UUID()))
+        try ingress.reserve(id:UUID(),slot:1); try ingress.reserve(id:UUID(),slot:2); try ingress.activate()
+        let run = MeetingRecorderRun(ingress:ingress,makeConverter:{ _ in HoldingConverter() })
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:48_000,channels:1,interleaved:false))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:4_800)); buffer.frameLength = 4_800
+        for i in 0..<4_800 { buffer.floatChannelData![0][i] = 0 }
+        run.receive(buffer,hostMicros:1_000_000)
+        run.receive(buffer,hostMicros:1_700_000) // 600 ms late: a dropout, anchored where the held 16 frames began
+        run.requestStop(); XCTAssertTrue(run.finish()) // production closes the gate before finishing
+        var deliveries: [MeetingAudioIngress.Delivery] = []
+        while let permit = ingress.readyPermit { deliveries.append(try ingress.take(permit)); try ingress.retire(permit) }
+        XCTAssertEqual(deliveries.map(\.frames),[1_584,1_600]); XCTAssertEqual(deliveries[0].anchor,1_000_000)
+        XCTAssertEqual(deliveries[1].anchor,1_699_000); XCTAssertEqual(deliveries[1].gapStart,1_099_000)
+    }
+}

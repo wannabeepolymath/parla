@@ -546,10 +546,10 @@ final class MeetingSessionOwnershipRegressionTests: XCTestCase {
             try await owner.startSingleSource(owner:lifecycleID(1),session:lifecycleID(2),selection:selection,segment:segment)
         }
     }
-    @discardableResult func input(_ samples: [Float]) throws -> Int {
+    @discardableResult func input(_ samples: [Float], host: Int64? = nil) throws -> Int {
         let ingress = try XCTUnwrap(stream), body = try ingress.enter()
         defer { try? ingress.leave(body) }
-        return try samples.withUnsafeBufferPointer { try ingress.receive(body,canonical:$0,input:.init(rate:16_000,channels:1,frames:samples.count)) }
+        return try samples.withUnsafeBufferPointer { try ingress.receive(body,canonical:$0,input:.init(rate:16_000,channels:1,frames:samples.count),hostMicros:host) }
     }
     func fill(_ frames: Int) throws {
         for offset in stride(from:0,to:frames,by:8_192) { let n = min(8_192,frames-offset); XCTAssertEqual(try input(Array(repeating:0,count:n)),n) }
@@ -774,6 +774,54 @@ final class MeetingStreamingIngressLifecycleTests: XCTestCase {
             }
             try await detach(rig)
         }
+    }
+    // Lane 08. The admitted segment stays unknown (its anchor is not known until a buffer arrives); the first host
+    // time opens a validated segment at frame 0 before the first chunk.
+    @MainActor func testFirstHostTimeOpensValidatedSegmentBeforeFirstChunk() async throws {
+        let rig = StreamingMeetingRig(); try await rig.start()
+        XCTAssertEqual(try rig.input(Array(repeating:0.25,count:1_000),host:2_000_000),1_000); await rig.release()
+        let stopping = StreamOperation { try await rig.owner.stop() }
+        guard let result = await completed(stopping) else { return }; try result.get()
+        let ledger = try MeetingSession.Ledger.decode(rig.bottom.metadata), epoch = lifecycleID(200)
+        XCTAssertEqual(ledger.segments.count,2); XCTAssertEqual(ledger.segments[0].timing.mapping,.unknown)
+        XCTAssertEqual(ledger.segments[1].timing,.init(pts:2_000_000,denominator:1_000_000,sample:0,rate:16_000,epoch:epoch,mapping:.validated))
+        XCTAssertEqual(ledger.segments[1].canonicalStart,0); XCTAssertTrue(ledger.gaps.isEmpty)
+        let chunk = try XCTUnwrap(ledger.chunks.first); XCTAssertEqual(chunk.segment,1)
+        XCTAssertEqual(chunk.timing,ledger.segments[1].timing)
+        let metadata = try XCTUnwrap(rig.owner.metadata); XCTAssertEqual(metadata.chunks.first?.timing,chunk.timing)
+        try await detach(rig)
+    }
+    @MainActor func testStreamingDropoutPublishesGapThenSegmentBeforeNextChunk() async throws {
+        let rig = StreamingMeetingRig(); try await rig.start()
+        try rig.input(Array(repeating:0,count:1_000),host:1_000_000)
+        try rig.input(Array(repeating:0,count:1_000),host:4_062_500) // 3 s later than 1,000 frames predict
+        await rig.release()
+        let stopping = StreamOperation { try await rig.owner.stop() }
+        guard let result = await completed(stopping) else { return }; try result.get()
+        let ledger = try MeetingSession.Ledger.decode(rig.bottom.metadata), epoch = lifecycleID(200)
+        XCTAssertEqual(ledger.segments.map(\.timing.pts),[0,1_000_000,4_062_500]); XCTAssertEqual(ledger.segments.map(\.canonicalStart),[0,0,1_000])
+        let gap = try XCTUnwrap(ledger.gaps.first); XCTAssertEqual(ledger.gaps.count,1)
+        XCTAssertEqual(gap.kind,.measured); XCTAssertEqual(gap.segment,1); XCTAssertEqual(gap.sequence,1)
+        XCTAssertEqual(gap.start,1_062_500); XCTAssertEqual(gap.extent,3_000_000)
+        XCTAssertEqual(gap.startDenominator,1_000_000); XCTAssertEqual(gap.extentDenominator,1_000_000)
+        XCTAssertEqual(ledger.chunks.map(\.sequence),[0,2]); XCTAssertEqual(ledger.chunks.map(\.segment),[1,2])
+        XCTAssertEqual(ledger.chunks.map(\.start),[0,1_000])
+        XCTAssertEqual(ledger.chunks.last?.timing,.init(pts:4_062_500,denominator:1_000_000,sample:1_000,rate:16_000,epoch:epoch,mapping:.validated))
+        XCTAssertEqual(rig.owner.metadata?.gaps,ledger.gaps); XCTAssertNil(rig.owner.concern)
+        try await detach(rig)
+    }
+    @MainActor func testSourceLossStillEndsRecordingAndNeverRestarts() async throws {
+        let rig = StreamingMeetingRig(); try await rig.start()
+        try rig.input(Array(repeating:0,count:1_000),host:1_000_000)
+        let stream = try XCTUnwrap(rig.stream); stream.fence() // the source is gone: its callback path fences the ingress
+        XCTAssertThrowsError(try rig.input([0],host:9_000_000)) // a late buffer neither reopens nor re-anchors the source
+        await rig.release()
+        let stopping = StreamOperation { try await rig.owner.stop() }
+        guard let result = await completed(stopping) else { return }; try result.get()
+        XCTAssertEqual(rig.starts,1); XCTAssertEqual(rig.owner.state,.stopped)
+        let ledger = try MeetingSession.Ledger.decode(rig.bottom.metadata)
+        XCTAssertEqual(ledger.segments.count,2); XCTAssertTrue(ledger.gaps.isEmpty); XCTAssertEqual(ledger.chunks.map(\.frames),[1_000])
+        try await detach(rig)
     }
     @MainActor func testLegacyReservedInputCannotBorrowStreamDrainAfterQuitCancellation() async throws {
         let rig = MeetingLifecycleRig(); try await rig.start()

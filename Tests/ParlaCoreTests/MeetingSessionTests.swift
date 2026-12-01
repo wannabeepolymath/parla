@@ -110,8 +110,9 @@ private struct MeetingTimingFixture {
         let tracks = selections.enumerated().map { M.Track(selection:$0.element,epoch:epoch,captured:0,sequence:0,segment:$0.offset) }
         ledger = .init(owner:meetingID(1),session:meetingID(2),root:.init(device:1,inode:1),admitted:0,expires:M.lifetime,revision:10,clock:0,state:.active,tracks:tracks,segments:segments,gaps:[],provenance:[],chunks:[],extra:nil,terminal:nil,deletion:nil)
     }
-    mutating func segment(track: Int = 0, epoch: UUID = meetingID(200), mapping: M.Mapping = .validated, rate: UInt64 = 16_000) {
-        ledger.segments.append(.init(id:meetingID(UInt64(100+ledger.segments.count)),track:track,generation:7,timing:.init(pts:0,denominator:1,sample:0,rate:rate,epoch:epoch,mapping:mapping),canonicalStart:ledger.tracks[track].captured))
+    mutating func segment(track: Int = 0, epoch: UUID = meetingID(200), mapping: M.Mapping = .validated, rate: UInt64 = 16_000,
+                          pts: Int64 = 0, denominator: UInt64 = 1, sample: UInt64 = 0) {
+        ledger.segments.append(.init(id:meetingID(UInt64(100+ledger.segments.count)),track:track,generation:7,timing:.init(pts:pts,denominator:denominator,sample:sample,rate:rate,epoch:epoch,mapping:mapping),canonicalStart:ledger.tracks[track].captured))
         ledger.tracks[track].segment = ledger.segments.count-1; ledger.tracks[track].epoch = epoch
     }
     mutating func chunk(sample: UInt64, pts: Int64, denominator: UInt64 = 16_000, frames: UInt64 = 8000, track: Int = 0) throws {
@@ -233,5 +234,77 @@ extension MeetingSessionTimingTests {
         let g = f.ledger.gaps.removeLast()
         f.ledger.gaps.append(.init(id:g.id,track:g.track,segment:g.segment,sequence:g.sequence,kind:g.kind,start:g.start-1,startDenominator:g.startDenominator,extent:g.extent,extentDenominator:g.extentDenominator))
         try refuses(f.ledger)
+    }
+}
+
+// Lane 08: chunk timing derived by the ingress from a segment anchor and sample counts, as the owner publishes it.
+extension MeetingSessionTimingTests {
+    /// Drives a real ingress through the owner's take, retire and recharge cycle. Each feed is split into on-time callbacks of 8,000 frames.
+    private func deliveries(_ feeds: [(frames: Int, host: Int64?)]) throws -> [MeetingAudioIngress.Delivery] {
+        let ingress = MeetingAudioIngress(context:.init(session:meetingID(2),ownerGeneration:1,source:meetingID(3),sourceGeneration:7,segment:meetingID(100),epoch:meetingID(200)))
+        try ingress.reserve(id:meetingID(500),slot:1); try ingress.reserve(id:meetingID(501),slot:2); try ingress.activate()
+        var out: [MeetingAudioIngress.Delivery] = []
+        func collect() throws {
+            while let permit = ingress.readyPermit {
+                out.append(try ingress.take(permit)); try ingress.retire(permit)
+                if ingress.facts.open { try ingress.reserve(id:UUID(),slot:ingress.facts.allocated+1) }
+            }
+        }
+        for feed in feeds {
+            for offset in stride(from:0,to:feed.frames,by:8_000) {
+                let n = min(8_000,feed.frames-offset), body = try ingress.enter(), samples = [Float](repeating:0,count:n)
+                _ = try samples.withUnsafeBufferPointer {
+                    try ingress.receive(body,canonical:$0,input:.init(rate:16_000,channels:1,frames:n),hostMicros:feed.host.map { $0+Int64(offset)*125/2 })
+                }
+                try ingress.leave(body); try collect()
+            }
+        }
+        _ = try ingress.end(ingress.fence(),tail:UnsafeBufferPointer<Float>(start:nil,count:0)); try collect()
+        return out
+    }
+    private func chunk(_ f: inout MeetingTimingFixture, _ d: MeetingAudioIngress.Delivery) throws {
+        let t = d.timing(epoch:meetingID(200))
+        XCTAssertEqual(t.mapping,f.ledger.segments[f.ledger.tracks[0].segment].timing.mapping)
+        try f.chunk(sample:t.sample,pts:t.pts,denominator:t.denominator,frames:d.frames)
+    }
+    func testDerivedChunkTimingNeverOverlapsUnderJitter() throws {
+        // 120 full chunks (the track ceiling) in 500 ms callbacks, each callback up to 50 ms early or late.
+        let anchor: Int64 = 7_000_000_000
+        var generator = SystemRandomNumberGenerator()
+        let feeds = (0..<7_200).map { n -> (frames: Int, host: Int64?) in
+            (8_000,anchor+Int64(n)*500_000+(n == 0 ? 0 : Int64.random(in:-50_000...50_000,using:&generator)))
+        }
+        let all = try deliveries(feeds); XCTAssertEqual(all.count,120)
+        var f = MeetingTimingFixture(); f.segment(pts:anchor,denominator:1_000_000)
+        for d in all { XCTAssertEqual(d.anchor,anchor); XCTAssertNil(d.gapStart); try chunk(&f,d) }
+        try accepts(f.ledger)
+    }
+    func testGapOnCurrentSegmentThenNewSegmentIsAccepted() throws {
+        let anchor: Int64 = 1_000_000, arrival = anchor+2_500_000
+        let all = try deliveries([(8_000,anchor),(8_000,arrival)])
+        XCTAssertEqual(all.map(\.frames),[8_000,8_000])
+        let gap = try XCTUnwrap(all[1].gapStart); XCTAssertEqual(gap,anchor+500_000); XCTAssertEqual(all[1].anchor,arrival)
+        var f = MeetingTimingFixture(); f.segment(mapping:.unknown) // the admitted segment stays unknown and empty
+        f.segment(pts:anchor,denominator:1_000_000); try chunk(&f,all[0])
+        f.gap(start:gap,extent:arrival-gap,denominator:1_000_000,extentDenominator:1_000_000)
+        f.segment(pts:arrival,denominator:1_000_000,sample:all[1].start); try chunk(&f,all[1])
+        try accepts(f.ledger)
+    }
+    func testGapStartingBeforeItsSegmentAnchorIsStillRefused() throws {
+        let anchor: Int64 = 1_000_000, arrival = anchor+2_500_000
+        let all = try deliveries([(8_000,anchor),(8_000,arrival)]), gap = try XCTUnwrap(all[1].gapStart)
+        // One step that opens the new segment first and then records the earlier gap on it.
+        var f = MeetingTimingFixture(); f.segment(pts:anchor,denominator:1_000_000); try chunk(&f,all[0])
+        f.segment(pts:arrival,denominator:1_000_000,sample:all[1].start)
+        f.gap(start:gap,extent:arrival-gap,denominator:1_000_000,extentDenominator:1_000_000)
+        try refuses(f.ledger)
+    }
+    func testUnknownSegmentStillAcceptedAsToday() throws {
+        let untimed = try deliveries([(8_000,nil)])
+        XCTAssertEqual(untimed.first?.timing(epoch:meetingID(200)),.init(pts:0,denominator:1,sample:0,rate:16_000,epoch:meetingID(200),mapping:.unknown))
+        var f = MeetingTimingFixture(); f.segment(mapping:.unknown); try chunk(&f,untimed[0]); try accepts(f.ledger)
+        // A later validated segment on the same epoch does not disturb the unknown one.
+        f.segment(pts:3_000_000,denominator:1_000_000,sample:8_000); try f.chunk(sample:8_000,pts:3_000_000,denominator:1_000_000)
+        try accepts(f.ledger)
     }
 }

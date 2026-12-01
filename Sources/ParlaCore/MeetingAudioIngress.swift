@@ -24,7 +24,19 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     }
     public struct Delivery: Sendable {
         public let permit: Permit, start: UInt64, sequence: UInt64, frames: UInt64, bytes: Data
+        /// Lane 08: host µs of the first frame of this chunk's segment (nil: unknown) and that segment's first frame.
+        public let anchor: Int64?, origin: UInt64
+        /// Host µs where this chunk's audio should have continued the previous segment; set only after a dropout.
+        public let gapStart: Int64?
+        /// Derived from the anchor and the sample position, never from a callback's time, so chunks cannot overlap.
+        public func timing(epoch: UUID) -> MeetingSession.Timing {
+            guard let anchor else { return .init(pts:0,denominator:1,sample:0,rate:16_000,epoch:epoch,mapping:.unknown) }
+            // Only a segment's last chunk is short, so the offset is a whole number of µs; rounding up never overlaps.
+            return .init(pts:anchor+(Int64(start-origin)*125+1)/2,denominator:1_000_000,sample:start,rate:16_000,epoch:epoch,mapping:.validated)
+        }
     }
+    /// A buffer arriving this much later than its sample count predicts is a dropout.
+    public static let dropoutMicros: Int64 = 500_000
     public struct Facts: Equatable, Sendable {
         public let open: Bool, ended: Bool, bodyEntered: Bool, unknown: Bool, reason: MeetingSession.Reason?
         public let slots: Int, allocated: UInt64, accepted: UInt64, rawBytes: Int, snapshotBytes: Int, copies: UInt64
@@ -35,6 +47,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     private final class Buffer {
         let permit: Permit, memory: UnsafeMutableRawPointer
         var mode: Mode, frames = 0, start: UInt64 = 0, sequence: UInt64 = 0
+        var anchor: Int64?, origin: UInt64 = 0, gapStart: Int64? // stamped with its first frame
         init(_ permit: Permit, mode: Mode, start: UInt64) {
             self.permit = permit; self.mode = mode; self.start = start
             memory = .allocate(byteCount:MeetingSession.sourceBytes,alignment:2)
@@ -63,6 +76,9 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     private var reason: MeetingSession.Reason?, drain: Drain?, body: Body?, bodySerial: UInt64 = 0
     private var snapshotBytes = 0, copies: UInt64 = 0
     private var hadInput = false
+    // Lane 08 clock: the current segment's anchor and first frame, a dropout waiting for its first frame, and
+    // `untimed` once a host time was missing (the source stays unknown from its next chunk on).
+    private var anchor: Int64?, origin: UInt64 = 0, pendingGap: Int64?, untimed = false
     public init(context: Context) {
         self.context = context
         var continuation: AsyncStream<Void>.Continuation?
@@ -129,10 +145,30 @@ public final class MeetingAudioIngress: @unchecked Sendable {
         buffer.mode = .frozen; buffer.sequence = sequence; sequence += 1 // <=240 positive freezes
         if let standby = buffers.first(where:{$0.mode == .standby}) { standby.mode = .active; standby.start = accepted }
     }
+    private func stamp(_ buffer: Buffer) {
+        guard buffer.frames == 0 else { return }
+        buffer.anchor = anchor; buffer.origin = origin; buffer.gapStart = pendingGap; pendingGap = nil
+    }
+    /// Anchors once from the first buffer's host time. A later buffer more than `dropoutMicros` behind its sample count
+    /// closes the active buffer at this frame and re-anchors. Any doubt (no host time, an implausible one, or no free
+    /// slot to close into) makes the source unknown from its next chunk on; no sample is ever refused for timing.
+    private func observe(_ host: Int64?) {
+        guard !untimed else { return }
+        guard let host,(0...Int64(1) << 52).contains(host) else { untimed = true; anchor = nil; return }
+        guard let current = anchor else { anchor = host; origin = accepted; return }
+        let elapsed = Int64(accepted-origin)*1_000_000
+        guard host-(current+elapsed/16_000) > Self.dropoutMicros else { return }
+        if let active = buffers.first(where:{$0.mode == .active}),active.frames > 0 {
+            guard buffers.contains(where:{$0.mode == .standby}) else { untimed = true; anchor = nil; return }
+            freeze(active)
+        }
+        pendingGap = current+(elapsed+15_999)/16_000; anchor = host; origin = accepted
+    }
     private func append(_ samples: UnsafeBufferPointer<Float>) -> Int {
         var index = 0
         while index < samples.count {
             guard let active = buffers.first(where:{$0.mode == .active}) else { refuse(.budgetRefusal,positive:true); break }
+            stamp(active)
             let capacity = min(Int(MeetingSession.maximumFrames)-active.frames,Int(MeetingSession.maximumTrackFrames-accepted))
             let count = min(capacity,samples.count-index)
             for i in 0..<count {
@@ -153,7 +189,8 @@ public final class MeetingAudioIngress: @unchecked Sendable {
         return index
     }
     /// Caller retains no buffer here. InputShape must have been checked before any future converter allocation as well.
-    @discardableResult public func receive(_ token: Body, canonical samples: UnsafeBufferPointer<Float>, input: InputShape) throws -> Int {
+    /// `hostMicros`: host time of the first sample, in µs on the shared host clock; nil when the source has none.
+    @discardableResult public func receive(_ token: Body, canonical samples: UnsafeBufferPointer<Float>, input: InputShape, hostMicros: Int64? = nil) throws -> Int {
         defer { notify() }
         return try lock.withLock {
             guard body == token,token.nonce == nonce else { throw MeetingSession.Failure.stale }
@@ -162,6 +199,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
                 refuse(.invalidTail,positive:!samples.isEmpty || input.frames > 0); throw MeetingSession.Failure.bounds
             }
             if input.frames > 0 { hadInput = true }
+            if !samples.isEmpty { observe(hostMicros) }
             return append(samples)
         }
     }
@@ -184,7 +222,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
             let valid = (tail.isEmpty || hadInput) && tail.count <= 32_768 && tail.count <= room && tail.allSatisfy({$0.isFinite})
             if valid,!tail.isEmpty {
                 // Admission remains fenced; append EOS directly to the single snapshotted active slot.
-                let active = buffers.first(where:{$0.mode == .active})!
+                let active = buffers.first(where:{$0.mode == .active})!; stamp(active)
                 for i in tail.indices {
                     let value = Int16(max(-32768,min(32767,(Double(tail[i])*32768).rounded(.towardZero))))
                     active.word(UInt16(bitPattern:value),at:44+(active.frames+i)*2)
@@ -202,7 +240,8 @@ public final class MeetingAudioIngress: @unchecked Sendable {
         return try lock.withLock {
             guard !revoked,snapshotBytes == 0,let buffer = buffers.first(where:{$0.permit == permit && $0.mode == .frozen}) else { throw MeetingSession.Failure.stale }
             buffer.mode = .writing; let bytes = buffer.wav(); snapshotBytes = bytes.count; copies += 1
-            return .init(permit:permit,start:buffer.start,sequence:buffer.sequence,frames:UInt64(buffer.frames),bytes:bytes)
+            return .init(permit:permit,start:buffer.start,sequence:buffer.sequence,frames:UInt64(buffer.frames),bytes:bytes,
+                         anchor:buffer.anchor,origin:buffer.origin,gapStart:buffer.gapStart)
         }
     }
     public func permitAllowed(_ permit: Permit) -> Bool {

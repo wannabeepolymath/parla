@@ -190,9 +190,13 @@ import ParlaCore
         let ingress: MeetingAudioIngress, track: Int
         var observer: Task<Void,Never>?, writer: Task<Result<Void,Error>,Never>?
         var finished = false, failure: Error?, writerID: UUID?
-        init(_ ingress: MeetingAudioIngress, track: Int) { self.ingress = ingress; self.track = track }
+        // Lane 08: the track's current ledger segment, its clock, and the gaps that took ledger sequence numbers.
+        var segment: (index: Int, id: UUID), anchor: Int64?, origin: UInt64 = 0, gaps: UInt64 = 0
+        init(_ ingress: MeetingAudioIngress, track: Int) {
+            self.ingress = ingress; self.track = track; segment = (track,ingress.context.segment)
+        }
     }
-    private var streams: [StreamRun] = []
+    private var streams: [StreamRun] = [], segmentCount = 0
     private var streamQuitPending = false
     private var pendingStart = false
     private var phaseActive = false
@@ -326,7 +330,7 @@ import ParlaCore
                     streams.append(StreamRun(stream,track:i))
                     try chargeStream(stream); try chargeStream(stream); try stream.activate()
                 }
-                streamIngress = streams.first?.ingress
+                streamIngress = streams.first?.ingress; segmentCount = segments.count
                 runs = streams.map { run in
                     let producer = streamPort.start(selections[run.track],run.ingress)
                     if case .notStarted = producer.exit {
@@ -409,10 +413,10 @@ import ParlaCore
         catch { try store.actualExit(hold); throw error }
         ingress[run.track] = .init(ticket:ticket,hold:hold,chunk:true,submitted:false)
         do {
-            let timing = MeetingSession.Timing(pts:0,denominator:1,sample:0,rate:16_000,epoch:stream.context.epoch,mapping:.unknown)
+            try await openSegment(run,for:delivery,ticket,authorized:{ stream.permitAllowed(permit) })
             let input = try MeetingSessionStore.ChunkInput(session:ticket.session,source:ticket.source,id:permit.id,generation:permit.slot,
-                track:run.track,sourceGeneration:ticket.sourceGeneration,segment:stream.context.segment,sequence:delivery.sequence,
-                start:delivery.start,frames:delivery.frames,timing:timing,bytes:delivery.bytes)
+                track:run.track,sourceGeneration:ticket.sourceGeneration,segment:run.segment.id,sequence:delivery.sequence+run.gaps,
+                start:delivery.start,frames:delivery.frames,timing:delivery.timing(epoch:stream.context.epoch),bytes:delivery.bytes)
             try await submit(ticket,input:input,authorized:{ stream.permitAllowed(permit) })
         } catch {
             // Pre-submit construction errors still own the callback hold. Submitted bodies retire themselves.
@@ -475,13 +479,21 @@ import ParlaCore
     func boundary(_ ticket: Ticket, segment: MeetingSession.Segment?, gap: MeetingSession.Gap?, evidence: MeetingSession.Timing?) async throws {
         guard var owned = ingress[ticket.track],owned.ticket == ticket,!owned.chunk,!owned.submitted,ticket.session == session,ticket.generation == generation else { throw MeetingSession.Failure.stale }
         owned.submitted = true; ingress[ticket.track] = owned
-        let previous = writerTail, store = store, authority = captureAuthority!
+        let authority = captureAuthority!
+        let result = await writeBoundary(ticket,segment:segment,gap:gap,evidence:evidence,authorized:{ authority.allowed() })
+        try store.actualExit(owned.hold); ingress.removeValue(forKey:ticket.track); callbacksExited()
+        if !deleteRequested { try result.get() }
+    }
+    /// One boundary publication, serialized behind every earlier chunk or boundary write.
+    private func writeBoundary(_ ticket: Ticket, segment: MeetingSession.Segment?, gap: MeetingSession.Gap?, evidence: MeetingSession.Timing?,
+                               authorized: @escaping @Sendable () -> Bool) async -> Result<Void,Error> {
+        let previous = writerTail, store = store, id = UUID()
         let task = Task { @MainActor [self] () -> Result<Void,Error> in
             var writer: MeetingSessionStore.Hold?
             do {
                 if let previous { _ = await previous.value }; guard !deleteRequested else { throw MeetingSession.Failure.stale }
                 writer = try store.register(.writer)
-                _ = try await io { try store.boundary(session:ticket.session,source:ticket.source,segment:segment,gap:gap,evidence:evidence,authorized:authority.allowed) }
+                _ = try await io { try store.boundary(session:ticket.session,source:ticket.source,segment:segment,gap:gap,evidence:evidence,authorized:authorized) }
                 if !deleteRequested { try await cache() }
                 if let writer { try store.actualExit(writer) }; return .success(())
             } catch {
@@ -490,11 +502,29 @@ import ParlaCore
                 return .failure(error)
             }
         }
-        writerTail = task; writerTailID = ticket.id; submissions[ticket.id] = task
+        writerTail = task; writerTailID = id; submissions[id] = task
         let result = await task.value
-        try store.actualExit(owned.hold); ingress.removeValue(forKey:ticket.track); submissions.removeValue(forKey:ticket.id)
-        if writerTailID == ticket.id { writerTail = nil; writerTailID = nil }; callbacksExited()
-        if !deleteRequested { try result.get() }
+        submissions.removeValue(forKey:id); if writerTailID == id { writerTail = nil; writerTailID = nil }
+        return result
+    }
+    /// Lane 08: a chunk whose clock differs from its track's current segment first gets, in ledger order, a measured gap
+    /// on the current segment (when the ingress saw a dropout) and then a new segment starting at the chunk. A source
+    /// that loses its host time gets an unknown segment, which keeps the whole note approximate.
+    private func openSegment(_ run: StreamRun, for delivery: MeetingAudioIngress.Delivery, _ ticket: Ticket,
+                             authorized: @escaping @Sendable () -> Bool) async throws {
+        let epoch = run.ingress.context.epoch
+        guard delivery.anchor != run.anchor || (delivery.anchor != nil && delivery.origin != run.origin) else { return }
+        if let start = delivery.gapStart,let arrival = delivery.anchor,run.anchor != nil {
+            let gap = MeetingSession.Gap(id:UUID(),track:run.track,segment:run.segment.index,sequence:delivery.sequence+run.gaps,kind:.measured,
+                                         start:start,startDenominator:1_000_000,extent:arrival-start,extentDenominator:1_000_000)
+            let evidence = MeetingSession.Timing(pts:start,denominator:1_000_000,sample:delivery.start,rate:16_000,epoch:epoch,mapping:.validated)
+            try await writeBoundary(ticket,segment:nil,gap:gap,evidence:evidence,authorized:authorized).get(); run.gaps += 1
+        }
+        let segment = MeetingSession.Segment(id:UUID(),track:run.track,generation:ticket.sourceGeneration,
+            timing:delivery.timing(epoch:epoch),canonicalStart:delivery.start)
+        let index = segmentCount; segmentCount += 1
+        try await writeBoundary(ticket,segment:segment,gap:nil,evidence:nil,authorized:authorized).get()
+        run.segment = (index,segment.id); run.anchor = delivery.anchor; run.origin = delivery.origin
     }
     /// The callback-body hold includes conversion/frozen-buffer ownership through the final writer exit.
     func submit(_ ticket: Ticket, input: MeetingSessionStore.ChunkInput) async throws {
