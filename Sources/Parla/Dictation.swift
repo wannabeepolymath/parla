@@ -2,6 +2,15 @@ import AppKit
 import Carbon.HIToolbox // IsSecureEventInputEnabled
 import ParlaCore
 
+extension HUDState {
+    /// Show the interruption as soon as the mic stops and keep it readable
+    /// through a fast paste. Errors and actionable feedback take precedence.
+    func reportingCaptureEnd(_ reason: AudioRecorder.EndReason?) -> Self {
+        guard reason == .stalled, self == .transcribing || self == .done else { return self }
+        return .notice("Mic stopped — kept the first part")
+    }
+}
+
 /// Subtle system-sound cues. NSSound(named:) uses the bundled ~/Library sounds —
 /// no audio framework. ponytail: fire-and-forget; a nil name just no-ops.
 enum Sound {
@@ -271,7 +280,8 @@ extension AppDelegate {
 
         case let .transcribeFinal(s, ledger):
             admitLocalCleanup(s)
-            if MainActor.assumeIsolated({ localCleanupAdmission.hasOrdinaryFailover }), s.gen == session.gen {
+            if s.gen == session.gen, capturedSummary?.ended != .stalled,
+               MainActor.assumeIsolated({ localCleanupAdmission.hasOrdinaryFailover }) {
                 hud.show(.notice("Recording saved. It'll be processed when the last dictation finishes."))
             }
             let samples = takeCaptured()
@@ -392,8 +402,9 @@ extension AppDelegate {
             }() {
                 hud.show(.error(failure))
                 insertionFailure = nil
-            } else {
-                if let state = historySink.feedback(state) { hud.show(state) }
+            } else if let state = historySink.feedback(state) {
+                let summary = capturedGeneration == session.gen ? capturedSummary : captureSummaries[session.gen]
+                hud.show(state.reportingCaptureEnd(summary?.ended))
             }
         case let .secureRefusal(passwordField):
             canceledCaptureUndo.invalidate()

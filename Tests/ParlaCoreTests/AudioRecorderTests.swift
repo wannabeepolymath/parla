@@ -8,10 +8,170 @@ final class AudioRecorderTests: XCTestCase {
         var isRunning = false
         var route = MicrophoneRoute(name: "Camo Microphone")
         var changed: (() -> Void)?
+        var receive: ((AVAudioPCMBuffer) -> Void)?
+        var starts = 0
+        var failStart = false
         func start(requestedUID: String?, receive: @escaping (AVAudioPCMBuffer) -> Void, changed: @escaping () -> Void) throws {
-            isRunning = true; self.changed = changed
+            starts += 1
+            if failStart { throw AudioRecorder.RecorderError.noInputFormat }
+            isRunning = true; self.changed = changed; self.receive = receive
         }
-        func stop() { isRunning = false }
+        func stop() { isRunning = false; changed = nil; receive = nil }
+        func feed(_ value: Float = 0, to tap: ((AVAudioPCMBuffer) -> Void)? = nil) {
+            let buffer = AVAudioPCMBuffer(pcmFormat: AudioRecorder.targetFormat, frameCapacity: 1)!
+            buffer.frameLength = 1
+            buffer.floatChannelData![0][0] = value
+            (tap ?? receive)?(buffer)
+        }
+    }
+
+    private final class Clock {
+        var now: TimeInterval = 100
+        var jobs: [UUID: (at: TimeInterval, run: () -> Void)] = [:]
+        func schedule(_ delay: TimeInterval, _ run: @escaping () -> Void) -> () -> Void {
+            let id = UUID()
+            jobs[id] = (now + delay, run)
+            return { self.jobs[id] = nil }
+        }
+        func advance(_ seconds: TimeInterval) {
+            let end = now + seconds
+            while let job = jobs.min(by: { $0.value.at < $1.value.at }), job.value.at <= end {
+                jobs[job.key] = nil
+                now = job.value.at
+                job.value.run()
+            }
+            now = end
+        }
+    }
+
+    func testWatchdogWaitsForLiveBuffersAndAcceptsSilence() throws {
+        let clock = Clock(), engine = SilentEngine()
+        let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+        recorder.setWarm(true)
+        engine.feed() // pre-roll cannot arm a new recording
+        try recorder.start()
+        clock.advance(5)
+        for _ in 0..<12 { engine.feed(); clock.advance(0.5) }
+        XCTAssertEqual(engine.starts, 1)
+        recorder.setWarm(false)
+        XCTAssertEqual(recorder.stop(), [Float](repeating: 0, count: 13))
+    }
+
+    func testWatchdogRebuildsOncePreservesSamplesAndResetsAfterHealthyDelivery() throws {
+        let clock = Clock(), engine = SilentEngine()
+        let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+        recorder.onEnd = { _ in XCTFail("Recovered between gaps") }
+        try recorder.start()
+        engine.feed(1)
+        for i in 1...4 {
+            clock.advance(1)
+            XCTAssertEqual(engine.starts, i, "Exactly one second is still healthy")
+            clock.advance(0.5)
+            XCTAssertEqual(engine.starts, i + 1)
+            engine.feed(0)
+        }
+        XCTAssertEqual(recorder.stop(), [1, 0, 0, 0, 0])
+        XCTAssertEqual(recorder.lastCapture?.routeChanged, true)
+    }
+
+    func testWatchdogRetriesSilentOrFailedRestartsThenEndsOnceWithPrefix() throws {
+        for fails in [false, true] {
+            let clock = Clock(), engine = SilentEngine(), operation = UUID()
+            let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+            var reasons: [AudioRecorder.EndReason] = []
+            recorder.onEnd = { reasons.append($0) }
+            try recorder.start(diagnosticOperation: operation)
+            engine.feed(0.5)
+            engine.failStart = fails
+            for attempt in 1...3 {
+                clock.advance(1)
+                XCTAssertEqual(engine.starts, attempt)
+                clock.advance(0.5)
+                XCTAssertEqual(engine.starts, attempt + 1)
+                XCTAssertTrue(reasons.isEmpty)
+            }
+            clock.advance(1)
+            XCTAssertTrue(reasons.isEmpty, "Give the last engine time to deliver")
+            clock.advance(0.5)
+            XCTAssertEqual(reasons, [.stalled])
+            XCTAssertTrue(clock.jobs.isEmpty)
+            engine.feed(1)
+            clock.advance(10)
+            XCTAssertEqual(engine.starts, 4)
+            XCTAssertEqual(reasons.count, 1)
+            XCTAssertEqual(recorder.stop(), [0.5])
+            XCTAssertEqual(recorder.lastCapture?.ended, .stalled)
+            XCTAssertEqual(recorder.lastCapture?.noRecognitionReport().hud, "Mic stopped — no transcript")
+            XCTAssertEqual(recorder.diagnosticSnapshot(for: operation)?.outcome, .deviceLost)
+        }
+    }
+
+    func testRouteAndWatchdogShareTheResumeLimitAndRejectOldEngineCallbacks() throws {
+        let clock = Clock(), engine = SilentEngine()
+        let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+        var reasons: [AudioRecorder.EndReason] = []
+        recorder.onEnd = { reasons.append($0) }
+        try recorder.start()
+        let oldTap = try XCTUnwrap(engine.receive)
+        engine.feed(0.25)
+        engine.isRunning = false
+        engine.changed?()
+        clock.advance(0.5) // route notification restarted the engine
+        XCTAssertEqual(engine.starts, 2)
+        clock.advance(1)
+        engine.feed(1, to: oldTap)
+        clock.advance(0.5)
+        XCTAssertEqual(engine.starts, 3)
+        engine.isRunning = false
+        engine.changed?() // a restart can itself cause another notification
+        clock.advance(1)
+        XCTAssertEqual(engine.starts, 3, "Notification cannot bypass the cooldown")
+        clock.advance(2)
+        XCTAssertEqual(engine.starts, 4)
+        XCTAssertEqual(reasons, [.stalled])
+        XCTAssertEqual(recorder.stop(), [0.25])
+    }
+
+    func testReplacingDuringRecoveryDoesNotReuseTheStalledEngine() throws {
+        let clock = Clock(), engine = SilentEngine()
+        let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+        try recorder.start()
+        engine.feed(0.25)
+        clock.advance(1.5)
+        XCTAssertEqual(engine.starts, 2)
+        try recorder.start()
+        clock.advance(5)
+        XCTAssertEqual(engine.starts, 3)
+        engine.feed(0.5)
+        XCTAssertEqual(recorder.stop(), [0.5])
+    }
+
+    func testWatchdogRetiresOnStopCancelAndSupersedingStart() throws {
+        let clock = Clock(), engine = SilentEngine(), operation = UUID()
+        let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+        recorder.onEnd = { _ in XCTFail("Retired timer ended a capture") }
+        try recorder.start()
+        engine.feed(1)
+        let stopped = try XCTUnwrap(clock.jobs.values.first?.run)
+        _ = recorder.stop()
+        XCTAssertTrue(clock.jobs.isEmpty)
+        try recorder.start(diagnosticOperation: operation)
+        engine.feed(1)
+        let canceled = try XCTUnwrap(clock.jobs.values.first?.run)
+        _ = recorder.stopCanceledCapture(operationID: operation, retain: false)
+        XCTAssertTrue(clock.jobs.isEmpty)
+        try recorder.start()
+        let replaced = try XCTUnwrap(clock.jobs.values.first?.run)
+        try recorder.start()
+        engine.feed(1)
+        clock.now += 2
+        stopped(); canceled(); replaced()
+        XCTAssertEqual(engine.starts, 3)
+        XCTAssertEqual(clock.jobs.count, 1)
+        _ = recorder.stop()
+        clock.advance(10)
+        XCTAssertTrue(clock.jobs.isEmpty)
+        XCTAssertEqual(engine.starts, 3)
     }
 
     func testSilentTakeReportsReasonDeviceAndRouteChange() throws {

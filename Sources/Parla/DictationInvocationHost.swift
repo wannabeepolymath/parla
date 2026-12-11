@@ -180,7 +180,9 @@ import ParlaCore
         }
     }
     func captureEnded(generation: Int, reason: AudioRecorder.EndReason) {
-        if let owner = mouseOwner, owner.session.gen == generation { mouseEnd(owner.press); return }
+        // Exhausted retries still have a prefix to finalize, including on a
+        // mouse hold. synchronizeInput retires the press before its late up.
+        if reason != .stalled, let owner = mouseOwner, owner.session.gen == generation { mouseEnd(owner.press); return }
         send(.captureEnded(gen: generation, reason: reason))
         synchronizeInput()
     }

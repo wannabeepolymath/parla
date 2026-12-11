@@ -8,7 +8,7 @@ public final class AudioRecorder {
         channels: 1, interleaved: false)!
 
     /// Why a capture ended by itself, rather than by the user releasing fn.
-    public enum EndReason: Equatable, Sendable { case sampleLimit, deviceLost }
+    public enum EndReason: Equatable, Sendable { case sampleLimit, deviceLost, stalled }
 
     public enum RecorderError: Error {
         /// The input node reported a 0 Hz / 0 ch format. `installTap` throws an
@@ -90,8 +90,11 @@ public final class AudioRecorder {
     private var builtAuthorized = false
     private var boundDevice: AudioDeviceID?
     private var rebuildGeneration = 0
-    /// Mid-capture rebuilds since start() — see rebuildAction.
+    /// Route changes and consecutive stalls share the same resume limit.
     private var resumes = 0
+    private var watchdog = CaptureWatchdog()
+    private var watchdogGeneration = 0
+    private var cancelWatchdog: (() -> Void)?
 
     /// Shared with the audio thread now that the engine can outlive a capture:
     /// stop() flushes the filter tail while the tap is still converting pre-roll.
@@ -102,8 +105,8 @@ public final class AudioRecorder {
     /// thread — callers must hop to main before touching UI.
     public var onLevel: ((Float) -> Void)?
 
-    /// Called once when the capture ends on its own (see endCapture). Fires off
-    /// the main thread; the owner is expected to run its ordinary stop path.
+    /// Called once when the capture ends on its own (see endCapture). May fire
+    /// on the tap thread; the owner runs its ordinary stop path on main.
     public var onEnd: ((EndReason) -> Void)?
 
     /// Core Audio UID of the mic to record from. nil (or an unresolvable UID)
@@ -139,6 +142,7 @@ public final class AudioRecorder {
                 + " ended=\(ended.map { "\($0)" } ?? "none") failedBuffers=\(failedBuffers)"
             // ponytail: 1 s separates an accidental tap from a mic that delivered nothing.
             guard heldSeconds >= 1 else { return (log, nil) }
+            if ended == .stalled { return (log, "Mic stopped — no transcript") }
             let noSound = "No sound from \(deviceName ?? "the microphone") — in use by another app?"
             switch reason {
             case "asrEmptyOrFailed": return (log, firstPCM ? "No speech recognized" : noSound)
@@ -463,15 +467,15 @@ public final class AudioRecorder {
     /// time the debounce fires, means the engine is not feeding whatever
     /// `isRunning` says. nil = built and not yet fed, which proves nothing.
     static let feedGap: TimeInterval = 0.3
-    static func recentlyFed(lastFeed: TimeInterval?, now: TimeInterval) -> Bool {
+    static func recentlyFed(lastFeed: TimeInterval?, now: TimeInterval, within gap: TimeInterval = feedGap) -> Bool {
         guard let lastFeed else { return true }
-        return now - lastFeed <= feedGap
+        return now - lastFeed <= gap
     }
 
     enum RebuildAction: Equatable { case none, resumeCapture, endCapture, rewarm }
     /// ponytail: a guess with headroom — one real device switch costs one or two
     /// laps. Raise it if `Parla.log` ever shows dictations ending here.
-    static let maxResumes = 3
+    static let maxResumes = CaptureWatchdog.maximumAttempts
     static func rebuildAction(live: Bool, engineRunning: Bool, resumes: Int) -> RebuildAction {
         guard live else { return .rewarm }
         guard !engineRunning else { return .none }
@@ -560,7 +564,7 @@ public final class AudioRecorder {
     }
 
     private func receive(_ buffer: AVAudioPCMBuffer, epoch: UUID) {
-        let receivedAt = Self.nowSeconds()
+        let receivedAt = captureClock()
         resamplerLock.lock()
         guard lock.withLock({ engineEpoch == epoch }) else { resamplerLock.unlock(); return }
         lock.withLock {
@@ -591,7 +595,7 @@ public final class AudioRecorder {
         lock.lock()
         guard meetingID == nil else { lock.unlock(); return false }
         let live = capturing
-        lastFeed = now
+        if !live || receivedAt >= captureStartedAt { lastFeed = receivedAt }
         if live, hasPCM, receivedAt >= captureStartedAt, let chunk, !chunk.isEmpty { postStartPCM = true }
         if live { captureDiagnostics?.input(hasPCM: hasPCM, conversionFailed: chunk == nil, now: receivedAt) }
         if !live, unsavedPurpose == nil, guidedScope == nil, let chunk { preRoll.write(chunk, now: now) }
@@ -623,31 +627,60 @@ public final class AudioRecorder {
         }
     }
 
+    /// Only ordinary recording owns this timer. Engine epochs change on each
+    /// retry; the capture generation stays valid until stop or replacement.
+    private func scheduleWatchdog() {
+        let generation = watchdogGeneration
+        cancelWatchdog = scheduleRoute(CaptureWatchdog.interval) { [weak self] in
+            guard let self, generation == self.watchdogGeneration else { return }
+            let (active, feed) = self.lock.withLock { (self.capturing && self.ended == nil, self.lastFeed) }
+            guard active else { return }
+            if self.watchdog.tick(lastFeed: feed, now: self.captureClock()) {
+                self.scheduleRebuild(stalled: true)
+            }
+            if generation == self.watchdogGeneration, self.lock.withLock({ self.ended == nil }) {
+                self.scheduleWatchdog()
+            }
+        }
+    }
+
+    private func stopWatchdog() {
+        watchdogGeneration &+= 1
+        cancelWatchdog?()
+        cancelWatchdog = nil
+    }
+
     /// Trailing debounce behind a generation counter: a rebuild itself provokes
     /// the next configuration change, so an undebounced handler is a loop that
     /// never settles (docs/research/03-latency.md §7, trap 2).
-    private func scheduleRebuild() {
+    private func scheduleRebuild(stalled: Bool = false) {
         rebuildGeneration &+= 1
         let generation = rebuildGeneration
         cancelRebuild?()
-        cancelRebuild = scheduleRoute(AudioRecorder.rebuildDebounce) { [weak self] in
+        let rebuild = { [weak self] in
             guard let self, self.meetingID == nil, self.rebuildGeneration == generation else { return }
-            self.lock.lock()
-            let live = self.capturing
-            let fed = AudioRecorder.recentlyFed(lastFeed: self.lastFeed, now: AudioRecorder.nowSeconds())
-            self.lock.unlock()
+            self.cancelRebuild = nil
+            let now = self.captureClock()
+            let (live, ended, feed) = self.lock.withLock { (self.capturing, self.ended, self.lastFeed) }
+            guard !live || ended == nil else { return }
+            let fed = AudioRecorder.recentlyFed(lastFeed: feed, now: now,
+                                                within: stalled ? CaptureWatchdog.gap : Self.feedGap)
             if self.unsavedPurpose != nil {
                 self.updateDiagnosticRoute()
                 if !self.engineRunning || !fed { self.endCapture(.deviceLost) }
                 return // diagnostic capture never rebuilds/warms behind its owner
             }
-            switch AudioRecorder.rebuildAction(live: live, engineRunning: self.engineRunning && fed,
-                                               resumes: self.resumes) {
+            // A buffer can race the tick. Conversely, a restarted engine may
+            // claim to be running and never provide even its first buffer.
+            if stalled, !live || (feed != nil && fed) { return }
+            if live, !stalled, self.watchdog.attempts > 0 { return } // timer owns the retry cooldown
+            switch AudioRecorder.rebuildAction(live: live, engineRunning: !stalled && self.engineRunning && fed,
+                                               resumes: self.resumes + self.watchdog.attempts) {
             case .none:
                 self.updateDiagnosticRoute()
             case .endCapture:
-                NSLog("Parla recorder: route would not settle, ending the capture")
-                self.endCapture(.deviceLost)
+                NSLog("Parla recorder: microphone recovery exhausted, ending the capture")
+                self.endCapture(stalled ? .stalled : .deviceLost)
             case .rewarm:
                 self.teardown()
                 self.warmUp() // re-reads the transport: AirPods leave the engine cold
@@ -658,18 +691,25 @@ public final class AudioRecorder {
                 // is lost — unavoidable, the old engine was already stopped.
                 // No warm gate here: the Bluetooth rule is about *holding* a
                 // headset between dictations, not about recording from one.
-                self.resumes += 1
+                self.watchdog.rebuilding(at: now, stalled: stalled, hadFeed: feed != nil)
+                if stalled { self.lock.withLock { self.canceledCaptureDisrupted = true } }
+                else { self.resumes += 1 }
                 self.teardown()
                 do {
-                    try self.build(device: self.inputDeviceUID.flatMap(AudioRecorder.deviceID(forUID:)))
-                    NSLog("Parla recorder: route changed mid-dictation, capture resumed")
+                    let device = self.testEngine == nil ? self.inputDeviceUID.flatMap(Self.deviceID(forUID:)) : nil
+                    try self.build(device: device)
+                    NSLog("Parla recorder: rebuilt microphone mid-dictation")
                 } catch {
+                    if stalled { return } // a failed open costs one attempt
                     // No usable input left (unplugged, seized by another app):
                     // end with a reason so stop() still finalizes what was said.
                     self.endCapture(.deviceLost)
                 }
             }
         }
+        // The watchdog has already waited out a full gap on the main queue.
+        if stalled { rebuild() }
+        else { cancelRebuild = scheduleRoute(Self.rebuildDebounce, rebuild) }
     }
 
     /// Stop the engine and hand the device back. Stopping is not enough on its
@@ -856,6 +896,7 @@ public final class AudioRecorder {
     }
 
     private func startCapture(diagnosticOperation: UUID? = nil) throws {
+        stopWatchdog()
         let device = testEngine == nil ? inputDeviceUID.flatMap(AudioRecorder.deviceID(forUID:)) : nil
         // Behind the trace gate so a normal start pays no extra HAL queries.
         if Trace.enabled { Trace.setTransport(AudioRecorder.transport(of: device)) }
@@ -866,6 +907,7 @@ public final class AudioRecorder {
         // until relaunch. The pre-roll ring going stale is the tell.
         lock.lock()
         let wedged = preRoll.isStale(now: AudioRecorder.nowSeconds())
+            || (capturing && watchdog.attempts > 0 && lastFeed == nil)
         lock.unlock()
         if engineRunning && (boundDevice != device || wedged) { teardown() }
 
@@ -875,14 +917,16 @@ public final class AudioRecorder {
         lock.lock()
         let preRolled = preRoll.take(now: AudioRecorder.nowSeconds(), mediaPlaying: mediaPlaying)
         captureOperationID = diagnosticOperation; captureStartedAt = captureClock(); postStartPCM = false
+        lastFeed = nil // only a live callback can arm the watchdog
         canceledCaptureDisrupted = false; captureFormat = nil
-        captureDiagnostics = diagnosticOperation.map { CaptureDiagnosticState(operationID: $0, started: AudioRecorder.nowSeconds()) }
+        captureDiagnostics = diagnosticOperation.map { CaptureDiagnosticState(operationID: $0, started: captureStartedAt) }
         samples = preRolled
         failedBuffers = 0
         ended = nil
         capturing = true
         lock.unlock()
         resumes = 0
+        watchdog = CaptureWatchdog()
 
         if !engineRunning {
             // Cold path — what every press used to pay. Also the Bluetooth path:
@@ -893,6 +937,7 @@ public final class AudioRecorder {
             }
         }
         updateDiagnosticRoute()
+        scheduleWatchdog()
         Trace.mark(.recorderStartReturned)
     }
 
@@ -1053,6 +1098,7 @@ public final class AudioRecorder {
               let lease = captureLease, lease.owner == .dictation, admission.owns(lease) else { return nil }
         transferring = true
         defer { transferring = false }
+        stopWatchdog()
         warmthSuspended = true
         teardown()
         let result = resamplerLock.withLock { () -> [Float]? in
@@ -1077,6 +1123,7 @@ public final class AudioRecorder {
 
     public func stop() -> [Float] {
         guard meetingID == nil, unsavedPurpose == nil, guidedScope == nil else { return [] } // only diagnostic owner may close it
+        stopWatchdog()
         defer { if let captureLease { admission.release(captureLease) }; captureLease = nil }
         lock.lock()
         capturing = false
@@ -1093,6 +1140,8 @@ public final class AudioRecorder {
         captureFormat = nil
         let failures = failedBuffers
         let diagnosticEnd = ended
+        // A release during cooldown must not leave a silent replacement warm.
+        let waitingForFeed = watchdog.attempts > 0 && lastFeed == nil
         var summary = CaptureSummary()
         summary.sampleCount = captured.count; summary.heldSeconds = captureClock() - captureStartedAt
         summary.firstPCM = postStartPCM; summary.deviceName = localRoute.name; summary.deviceUID = boundUID
@@ -1104,7 +1153,8 @@ public final class AudioRecorder {
         lock.unlock()
         let rms = AudioRecorder.rms(captured)
         summary.rms = rms; lastCapture = summary
-        lock.withLock { captureDiagnostics?.stop(sampleCount: captured.count, rms: rms, deviceLost: diagnosticEnd == .deviceLost) }
+        let lostInput = diagnosticEnd == .deviceLost || diagnosticEnd == .stalled
+        lock.withLock { captureDiagnostics?.stop(sampleCount: captured.count, rms: rms, deviceLost: lostInput) }
         // The production reader of the failure count, which is the whole reason
         // it is kept: "Parla heard nothing" otherwise logs identically whether the
         // mic was silent or every tap buffer failed to convert.
@@ -1114,13 +1164,40 @@ public final class AudioRecorder {
         }
         // A cold-path start may have bound a headset (the gate only allows
         // *holding* a non-Bluetooth device) or a mic that was not yet granted.
-        if AudioRecorder.shouldTeardown(warm: warm, builtAuthorized: builtAuthorized,
-                                        bluetooth: testEngine == nil && AudioRecorder.isBluetooth(boundDevice),
-                                        capturedNothing: captured.isEmpty) {
+        if diagnosticEnd == .stalled || waitingForFeed || AudioRecorder.shouldTeardown(
+            warm: warm, builtAuthorized: builtAuthorized,
+            bluetooth: testEngine == nil && AudioRecorder.isBluetooth(boundDevice),
+            capturedNothing: captured.isEmpty) {
             teardown()
         }
         warmUp() // no-op while the engine is still running; rebuilds after a teardown
         return captured
+    }
+}
+
+/// The engine forgets its feed on each build. Remember a restart after live
+/// audio so an engine that never calls back still gets a bounded retry.
+struct CaptureWatchdog {
+    static let interval: TimeInterval = 0.5
+    static let gap: TimeInterval = 1
+    static let cooldown: TimeInterval = 1.5
+    static let maximumAttempts = 3
+
+    private(set) var attempts = 0
+    private var lastRebuild: TimeInterval?
+
+    mutating func tick(lastFeed: TimeInterval?, now: TimeInterval) -> Bool {
+        if let lastFeed, AudioRecorder.recentlyFed(lastFeed: lastFeed, now: now, within: Self.gap) {
+            attempts = 0
+            return false
+        }
+        guard let lastRebuild else { return lastFeed != nil }
+        return now - lastRebuild >= Self.cooldown
+    }
+
+    mutating func rebuilding(at now: TimeInterval, stalled: Bool, hadFeed: Bool) {
+        if hadFeed || lastRebuild != nil { lastRebuild = now }
+        if stalled { attempts += 1 }
     }
 }
 

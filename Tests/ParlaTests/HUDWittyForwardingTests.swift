@@ -68,6 +68,19 @@ final class HUDWittyForwardingTests: XCTestCase {
         XCTAssertTrue(panel.isVisible)
     }
 
+    func testStallNoticeSurvivesAFastPasteAndFitsTheLocalPill() throws {
+        let message = "Mic stopped — kept the first part"
+        hud.show(HUDState.transcribing.reportingCaptureEnd(.stalled))
+        XCTAssertEqual(sent, [.state("notice", text: message)])
+        draws = false
+        hud.show(HUDState.done.reportingCaptureEnd(.stalled))
+        let pill = try XCTUnwrap(panel.contentView?.subviews.first { $0 is DraggablePill })
+        let label = try XCTUnwrap(pill.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == message })
+        XCTAssertLessThanOrEqual(label.intrinsicContentSize.width, label.frame.width)
+        XCTAssertEqual(HUDState.error("Paste failed").reportingCaptureEnd(.stalled), .error("Paste failed"))
+        XCTAssertEqual(HUDState.done.reportingCaptureEnd(nil), .done)
+    }
+
     func testToastDrawnByWittyEndsWithIdle() {
         hud.show(.error("Microphone unavailable"))
         XCTAssertFalse(panel.isVisible)

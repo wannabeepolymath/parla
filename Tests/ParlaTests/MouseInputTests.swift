@@ -388,6 +388,19 @@ private final class MouseProvider: CleanupProviding, @unchecked Sendable {
         XCTAssertFalse(rig.machine.isCapturing); XCTAssertEqual(rig.finalizations, 0)
         XCTAssertEqual(rig.monitor.tapStatus, .disabled); XCTAssertTrue(rig.up())
     }
+    func testStalledMicrophoneFinalizesMouseHoldOnceEvenAfterLateRelease() throws {
+        let rig = try MouseRig(); defer { try! rig.close() }
+        XCTAssertTrue(rig.down()); rig.drain()
+        let mouse = try XCTUnwrap(rig.accepted.first)
+        rig.monitor.endSession()
+        rig.router.captureEnded(generation: mouse.gen, reason: .stalled)
+        XCTAssertFalse(mouse.operation.shouldAbort)
+        XCTAssertEqual(rig.finals.map(\.operation), [mouse.operation])
+        XCTAssertTrue(rig.up()); rig.drain()
+        XCTAssertEqual(rig.finalizations, 1)
+        XCTAssertTrue(rig.discarded.isEmpty)
+    }
+
     func testRecorderUnplugCancelsOnlyOwnedMouseWhileKeyboardLostReleaseStillFinalizes() throws {
         let rig = try MouseRig(); defer { try! rig.close() }
         XCTAssertTrue(rig.down()); rig.drain(); let mouse = rig.accepted[0]
