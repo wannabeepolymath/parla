@@ -122,6 +122,10 @@ final class HubWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if model.cloudBaseURLDraft != nil {
+            model.commitCloudBaseURL()
+            model.flushPendingSave()
+        }
         MainActor.assumeIsolated { model.meetingHub?.windowClosed() }
         model.leaveTemplates()
         model.leaveAudioImport()

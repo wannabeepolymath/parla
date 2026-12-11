@@ -71,6 +71,34 @@ final class HubCredentialTests: XCTestCase {
         let actual = try String(contentsOf: store.url, encoding: .utf8)
         XCTAssertFalse(actual.contains("a-key")); XCTAssertFalse(actual.contains("anthropicApiKey"))
     }
+    func testCloudKeySaveAndRemoveUseTheVisibleBaseURL() throws {
+        let original = hub.settings.cloudTranscription.baseURL
+        let old = try CredentialScope.compatible(original)
+        let url = "https://new.test/v1", scope = try CredentialScope.compatible(url)
+        backend.values[old] = "old-key"
+        hub.cloudBaseURLDraft = url
+        hub.cloudKeyDraft = "new-key"
+        XCTAssertNotEqual(hub.settings.cloudTranscription.baseURL, url)
+        hub.changeCloudKey(remove: false)
+        XCTAssertEqual(store.load().cloudTranscription.baseURL, url)
+        XCTAssertEqual(backend.values[scope], "new-key")
+        XCTAssertEqual(backend.values[old], "old-key")
+
+        hub.settings.cloudTranscription.baseURL = original
+        hub.cloudBaseURLDraft = url
+        hub.changeCloudKey(remove: true)
+        XCTAssertNil(backend.values[scope])
+        XCTAssertEqual(backend.values[old], "old-key")
+    }
+
+    @MainActor func testClosingTheRetainedHubCommitsTheCloudBaseURL() {
+        let url = "https://new.test/v1"
+        hub.cloudBaseURLDraft = url
+        HubWindowController(model: hub).windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        XCTAssertNil(hub.cloudBaseURLDraft)
+        XCTAssertEqual(store.load().cloudTranscription.baseURL, url)
+    }
+
     func testExplicitReplaceAndRemoveRemainIndependentOfEnvironmentOverride() {
         backend.values[.anthropic] = "old"
         hub.credentialEnvironment = { ["ANTHROPIC_API_KEY": "env-secret"] }; hub.refreshCredentialStatus()

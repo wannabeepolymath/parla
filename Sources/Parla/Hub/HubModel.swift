@@ -484,6 +484,14 @@ final class HubModel: ObservableObject {
         refreshCredentialStatus()
     }
 
+    /// Keep typing out of settings until editing ends, including when the retained window closes.
+    @Published var cloudBaseURLDraft: String?
+    func commitCloudBaseURL() {
+        guard let draft = cloudBaseURLDraft else { return }
+        cloudBaseURLDraft = nil
+        if draft != settings.cloudTranscription.baseURL { settings.cloudTranscription.baseURL = draft }
+    }
+
     /// Cloud transcription's key: Keychain only, scoped to the canonical base URL.
     @Published var cloudKeyDraft = ""
     @Published private(set) var cloudKeyStatus: CredentialStatus?
@@ -494,6 +502,10 @@ final class HubModel: ObservableObject {
     }
     func changeCloudKey(remove: Bool) {
         guard loadError == nil else { cloudKeyMessage = "Fix settings.json before changing keys."; return }
+        // Changing scope clears the key field. Keep the draft submitted by this Save.
+        let submitted = cloudKeyDraft
+        commitCloudBaseURL()
+        if !remove { cloudKeyDraft = submitted }
         guard remove || !cloudKeyDraft.isEmpty else { return }
         flushPendingSave()
         guard saveError == nil else { cloudKeyMessage = "Fix the settings error before changing keys."; return }
