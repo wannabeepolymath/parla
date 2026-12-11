@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Witty × Parla</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- Design controls (not part of either app) -->
+  <header class="bench">
+    <nav class="bench-tabs" aria-label="Screens">
+      <a href="#/witty/dictation" data-tab="witty">Witty settings</a>
+      <a href="#/notch" data-tab="notch">Dictating</a>
+      <a href="#/parla/general" data-tab="parla">Parla Hub</a>
+    </nav>
+    <div class="bench-controls">
+      <label>On this Mac
+        <select id="scenario">
+          <option value="linked">Both, linked</option>
+          <option value="parla-closed">Both, Parla closed</option>
+          <option value="parla-notready">Both, Parla not set up</option>
+          <option value="parla-old">Both, Parla too old</option>
+          <option value="witty-closed">Both, Witty closed</option>
+          <option value="witty-only">Only Witty</option>
+          <option value="parla-only">Only Parla</option>
+        </select>
+      </label>
+      <label>Key sharing
+        <select id="keys">
+          <option value="ask">Not asked yet</option>
+          <option value="on">On</option>
+          <option value="conflict">On, keys differ</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+    </div>
+  </header>
+  <p class="bench-note" id="scenarioNote"></p>
+
+  <!-- ============================ WITTY ============================ -->
+  <section data-view="witty" class="stage">
+    <div class="absent" data-when="parla-only">
+      <strong>Witty isn't installed in this scenario.</strong>
+      <span>Pick a scenario that includes Witty, or open <a href="#/parla/general">Parla Hub</a>.</span>
+    </div>
+
+    <div class="w-panel" data-when="linked parla-closed parla-notready parla-old witty-only witty-closed">
+      <div class="w-top">
+        <div class="w-seg"><span title="Voice">
+          <svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 10h1M6 7v6M8.5 4v12M11 6.5v7M13.5 8.5v3M16 10h1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></span><span title="Chat">
+          <svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 5.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H8l-3 2.5v-2.5a2 2 0 0 1-2-2z" fill="currentColor"/><path d="M15.5 7.5a1.6 1.6 0 0 1 1.5 1.6v3.4a1.6 1.6 0 0 1-1.6 1.6v2l-2.6-2H10" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linejoin="round"/></svg></span></div>
+        <div class="w-top-r"><span class="w-gear">⚙︎</span><span class="w-more">More <small>⌄</small></span></div>
+      </div>
+      <div class="w-body">
+        <aside class="w-sidebar">
+          <a class="w-side" href="#/witty/general" data-nav="general"><span class="tile t-beige">✳︎</span>General</a>
+          <a class="w-side" href="#/witty/language" data-nav="language"><span class="tile t-green">◍</span>Language</a>
+          <a class="w-side" href="#/witty/keys" data-nav="keys"><span class="tile t-grey">⚲</span>Keys</a>
+          <a class="w-side" href="#/witty/models" data-nav="models"><span class="tile t-grey">▣</span>Models</a>
+          <a class="w-side" href="#/witty/memory" data-nav="memory"><span class="tile t-grey">❂</span>Memory</a>
+          <div class="w-side-head">WITTY</div>
+          <a class="w-side" href="#/witty/voice" data-nav="voice"><span class="tile t-lav">⦀</span>Voice</a>
+          <a class="w-side" href="#/witty/permissions" data-nav="permissions"><span class="tile t-green">✋︎</span>Permissions</a>
+          <a class="w-side" href="#/witty/dictation" data-nav="dictation"><span class="tile t-peach">✎</span>Dictation</a>
+          <a class="w-side" href="#/witty/shortcuts" data-nav="shortcuts"><span class="tile t-khaki">⌨︎</span>Shortcuts</a>
+          <a class="w-side" href="#/witty/cursor" data-nav="cursor"><span class="tile t-blue">➤</span>Cursor</a>
+          <div class="w-side-head">WORK</div>
+          <div class="w-version">Witty 0.6.0 (10)</div>
+        </aside>
+
+        <main class="w-content">
+          <!-- Dictation -->
+          <div data-sub="dictation">
+            <div class="w-head"><span class="tile lg t-peach">✎</span><div><h1>Dictation</h1><p>Parla does Witty's dictation.</p></div></div>
+
+            <div class="w-card w-parla" data-when="linked">
+              <span class="app-parla lg"></span>
+              <div class="w-parla-main"><div class="w-ktop"><span class="w-kname">Dictating with Parla</span><span class="badge blue">In use</span></div>
+                <p class="w-ksub">Hold <b>fn</b> to talk. Language, dictionary and shortcuts are set in Parla.</p></div>
+              <button class="w-light" data-act="open-parla">Open Parla</button>
+            </div>
+            <div class="w-card w-parla" data-when="witty-only">
+              <span class="app-parla lg"></span>
+              <div class="w-parla-main"><div class="w-ktop"><span class="w-kname">Dictation needs Parla</span><span class="badge">Not installed</span></div>
+                <p class="w-ksub">Parla turns what you say into text, on this Mac. Install it, then hold <b>fn</b> to dictate anywhere.</p></div>
+              <button class="w-light" data-act="download-parla">Download Parla</button>
+            </div>
+            <div class="w-card w-parla" data-when="parla-closed">
+              <span class="app-parla lg"></span>
+              <div class="w-parla-main"><div class="w-ktop"><span class="w-kname">Starting Parla…</span></div>
+                <p class="w-ksub">Parla is installed, so Witty opens it in the background. If it can’t, this shows an Open Parla button.</p></div>
+              
+            </div>
+            <div class="w-card w-parla" data-when="parla-notready">
+              <span class="app-parla lg"></span>
+              <div class="w-parla-main"><div class="w-ktop"><span class="w-kname">Finish setting up Parla</span><span class="badge">Needs setup</span></div>
+                <p class="w-ksub">Parla needs a speech model before you can dictate.</p></div>
+              <button class="w-light" data-act="open-parla">Open Parla</button>
+            </div>
+            <div class="w-card w-parla" data-when="parla-old">
+              <span class="app-parla lg"></span>
+              <div class="w-parla-main"><div class="w-ktop"><span class="w-kname">Update Parla</span><span class="badge">Update needed</span></div>
+                <p class="w-ksub">Parla is dictating, but this version can’t show it in the notch.</p></div>
+              <button class="w-light" data-act="update-parla">Update</button>
+            </div>
+            <div class="w-card w-parla" data-when="witty-closed">
+              <span class="app-parla lg"></span>
+              <div class="w-parla-main"><div class="w-ktop"><span class="w-kname">Parla is installed</span></div>
+                <p class="w-ksub">Witty is closed in this scenario. When it opens, it links to Parla straight away.</p></div>
+              
+            </div>
+          </div>
+
+          <!-- Shortcuts -->
+          <div data-sub="shortcuts">
+            <div class="w-head"><span class="tile lg t-khaki">⌨︎</span><div><h1>Shortcuts</h1><p>The keys that summon Witty.</p></div></div>
+            <h2 class="w-group">Talk to Witty</h2>
+            <div class="w-card w-list">
+              <div class="w-srow"><div><div class="w-rtitle">Push to talk</div><div class="w-rsub">Hold to talk to Witty. Release to send.</div></div>
+                <div class="w-keys"><span class="cap">⌃ control</span><span class="cap">⌥ option</span><button class="w-light">Change</button></div></div>
+              <div class="w-srow"><div><div class="w-rtitle">Text mode</div><div class="w-rsub">Press to type to Witty instead of talking.</div></div>
+                <div class="w-keys"><span class="cap">⌃ control</span><span class="x2">×2</span><button class="w-light">Change</button></div></div>
+            </div>
+            <h2 class="w-group">Dictation</h2>
+            <div class="w-card w-srow single">
+              <div><div class="w-rtitle">Dictate</div>
+                <div class="w-rsub" data-when="witty-only">Dictation needs Parla.</div>
+                <div class="w-rsub" data-when="linked parla-closed parla-notready parla-old witty-closed">Hold to dictate, <b>fn Space</b> for hands-free. Set in Parla.</div></div>
+              <div class="w-keys"><span class="cap">fn</span>
+                <button class="w-light" data-when="witty-only" data-act="download-parla">Download Parla</button>
+                <button class="w-grey" data-when="linked parla-closed parla-notready parla-old witty-closed" data-act="open-parla">Open Parla</button></div>
+            </div>
+            <p class="w-reset">Reset to defaults</p>
+          </div>
+
+          <!-- Keys -->
+          <div data-sub="keys">
+            <div class="w-head"><span class="tile lg t-grey">⚲</span><div><h1>Keys</h1><p>Your own provider keys. They stay in this Mac's Keychain.</p></div></div>
+            <div class="w-status"><span class="ok">✓</span><span>Ready. Answers use Anthropic.</span></div>
+
+            <div data-when="linked parla-notready">
+              <h2 class="w-group">Parla</h2>
+              <div class="w-card w-srow single">
+                <div><div class="w-rtitle">Share keys with Parla</div>
+                  <div class="w-rsub" data-keys="on conflict">A key you save here is saved in Parla too, and the other way round. Removing a key only removes it here.</div>
+                  <div class="w-rsub" data-keys="off ask">Each app keeps its own keys.</div></div>
+                <button class="w-toggle" role="switch" data-act="toggle-share" aria-label="Share keys with Parla"></button>
+              </div>
+              <div class="w-card w-conflict" data-keys="conflict">
+                <div class="w-ktop"><span class="warn">!</span><span class="w-kname">Witty and Parla have different Anthropic keys</span></div>
+                <p class="w-ksub">Pick one and both apps use it. Nothing changes until you choose. Witty's ends in …4f2a, Parla's in …91cc.</p>
+                <div class="w-btnrow"><button class="w-light" data-act="resolve">Use Witty's</button><button class="w-grey" data-act="resolve">Use Parla's</button></div>
+              </div>
+            </div>
+
+            <h2 class="w-group">AI providers · one is enough</h2>
+            <div class="w-card w-list" id="wKeysAI"></div>
+            <h2 class="w-group">Extras</h2>
+            <div class="w-card w-list" id="wKeysExtra"></div>
+            <p class="w-hint out">Keys are checked with the provider, then kept in this Mac's Keychain. Witty never shows a saved key.</p>
+          </div>
+
+          <div data-sub="other" class="w-unchanged">
+            <div class="w-head"><span class="tile lg t-grey">·</span><div><h1 id="otherTitle">Page</h1><p>Not changed by this work.</p></div></div>
+          </div>
+        </main>
+      </div>
+
+      <!-- First-link prompt -->
+      <div class="w-scrim" id="sharePrompt" hidden>
+        <div class="w-sheet" role="alertdialog" aria-labelledby="spTitle">
+          <div class="w-sheet-icons"><span class="app-witty"></span><span>+</span><span class="app-parla"></span></div>
+          <h3 id="spTitle">Use the same keys in Witty and Parla?</h3>
+          <p>A key you save in either app is saved in the other one too. Keys only pass between the two apps on this Mac.</p>
+          <p class="dim">Witty has an Anthropic key and Parla has an OpenAI key. After sharing, both apps have both.</p>
+          <div class="w-btnrow end"><button class="w-grey" data-act="share-no">Not now</button><button class="w-light" data-act="share-yes">Share keys</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ NOTCH ============================ -->
+  <section data-view="notch" class="stage notch-stage">
+    <div class="desk-wrap">
+      <div class="desk">
+        <div class="menubar">
+          <span class="mb-left"><b></b>Mail&nbsp;&nbsp;File&nbsp;&nbsp;Edit&nbsp;&nbsp;View</span>
+          <span class="mb-right"><span class="mb-parla" data-when="linked parla-old parla-only witty-closed parla-notready" title="Parla">⦀</span>Thu 11 Dec 4:12 PM</span>
+        </div>
+
+        <div class="notch" id="notch" data-state="idle">
+          <div class="n-wing n-left"><span class="n-ind"><i></i><i></i><i></i><i></i><i></i></span><span class="n-busy"></span><span class="n-ok">✓</span><span class="n-err">!</span></div>
+          <div class="n-wing n-right"><span id="nLabel"></span></div>
+          <div class="n-detail" id="nDetail"><div class="n-dtitle" id="nDTitle"></div><div class="n-dtext" id="nDText"></div><button class="n-act" id="nAct" hidden data-act="download-parla">Get Parla</button><button class="n-x" id="nX" hidden data-act="tip-close" aria-label="Dismiss">×</button></div>
+        </div>
+
+        <div class="doc">
+          <div class="doc-bar"><i></i><i></i><i></i><span id="docTitle">Re: Thursday review</span></div>
+          <div class="doc-body">
+            <div class="doc-field"><span>To:</span> Sam</div>
+            <div class="doc-field" id="pwField" hidden><span>Password:</span> <b class="pw">••••••••</b><em>focused</em></div>
+            <p id="docText">Hi Sam,<br><br></p><span class="caret"></span>
+          </div>
+        </div>
+
+        <div class="pill" id="pill" data-state="idle">
+          <span class="p-dot"></span>
+          <span class="p-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="p-label" id="pLabel"></span>
+        </div>
+        <div class="pill-idle" id="pillIdle"></div>
+      </div>
+      <p class="desk-cap">Hold the <b>fn</b> key on the right, then let go. The notch uses Witty's existing compact dictation look, fed by Parla (dashes + label, and the taller layout when there's text). Parla's pill is drawn from its code: 260×44, coral dot, waveform, label.</p>
+    </div>
+
+    <aside class="notch-panel">
+      <div class="who">
+        <div class="who-k">Who answers fn</div>
+        <div class="who-v" id="whoFn"></div>
+        <div class="who-s" id="whoWhy"></div>
+      </div>
+      <button class="fn-key" id="fnKey">fn<small>hold</small></button>
+      <div class="sim-list">
+        <button data-sim="handsfree">Hands-free</button>
+        <button data-sim="nospeech">Tap fn without speaking</button>
+        <button data-sim="password">Focus a password field</button>
+        <button data-sim="crash" data-when="linked">Parla quits mid-dictation</button>
+        <button data-sim="fullscreen" data-when="linked">Full-screen app (no notch)</button>
+        <button data-sim="reset">Reset</button>
+      </div>
+      <ol class="log" id="log"></ol>
+    </aside>
+  </section>
+
+  <!-- ============================ PARLA ============================ -->
+  <section data-view="parla" class="stage">
+    <div class="absent" data-when="witty-only">
+      <strong>Parla isn't installed in this scenario.</strong>
+      <span>Open <a href="#/witty/dictation">Witty settings</a> to see the Download Parla row.</span>
+    </div>
+    <div class="absent" data-when="parla-closed">
+      <strong>Parla is closed in this scenario.</strong>
+      <span>Witty is opening it in the background. Pick “Both, linked” to see the Hub.</span>
+    </div>
+
+    <div class="p-window" data-when="linked parla-notready parla-old witty-closed parla-only">
+      <aside class="p-sidebar">
+        <div class="p-lights"><i></i><i></i><i></i></div>
+        <div class="p-brand"><span class="app-parla"></span>Parla</div>
+        <a href="#/parla/general" data-pnav="general" class="p-side"><span class="pi">⚙︎</span>General</a>
+        <div class="p-head">Dictation</div>
+        <a class="p-side"><span class="pi">✧</span>AI Cleanup</a>
+        <a href="#/parla/keys" data-pnav="keys" class="p-side"><span class="pi">⚿</span>Keys</a>
+        <a class="p-side"><span class="pi">∠</span>Rewrite Presets</a>
+        <a class="p-side"><span class="pi">▤</span>Dictionary</a>
+        <a class="p-side"><span class="pi">☰</span>Snippets</a>
+        <a class="p-side"><span class="pi">▭</span>App &amp; Site Profiles</a>
+        <div class="p-head">Tools</div>
+        <a class="p-side"><span class="pi">▦</span>Voice Templates</a>
+        <a class="p-side"><span class="pi">⚇</span>Meetings</a>
+        <a class="p-side"><span class="pi">⇩</span>Import Audio</a>
+        <a class="p-side"><span class="pi">◷</span>History</a>
+        <div class="p-head">Privacy &amp; Help</div>
+        <a class="p-side"><span class="pi">⛨</span>Data &amp; Privacy</a>
+        <a class="p-side"><span class="pi">◎</span>Troubleshooting</a>
+      </aside>
+
+      <main class="p-content">
+        <div data-sub="general">
+          <h1>General</h1>
+          <p class="p-sub">Shortcuts, speech recognition and app behavior</p>
+
+          <div class="p-card p-disc"><span class="chev">›</span>Permissions granted<span class="p-right muted">Microphone and Accessibility</span></div>
+
+          <h2 class="p-sec" data-when="parla-only witty-closed linked parla-notready">Witty</h2>
+          <div class="p-card" data-when="parla-only">
+            <div class="p-row"><div class="p-rl"><span class="app-witty"></span><div><div class="p-rt">Show your dictation in the notch</div><div class="p-rs">Witty is a voice companion for your Mac. With both installed, Parla keeps dictating and Witty shows it in the notch.</div></div></div>
+              <button class="p-btn" data-act="download-witty">Download Witty…</button></div>
+          </div>
+          <div class="p-card" data-when="witty-closed">
+            <div class="p-row"><div class="p-rl"><span class="app-witty"></span><div><div class="p-rt">Witty is installed but not open</div><div class="p-rs">Parla shows its own pill until Witty opens. Parla never opens Witty by itself.</div></div></div>
+              <button class="p-btn" data-act="open-witty">Open Witty</button></div>
+          </div>
+          <div class="p-card" data-when="linked">
+            <div class="p-row"><div class="p-rl"><span class="app-witty"></span><div><div class="p-rt">Connected to Witty</div><div class="p-rs">Your dictation shows in Witty's notch, so the pill stays hidden.</div></div></div>
+              <span class="p-inuse"><i></i>Connected</span></div>
+          </div>
+          <div class="p-card" data-when="parla-notready">
+            <div class="p-row"><div class="p-rl"><span class="app-witty"></span><div><div class="p-rt">Connected to Witty</div><div class="p-rs">Witty keeps <b>fn</b> until you download a Whisper model below.</div></div></div>
+              <span class="p-wait">Waiting for a model</span></div>
+          </div>
+          <p class="p-foot" data-when="parla-only">Shown on macOS 14.2 or later, which Witty needs.</p>
+
+          <h2 class="p-sec">Shortcuts</h2>
+          <div class="p-card">
+            <div class="p-row"><div><div class="p-rt">Push to talk</div><div class="p-rs">Hold to dictate, release to insert</div></div><span class="p-cap">fn</span></div>
+            <div class="p-row"><div><div class="p-rt">Hands-free mode</div><div class="p-rs">Press while holding push to talk. Press again, Space or Return to stop.</div></div><span class="p-cap">fn Space</span></div>
+            <div class="p-row p-disc2"><span><span class="chev">›</span>More shortcuts</span><span class="muted">Command mode, paste last, Scratchpad, presets, mouse</span></div>
+          </div>
+          <p class="p-foot">Click a shortcut, then press the new keys. Esc cancels.</p>
+
+          <h2 class="p-sec">Speech recognition</h2>
+          <div class="p-card">
+            <div class="p-row"><div class="p-rt">Engine</div><span class="p-pop">Whisper <small>⇕</small></span></div>
+            <div class="p-row"><div><div class="p-rt">Language</div><div class="p-rs">This model understands English only</div></div><span class="p-pop dim">Auto-detect <small>⇕</small></span></div>
+            <div class="p-row"><div><div class="p-rt">Live preview</div><div class="p-rs" data-when="linked">Shows draft text in Witty's notch while you speak; the final text may differ</div><div class="p-rs" data-when="parla-notready parla-old witty-closed parla-only">Shows draft text in the pill while you speak; the final text may differ</div></div><span class="p-switch"></span></div>
+          </div>
+
+          <h2 class="p-sec">Whisper model</h2>
+          <div class="p-card">
+            <div class="p-row"><div><div class="p-rt">Base (English)</div><div class="p-rs">English only · 148 MB</div></div>
+              <span class="p-inuse" data-when="linked parla-old witty-closed parla-only"><i></i>In use</span>
+              <button class="p-btn" data-when="parla-notready">Download</button></div>
+            <div class="p-row"><div><div class="p-rt">Large v3 Turbo</div><div class="p-rs">Multilingual, about 100 languages · 574 MB · compressed</div></div><button class="p-btn">Download</button></div>
+          </div>
+
+          <h2 class="p-sec">App</h2>
+          <div class="p-card">
+            <div class="p-row"><div class="p-rt">Launch at login</div><span class="p-switch"></span></div>
+            <div class="p-row"><div><div class="p-rt">Always show the pill</div>
+                <div class="p-rs" data-when="parla-notready parla-old witty-closed parla-only">Keeps the dictation pill on screen when idle</div>
+                <div class="p-rs" data-when="linked">Hidden while Witty shows your dictation in the notch</div></div>
+              <span class="p-switch on" data-lockp></span></div>
+          </div>
+        </div>
+
+        <div data-sub="keys">
+          <h1>Keys <span class="planned">planned</span></h1>
+          <p class="p-sub">The same providers as Witty. Keys are saved in your Keychain.</p>
+
+          <div data-when="linked parla-notready">
+            <h2 class="p-sec">Witty</h2>
+            <div class="p-card">
+              <div class="p-row"><div><div class="p-rt">Share keys with Witty</div>
+                  <div class="p-rs" data-keys="on conflict">A key you save here is saved in Witty too, and the other way round</div>
+                  <div class="p-rs" data-keys="off ask">Each app keeps its own keys</div></div>
+                <button class="p-switch btn" role="switch" data-act="toggle-share" aria-label="Share keys with Witty"></button></div>
+            </div>
+            <div class="p-card p-conflict" data-keys="conflict">
+              <div class="p-row"><div><div class="p-rt">Parla and Witty have different Anthropic keys</div><div class="p-rs">Parla's ends in …91cc, Witty's in …4f2a. Nothing changes until you choose.</div></div>
+                <span class="p-btns"><button class="p-btn" data-act="resolve">Use Parla's</button><button class="p-btn" data-act="resolve">Use Witty's</button></span></div>
+            </div>
+          </div>
+
+          <h2 class="p-sec">Providers</h2>
+          <div class="p-card" id="pKeys"></div>
+          <p class="p-foot">Groq, local servers and other addresses stay under AI Cleanup → Base URL and aren't shared.</p>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <div class="toast" id="toast" hidden></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
