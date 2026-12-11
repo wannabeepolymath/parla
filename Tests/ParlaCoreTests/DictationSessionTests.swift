@@ -457,9 +457,22 @@ final class DictationSessionTests: XCTestCase {
                     : reason == "empty" ? " " : "final"
                 let fx = m.handle(.cleanReady(s, landed, text: text, failure: nil, focus: reason == "secure" ? .secure : .none))
                 XCTAssertFalse(fx.contains { if case .offerCopy = $0 { return true }; return false }, reason)
-                if reason == "secure" { XCTAssertFalse(fx.contains { if case .appendHistory = $0 { return true }; return false }) }
+                if reason == "secure" {
+                    XCTAssertEqual(fx.contains(.appendHistory(raw: "raw", cleaned: "final", appName: nil)), landing == .history)
+                    XCTAssertEqual(fx.contains(.hud(.savedToHistory)), landing == .history)
+                }
             }
         }
+    }
+
+    func testSecureFocusAfterHistoryLandingReportsDiscardWithHistoryOff() {
+        let s = startDictation(settings(history: false))
+        let landed = Landed(landing: .history, raw: "raw", insertText: "", bundleID: nil, appName: nil)
+        let fx = m.handle(.cleanReady(s, landed, text: "final", failure: nil, focus: .secure))
+        XCTAssertTrue(fx.contains(.hud(.error("No text field and History is off — text discarded"))))
+        XCTAssertFalse(fx.contains {
+            switch $0 { case .insertText, .offerCopy, .appendHistory: return true; default: return false }
+        })
     }
 
     /// Logs now land in a plain file (~/Library/Logs/Parla.log), which outlives

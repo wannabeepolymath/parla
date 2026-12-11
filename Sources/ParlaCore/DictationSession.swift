@@ -23,6 +23,9 @@ public enum HUDState: Equatable, Sendable {
     case cancelled      // dictation aborted (key pressed while fn held)
     case error(String)
     case notice(String) // informational, no ⚠️ ("You're up to date")
+
+    public static let noTextField = HUDState.notice("No text field")
+    public static let discardedNoField = HUDState.error("No text field and History is off — text discarded")
 }
 
 public enum MenuBarState: Equatable, Sendable { case idle, recording, busy, warning }
@@ -775,8 +778,9 @@ public final class DictationSession {
 
     /// Decide before terminal claims the result. Present after any History write
     /// so the notice can report its actual outcome.
-    private func undelivered(_ s: Session, text: String) -> [Effect] {
+    private func undelivered(_ s: Session, text: String, focus: Inserter.FocusTarget = .none) -> [Effect] {
         guard s.gen == gen, !s.operation.hasFinalResult, s.focus != .secure else { return [] }
+        if focus == .secure { return [.hud(s.settings.historyEnabled ? .savedToHistory : .discardedNoField)] }
         guard !s.surroundingTextRun.insertionOnly else {
             return [.hud(.notice(s.settings.historyEnabled ? "No text field to type into — saved in History" : "No text field to type into"))]
         }
@@ -954,7 +958,9 @@ public final class DictationSession {
             fx += [.hud(.notice(failure == nil ? "Result ready" : "Result ready (without cleanup)")), .playSound(.finish)]
             return fx + finishTail(s)
         }
-        if s.gen == gen, landed.landing != .field, focus == .secure || s.focus == .secure {
+        // Secure focus acquired during cleanup can suppress Copy, but a result
+        // already headed to History was captured outside the password field.
+        if s.gen == gen, landed.landing != .field, s.focus == .secure || (landed.landing == .pending && focus == .secure) {
             s.operation.diagnostics?.disposition(.secure, delivery: .refused)
             return terminal(s, .failure(.secure)) + [.secureRefusal("Not supported in password fields")] + finishTail(s)
         }
@@ -1029,7 +1035,7 @@ public final class DictationSession {
                 fx.append(.hud(failureHUD ?? .done))
             }
         }
-        let notice = landed.landing == .history ? undelivered(s, text: cleaned) : []
+        let notice = landed.landing == .history ? undelivered(s, text: cleaned, focus: focus) : []
         fx += terminal(s, .text(cleaned, failure == nil ? .final : .localFallback))
         fx.append(.trace(.cleanedSwapped))
         if historyEnabled {
@@ -1095,7 +1101,7 @@ public final class DictationSession {
                                               outcome: result == nil ? .failed : safe ? .completed : .parked), metrics: metrics)
             fx.insert(record, at: result != nil && safe ? 1 : fx.count)
         }
-        if let result, !safe { fx += undelivered(s, text: result) }
+        if let result, !safe { fx += undelivered(s, text: result, focus: focus) }
         fx += terminal(s, result.map { .text($0, .final) } ?? .failure(.unavailable))
         return fx + finishTail(s)
     }
