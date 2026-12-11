@@ -109,3 +109,32 @@ public struct LinkLineFramer {
         return lines
     }
 }
+
+// Log-safe printing: key values and dictated text never appear in a description.
+extension WittyLinkMessage: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String {
+        switch self {
+        case let .hello(v, notch): return "hello(v: \(v), notch: \(notch))"
+        case let .notch(available): return "notch(available: \(available))"
+        case let .share(on): return "share(on: \(on))"
+        case let .keyIndex(items): return "keyIndex(\(items.map(\.p)))"
+        case let .keyWant(ids): return "keyWant(\(ids))"
+        case let .keyPut(provider, _): return "keyPut(provider: \(provider), key: <redacted>)"
+        }
+    }
+    public var debugDescription: String { description }
+}
+
+extension ParlaLinkOutgoing: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String {
+        switch self {
+        case let .hello(ready, reason): return "hello(ready: \(ready), reason: \(reason ?? "nil"))"
+        case let .state(s, text): return "state(\(s), text: \(text == nil ? "nil" : "<redacted>"))"
+        case let .share(on): return "share(on: \(on))"
+        case let .keyIndex(items): return "keyIndex(\(items.map(\.p)))"
+        case let .keyWant(ids): return "keyWant(\(ids))"
+        case let .keyPut(provider, _): return "keyPut(provider: \(provider), key: <redacted>)"
+        }
+    }
+    public var debugDescription: String { description }
+}

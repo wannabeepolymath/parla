@@ -44,4 +44,17 @@ final class WittyLinkProtocolTests: XCTestCase {
         XCTAssertEqual(String(decoding: ParlaLinkOutgoing.keyPut(provider: "openai", key: "sk-x").encoded(), as: UTF8.self),
                        #"{"key":"sk-x","p":"openai","t":"keyPut"}"# + "\n")
     }
+
+    func testPrintingMessagesRedactsKeysAndText() {
+        let key = "sk-secret-key-123", text = "my private dictation"
+        let printed: [Any] = [WittyLinkMessage.keyPut(provider: "openai", key: key),
+                              ParlaLinkOutgoing.keyPut(provider: "openai", key: key),
+                              ParlaLinkOutgoing.state("preview", text: text)]
+        for m in printed {
+            for s in ["\(m)", String(reflecting: m), String(describing: m)] {
+                XCTAssertFalse(s.contains(key) || s.contains(text), s)
+            }
+        }
+        XCTAssertTrue("\(ParlaLinkOutgoing.keyPut(provider: "openai", key: key))".contains("openai"))
+    }
 }
