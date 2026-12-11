@@ -142,5 +142,7 @@ extension HubCleanupFailoverTests {
         h.setFailoverKeyDraft(0,"sk-failover");h.changeFailoverKey(0)
         XCTAssertEqual(sent,[.keyPut(provider:"openai",key:"sk-failover")])
         sent=[];h.changeFailoverKey(0,remove:true);XCTAssertEqual(sent,[])
+        h.failoverMessage=nil;h.setFailoverKeyDraft(0,"   ");h.changeFailoverKey(0)
+        XCTAssertEqual(sent,[]);XCTAssertNil(h.failoverMessage)
     }
 }

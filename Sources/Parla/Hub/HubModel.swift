@@ -429,7 +429,7 @@ final class HubModel: ObservableObject {
     }
     func changeFailoverKey(_ index: Int, remove: Bool = false) {
         guard loadError == nil, saveError == nil, failoverBackups.indices.contains(index),
-              remove || !failoverKeyDraft(index).isEmpty else { return }
+              remove || !failoverKeyDraft(index).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return } // blank: nothing saved, nothing sent
         do {
             let row = failoverBackups[index]; try row.validate()
             guard row.source == .scopedKeychain else { throw CleanupFailoverFailure.configuration }
