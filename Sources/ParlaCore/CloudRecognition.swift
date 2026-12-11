@@ -91,7 +91,8 @@ public final class CloudRecognition: RecognitionClient {
         req.httpBody = body
 
         let result = try? await http.post(req)
-        if shouldAbort?() == true { throw Upload.canceled }
+        // A cancelled Task counts as abort too: never fall back after the user cancelled.
+        if shouldAbort?() == true || Task.isCancelled { throw Upload.canceled }
         guard let (data, response) = result, let status = (response as? HTTPURLResponse)?.statusCode else { throw Upload.failed(.unavailable) }
         if status == 401 || status == 403 { throw Upload.failed(.keyRejected) }
         struct Reply: Decodable { let text: String }

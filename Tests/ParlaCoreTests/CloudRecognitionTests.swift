@@ -96,6 +96,16 @@ final class CloudRecognitionTests: XCTestCase {
         let out = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { aborted })
         XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
     }
+    func testTaskCancellationDuringUploadIsCanceledWithoutFallback() async {
+        http.error = CancellationError()
+        let c = client(), samples = samples
+        let task = Task { () -> RecognitionNativeOutcome in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false })
+        }
+        let out = await task.value
+        XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
+    }
     func testEmptyTextIsCompletedNotFallback() async {
         http.body = Data(#"{"text":""}"#.utf8)
         let c = client()
