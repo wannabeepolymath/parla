@@ -38,14 +38,16 @@ public struct RecognitionRequest: Equatable, Sendable {
             }
         }
     }
-    /// Check local compatibility only when using the fallback. Cloud can work without a local model.
-    public var whisperFallback: RecognitionRequest {
-        var local = Settings()
-        local.whisperModelPath = modelPath
-        local.language = language
-        local.dictionary = dictionary
-        return RecognitionRequest(settings: local)
+    private init(whisperFallbackFor base: RecognitionRequest) {
+        modelPath = base.modelPath
+        language = base.language
+        dictionary = base.dictionary
+        languageRefusal = DictationLanguageRefusal.check(.whisper, language: language, path: modelPath)
+        selection = languageRefusal == nil ? .whisper(localPath: modelPath) : .invalid
     }
+
+    /// Check the local model separately so a missing fallback never blocks Cloud.
+    public var whisperFallback: RecognitionRequest { RecognitionRequest(whisperFallbackFor: self) }
     /// Only ordinary dictation may upload; every other origin keeps the local engine in place of Cloud.
     public var onDevice: RecognitionRequest { selection.engine == .cloud ? whisperFallback : self }
 }

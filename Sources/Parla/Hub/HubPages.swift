@@ -106,22 +106,11 @@ struct GeneralPage: View {
                 HubRow("Microphone", detail: MicrophonePicker.detail(for: model.settings.inputDeviceUID)) {
                     MicrophonePicker(selection: $model.settings.inputDeviceUID)
                 }
-                if [.whisper, .cloud].contains(model.settings.recognitionEngine) {
+                HubDivider()
+                DictationLanguageRow(model: model)
+                if model.settings.recognitionEngine == .appleSpeech {
                     HubDivider()
-                    HubRow("Language", detail: englishOnlyModel ? "This model understands English only" : nil) {
-                        Picker("Language", selection: optBinding($model.settings.language)) {
-                            Text("Auto-detect").tag("")
-                            Divider()
-                            ForEach(WhisperTranscriber.languages, id: \.code) { Text($0.name).tag($0.code) }
-                        }
-                        .hubControl()
-                        .disabled(englishOnlyModel)
-                    }
-                } else if model.settings.recognitionEngine == .appleSpeech {
-                    HubDivider()
-                    AppleSpeechLocaleRow(locale: $model.settings.appleSpeechLocale)
-                    HubDivider()
-                    AppleSpeechControls(model: model)
+                    AppleSpeechControls(model: model, settings: model.settings)
                 } else if model.settings.recognitionEngine == .parakeet {
                     HubDivider()
                     ParakeetGlobalControls(model: model)
@@ -146,7 +135,8 @@ struct GeneralPage: View {
                     }
             }
 
-            if [.whisper, .cloud].contains(model.settings.recognitionEngine) {
+            if [.whisper, .cloud].contains(model.settings.recognitionEngine)
+                || model.settings.profiles.contains(where: { $0.recognitionEngine == .whisper || $0.recognitionEngine == .cloud }) {
                 HubSection("Whisper model", footer: "Larger models are more accurate but slower. Only one download runs at a time.") {
                     ForEach(ModelCatalog.all) { m in
                         if m.id != ModelCatalog.all.first?.id { HubDivider() }
@@ -230,8 +220,9 @@ struct GeneralPage: View {
     }
 
     private var speechFooter: String? {
+        if RecognitionRequest(settings: model.settings).languageRefusal != nil { return nil }
         if model.settings.recognitionEngine == .cloud {
-            return "Your Whisper model still shows the live preview and takes over if the cloud is unavailable. "
+            return "Live preview and local fallback need a compatible Whisper model. "
                 + "The key is saved in Keychain for this base URL, so AI Cleanup on the same server uses the same key."
         }
         return model.settings.recognitionEngine == .whisper || model.recognitionCapabilityDetail.isEmpty ? nil : model.recognitionCapabilityDetail
@@ -278,16 +269,10 @@ struct GeneralPage: View {
         }
     }
 
-    /// The catalog's English-only models carry it in their name. A model of the
-    /// user's own is unknown, so the picker stays live for it.
-    private var englishOnlyModel: Bool {
-        model.recognitionCapabilities.modelLanguages == .englishOnly
-    }
-
     /// Downloading / not here / selected / on disk. Only one download runs at
     /// a time, so the other Download buttons are disabled while it does — but
     /// the installed rows keep their state, or a download hides which model is
-    /// in use. "Installed" is file existence only: hashing three models on
+    /// in use. "Installed" is file existence only: hashing every model on
     /// every render is exactly ghost-pepper #163.
     @ViewBuilder
     private func modelControl(_ m: ModelCatalog.Model) -> some View {
@@ -620,10 +605,7 @@ struct CleanupPage: View {
                         Button("Check Again", action: model.recheckLocalCleanup).buttonStyle(HubButtonStyle())
                     }
                     HubDivider()
-                    HubRow("Language", detail: "The language you dictate in, like en or hi") {
-                        TextField("Language", text: optBinding($model.settings.cleanup.localSourceLocale), prompt: Text("en"))
-                            .hubField().hubControl()
-                    }
+                    HubNote("Apple Intelligence uses Dictation language from General or the active profile.").hubInset()
                 } else if isAnthropic {
                     let known = Self.anthropicModels.contains { $0.id == model.settings.cleanupModel }
                     HubRow("Model", detail: Self.anthropicModels.first { $0.id == model.settings.cleanupModel && !customModel }?.note) {

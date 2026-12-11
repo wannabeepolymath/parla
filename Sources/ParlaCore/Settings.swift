@@ -2,6 +2,7 @@ import Foundation
 
 public struct CleanupSettings: Codable, Equatable, Sendable {
     public var provider: String = "anthropic"   // also "apple-intelligence" (explicit opt-in)
+    /// Preserved for older settings documents. Dictation language now supplies the cleanup locale.
     public var localSourceLocale: String? = nil
     /// Only Apple Intelligence may use nearby text without cloud consent.
     public var localSurroundingTextEnabled = true

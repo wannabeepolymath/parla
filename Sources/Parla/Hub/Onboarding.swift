@@ -238,7 +238,7 @@ struct OnboardingView: View {
 
     private var modelStep: some View {
         let m = stepModel
-        let multilingual = ModelCatalog.all.last
+        let multilingual = ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename)
         return HubSection(nil, footer: model.downloadProgress != nil && !model.modelInstalled
                           ? "The download keeps going if you continue. You can switch models later in General."
                           : "You can switch models later in General. Larger models are more accurate but slower.") {
@@ -264,12 +264,12 @@ struct OnboardingView: View {
             if !model.modelInstalled, model.downloadProgress == nil, let multilingual {
                 HubDivider()
                 if m.id == ModelCatalog.default.id {
-                    HubRow("Dictating in another language?", detail: "\(multilingual.hubName) understands about 100 languages · \(multilingual.sizeLabel)") {
-                        Button("Use This Instead") { model.selectModel(multilingual) }.buttonStyle(HubButtonStyle())
+                    HubRow("Dictating in another language?", detail: "\(multilingual.hubName) uses Auto-detect for about 100 languages · \(multilingual.sizeLabel)") {
+                        Button("Use This Instead") { model.selectModel(multilingual); model.settings.language = nil }.buttonStyle(HubButtonStyle())
                     }
                 } else {
                     HubRow("Only dictating in English?", detail: "\(ModelCatalog.default.hubName) is smaller and faster · \(ModelCatalog.default.sizeLabel)") {
-                        Button("Use This Instead") { model.selectModel(ModelCatalog.default) }.buttonStyle(HubButtonStyle())
+                        Button("Use This Instead") { model.selectModel(ModelCatalog.default); model.settings.language = "en" }.buttonStyle(HubButtonStyle())
                     }
                 }
             }

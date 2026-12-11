@@ -159,7 +159,7 @@ struct HubProfilesView: View {
             HubValue((result.settings.cleanupEnabled ? "On" : "Off") + " · " + result.settings.cleanupStyle.rawValue.capitalized)
         }
         HubDivider()
-        HubRow("Language") { HubValue(languageName(result.settings.language)) }
+        HubRow("Dictation language") { HubValue(DictationLanguage.name(result.settings.language)) }
         HubDivider()
         HubRow("Speech model") { HubValue(modelName(result.settings.whisperModelPath ?? WhisperTranscriber.defaultModelPath())) }
         HubDivider()
@@ -182,17 +182,13 @@ struct HubProfilesView: View {
         if let style = profile.style { parts.append(style.rawValue.capitalized) }
         if profile.cleanup == .off { parts.append("Cleanup off") } else if profile.cleanup == .on { parts.append("Cleanup on") }
         if let engine = profile.recognitionEngine { parts.append(engine == .appleSpeech ? "Apple Speech" : engine.rawValue.capitalized) }
+        if let code = profile.language { parts.append(DictationLanguage.name(code == "auto" ? nil : code)) }
         return parts.isEmpty ? "Uses global settings" : parts.joined(separator: " · ")
     }
 
     private func installedAppName(_ bundleID: String) -> String? {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-    }
-
-    private func languageName(_ code: String?) -> String {
-        guard let code, !code.isEmpty else { return "Auto-detect" }
-        return WhisperTranscriber.languages.first { $0.code == code }?.name ?? code
     }
 
     private func modelName(_ path: String) -> String {
@@ -272,34 +268,26 @@ private struct ProfileEditor: View {
                                 if profile.recognitionEngine == .parakeet || (!model.parakeetUnavailable && model.parakeetProfileChoiceRefusal == nil) {
                                     Text("Parakeet").tag(Optional(RecognitionEngine.parakeet))
                                 }
+                                if model.settings.cloudTranscription.consented || profile.recognitionEngine == .cloud {
+                                    Text("Cloud").tag(Optional(RecognitionEngine.cloud))
+                                }
                                 if profile.recognitionEngine == .invalid { Text("Choose an engine").tag(Optional(RecognitionEngine.invalid)) }
                             }
                             .hubControl()
                         }
+                        HubDivider()
+                        DictationLanguageRow(model: model, profile: $profile)
                         if engine == .parakeet {
                             HubDivider()
-                            ParakeetSettingsFields(modelID: $profile.parakeetModelID, filter: $profile.parakeetLanguageFilter, inherits: true)
+                            ParakeetSettingsFields(modelID: $profile.parakeetModelID, inherits: true)
                             HubNote("Save the profile to install or prepare Parakeet for it.").hubInset()
-                        }
-                        HubDivider()
-                        HubRow("Apple Speech language") {
-                            AppleSpeechLocalePicker(label: "Apple Speech language", locale: $profile.appleSpeechLocale, noneLabel: "Same as global")
                         }
                         if engine == .appleSpeech {
                             HubNote("Save the profile before setting up its language.").hubInset().padding(.top, -6)
                             HubDivider()
-                            AppleSpeechControls(model: model, locale: profile.appleSpeechLocale ?? model.settings.appleSpeechLocale)
+                            AppleSpeechControls(model: model, settings: ProfileResolver.speechSettings(for: profile, in: model.settings))
                         }
-                        if engine == .whisper {
-                            HubDivider()
-                            HubRow("Language") {
-                                Picker("Language", selection: optBinding($profile.language)) {
-                                    Text("Same as global").tag("")
-                                    Text("Auto-detect").tag("auto")
-                                    ForEach(WhisperTranscriber.languages, id: \.code) { Text($0.name).tag($0.code) }
-                                }
-                                .hubControl()
-                            }
+                        if engine == .whisper || engine == .cloud {
                             HubDivider()
                             HubRow("Whisper model") {
                                 Picker("Whisper model", selection: optBinding($profile.whisperModelPath)) {

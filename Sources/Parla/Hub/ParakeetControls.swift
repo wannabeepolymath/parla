@@ -43,7 +43,6 @@ struct ParakeetControls: View {
 /// Fixed public domain only. Unknown saved strings stay visible until explicitly edited.
 struct ParakeetSettingsFields: View {
     @Binding var modelID: String?
-    @Binding var filter: String?
     var inherits = false
     var body: some View {
         HubRow("Parakeet model") {
@@ -54,18 +53,6 @@ struct ParakeetSettingsFields: View {
             }
             .hubControl()
         }
-        HubDivider()
-        HubRow("Languages") {
-            Picker("Languages", selection: $filter) {
-                Text(inherits ? "Same as global" : "All languages").tag(Optional<String>.none)
-                if inherits { Text("All languages").tag(Optional("none")) }
-                ForEach(ParakeetWire.filters.sorted(), id: \.self) { Text($0).tag(Optional($0)) }
-                if let filter, !ParakeetWire.filters.contains(filter), !(inherits && filter == "none") {
-                    Text("Unknown filter").tag(Optional(filter))
-                }
-            }
-            .hubControl()
-        }
     }
 }
 
@@ -73,7 +60,7 @@ struct ParakeetGlobalControls: View {
     @ObservedObject var model: HubModel
     var body: some View {
         ParakeetSettingsFields(modelID: Binding(get: { model.settings.parakeetModelID },
-            set: { if let value = $0 { model.settings.parakeetModelID = value } }), filter: $model.settings.parakeetLanguageFilter)
+            set: { if let value = $0 { model.settings.parakeetModelID = value } }))
         HubDivider()
         ParakeetControls(model: model).hubInset()
     }

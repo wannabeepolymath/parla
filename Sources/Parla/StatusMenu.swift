@@ -4,6 +4,11 @@ import ParlaCore
 import ServiceManagement
 
 extension AppDelegate: NSMenuDelegate {
+    @objc private func openDictationLanguage() {
+        hubModel.requestedPage = .general
+        openHub()
+    }
+
     /// Rebuilt from scratch right before the menu shows, so permission/model/
     /// settings status is always current — cheaper than tracking diffs.
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -13,8 +18,13 @@ extension AppDelegate: NSMenuDelegate {
         menu.addItem(openHubItem)
         let templatesItem = NSMenuItem(title: "Voice Templates…", action: #selector(openTemplates), keyEquivalent: "")
         templatesItem.target = self; menu.addItem(templatesItem)
-        if hubModel.settings.recognitionEngine == .parakeet {
-            let request = RecognitionRequest(settings: hubModel.settings)
+        let request = RecognitionRequest(settings: hubModel.settings)
+        if let reason = request.languageRefusal {
+            let item = NSMenuItem(title: "Check Dictation language…", action: #selector(openDictationLanguage), keyEquivalent: "")
+            item.target = self
+            item.toolTip = reason.description
+            menu.addItem(item)
+        } else if hubModel.settings.recognitionEngine == .parakeet {
             let reason = MainActor.assumeIsolated { parakeetPreparation.cachedRefusal(for: request) }
             let item = NSMenuItem(title: reason?.message ?? parakeetPreparation.snapshot.message, action: #selector(openNativePreparation), keyEquivalent: "")
             item.target = self
@@ -79,7 +89,8 @@ extension AppDelegate: NSMenuDelegate {
             }
             menu.addItem(.separator())
         }
-        if hubModel.settings.recognitionEngine == .whisper && !modelReady && !catalogDownloads.isActive && (hubModel.catalogDownloads[ModelCatalog.default.id] == nil || hubModel.catalogDownloads[ModelCatalog.default.id]?.phase == .installed) {
+        // This shortcut installs English Base. Other languages choose a model in General.
+        if request.selection.engine == .whisper && request.language == "en" && !modelReady && !catalogDownloads.isActive && (hubModel.catalogDownloads[ModelCatalog.default.id] == nil || hubModel.catalogDownloads[ModelCatalog.default.id]?.phase == .installed) {
             let m = ModelCatalog.default
             let item = NSMenuItem(title: "Download speech model (\(m.displayName), \(m.sizeLabel))", action: #selector(downloadModel), keyEquivalent: "")
             item.target = self; menu.addItem(item); menu.addItem(.separator())

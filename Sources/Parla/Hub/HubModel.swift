@@ -148,8 +148,35 @@ final class HubModel: ObservableObject {
         }
         return observedRecognition.capabilities
     }
+    func dictationLanguageDetail(for value: Settings) -> String? {
+        switch value.recognitionEngine {
+        case .appleSpeech:
+            return value.language == nil ? "Apple Speech can’t auto-detect. It will use English (United States)."
+                : "macOS may download the language during setup."
+        case .parakeet: return "Parakeet filters by writing system. Auto-detect allows all 25 supported languages."
+        case .cloud: return "Language support depends on your server."
+        case .whisper, .invalid: return nil
+        }
+    }
+
+    func dictationLanguageWarning(for value: Settings) -> String? {
+        let request = RecognitionRequest(settings: value)
+        if let refusal = request.languageRefusal { return refusal.description }
+        let cloud = value.recognitionEngine == .cloud
+        let local = cloud ? request.whisperFallback : request
+        let prefix = cloud ? "Local fallback is unavailable. " : ""
+        if let refusal = local.languageRefusal { return prefix + refusal.description }
+        if local.language != "en", local.selection.engine == .whisper,
+           observedRecognition?.selection == local.selection, observedRecognition?.capabilities.modelLanguages == .englishOnly {
+            return prefix + DictationLanguageRefusal.englishOnly.description
+        }
+        return nil
+    }
+
     var recognitionCapabilityDetail: String {
-        let engine = RecognitionRequest(settings: settings).selection.engine
+        let request = RecognitionRequest(settings: settings)
+        if let reason = request.languageRefusal { return reason.description }
+        let engine = request.selection.engine
         if engine == .appleSpeech || engine == .parakeet { return "Dictionary words are used for cleanup only." }
         if engine == .invalid { return AppleSpeechRefusal.configuration.message }
         return recognitionCapabilities.modelLanguages == .englishOnly ? "This model understands English only." : ""
@@ -255,7 +282,13 @@ final class HubModel: ObservableObject {
         }
         // Cloud is batch-only: live preview needs a local model, not "Same as dictation".
         if !loading, settings.recognitionEngine == .cloud, settings.streamPreviewEnabled, settings.recognitionPreviewModelID == nil {
-            let installed = recognitionPreviewChoices, own = RecognitionFactory.ownedModel(path: RecognitionRequest(settings: settings).modelPath)
+            let installed = recognitionPreviewChoices.filter { model in
+                var preview = settings
+                preview.recognitionEngine = .whisper
+                preview.whisperModelPath = ModelCatalog.path(for: model)
+                return RecognitionRequest(settings: preview).languageRefusal == nil
+            }
+            let own = RecognitionFactory.ownedModel(path: RecognitionRequest(settings: settings).modelPath)
             settings.recognitionPreviewModelID = (installed.first { $0.id == own?.id } ?? installed.first)?.id
         }
         if !loading {
@@ -271,10 +304,12 @@ final class HubModel: ObservableObject {
 
         if !loading, oldValue.energyActivityShadowEnabled != settings.energyActivityShadowEnabled { activityShadowDraftTouched = true }
         if !loading, oldValue != settings { onRecognitionPreviewRevoked(); onActivityShadowRevoked() }
-        if !loading, oldValue.recognitionEngine != settings.recognitionEngine || oldValue.appleSpeechLocale != settings.appleSpeechLocale || oldValue.parakeetModelID != settings.parakeetModelID || oldValue.parakeetLanguageFilter != settings.parakeetLanguageFilter || oldValue.profiles != settings.profiles {
-            onAppleSpeechDraftChanged()
-        }
-        if !loading, oldValue.whisperModelPath != settings.whisperModelPath || oldValue.recognitionEngine != settings.recognitionEngine || oldValue.appleSpeechLocale != settings.appleSpeechLocale || oldValue.parakeetModelID != settings.parakeetModelID || oldValue.parakeetLanguageFilter != settings.parakeetLanguageFilter || oldValue.cloudTranscription != settings.cloudTranscription {
+        let speechChanged = oldValue.recognitionEngine != settings.recognitionEngine
+            || oldValue.language != settings.language || oldValue.appleSpeechLocale != settings.appleSpeechLocale
+            || oldValue.parakeetModelID != settings.parakeetModelID || oldValue.parakeetLanguageFilter != settings.parakeetLanguageFilter
+        if !loading, speechChanged || oldValue.profiles != settings.profiles { onAppleSpeechDraftChanged() }
+        if !loading, speechChanged || oldValue.whisperModelPath != settings.whisperModelPath
+            || oldValue.cloudTranscription != settings.cloudTranscription {
             modelSelectionEpoch = UUID()
             onPreparationSelection(modelSelectionEpoch, RecognitionRequest(settings: settings))
         }
@@ -291,7 +326,9 @@ final class HubModel: ObservableObject {
                 if settings.usesAppleIntelligence { recheckLocalCleanup() }
             }
         }
-        if oldValue.cleanup.localSourceLocale != settings.cleanup.localSourceLocale { localCleanupStatus = .unknown }
+        if LocalCleanupConfiguration(settings: oldValue) != LocalCleanupConfiguration(settings: settings) {
+            localCleanupStatus = .unknown
+        }
         if !loading, oldValue.dictionary != settings.dictionary || oldValue.snippets != settings.snippets || oldValue.replacements != settings.replacements {
             onScratchpadDictionaryDraftChanged()
         }
