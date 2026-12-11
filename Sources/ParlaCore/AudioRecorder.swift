@@ -673,7 +673,9 @@ public final class AudioRecorder {
             // A buffer can race the tick. Conversely, a restarted engine may
             // claim to be running and never provide even its first buffer.
             if stalled, !live || (feed != nil && fed) { return }
-            if live, !stalled, self.watchdog.attempts > 0 { return } // timer owns the retry cooldown
+            // A new device can trigger another route change as it opens.
+            // Until its first callback, only the watchdog may retry.
+            if live, !stalled, feed == nil, self.watchdog.waitingForFeed { return }
             switch AudioRecorder.rebuildAction(live: live, engineRunning: !stalled && self.engineRunning && fed,
                                                resumes: self.resumes + self.watchdog.attempts) {
             case .none:
@@ -691,16 +693,19 @@ public final class AudioRecorder {
                 // is lost — unavoidable, the old engine was already stopped.
                 // No warm gate here: the Bluetooth rule is about *holding* a
                 // headset between dictations, not about recording from one.
-                self.watchdog.rebuilding(at: now, stalled: stalled, hadFeed: feed != nil)
                 if stalled { self.lock.withLock { self.canceledCaptureDisrupted = true } }
                 else { self.resumes += 1 }
                 self.teardown()
                 do {
                     let device = self.testEngine == nil ? self.inputDeviceUID.flatMap(Self.deviceID(forUID:)) : nil
                     try self.build(device: device)
+                    self.watchdog.rebuilt(at: self.captureClock(), stalled: stalled)
                     NSLog("Parla recorder: rebuilt microphone mid-dictation")
                 } catch {
-                    if stalled { return } // a failed open costs one attempt
+                    if stalled {
+                        self.watchdog.rebuilt(at: self.captureClock(), stalled: true, opened: false)
+                        return
+                    }
                     // No usable input left (unplugged, seized by another app):
                     // end with a reason so stop() still finalizes what was said.
                     self.endCapture(.deviceLost)
@@ -907,7 +912,7 @@ public final class AudioRecorder {
         // until relaunch. The pre-roll ring going stale is the tell.
         lock.lock()
         let wedged = preRoll.isStale(now: AudioRecorder.nowSeconds())
-            || (capturing && watchdog.attempts > 0 && lastFeed == nil)
+            || (capturing && watchdog.waitingForFeed && lastFeed == nil)
         lock.unlock()
         if engineRunning && (boundDevice != device || wedged) { teardown() }
 
@@ -1141,7 +1146,7 @@ public final class AudioRecorder {
         let failures = failedBuffers
         let diagnosticEnd = ended
         // A release during cooldown must not leave a silent replacement warm.
-        let waitingForFeed = watchdog.attempts > 0 && lastFeed == nil
+        let waitingForFeed = watchdog.waitingForFeed && lastFeed == nil
         var summary = CaptureSummary()
         summary.sampleCount = captured.count; summary.heldSeconds = captureClock() - captureStartedAt
         summary.firstPCM = postStartPCM; summary.deviceName = localRoute.name; summary.deviceUID = boundUID
@@ -1175,28 +1180,29 @@ public final class AudioRecorder {
     }
 }
 
-/// The engine forgets its feed on each build. Remember a restart after live
-/// audio so an engine that never calls back still gets a bounded retry.
+/// A replacement device needs longer to start than the gap between live buffers.
+/// An explicit open failure needs only the retry cooldown.
 struct CaptureWatchdog {
     static let interval: TimeInterval = 0.5
     static let gap: TimeInterval = 1
     static let cooldown: TimeInterval = 1.5
+    static let firstBufferTimeout: TimeInterval = 5
     static let maximumAttempts = 3
 
     private(set) var attempts = 0
-    private var lastRebuild: TimeInterval?
+    private var retryAt: TimeInterval?
+    var waitingForFeed: Bool { retryAt != nil }
 
     mutating func tick(lastFeed: TimeInterval?, now: TimeInterval) -> Bool {
-        if let lastFeed, AudioRecorder.recentlyFed(lastFeed: lastFeed, now: now, within: Self.gap) {
-            attempts = 0
-            return false
-        }
-        guard let lastRebuild else { return lastFeed != nil }
-        return now - lastRebuild >= Self.cooldown
+        guard let lastFeed else { return retryAt.map { now >= $0 } ?? false }
+        retryAt = nil
+        guard AudioRecorder.recentlyFed(lastFeed: lastFeed, now: now, within: Self.gap) else { return true }
+        attempts = 0
+        return false
     }
 
-    mutating func rebuilding(at now: TimeInterval, stalled: Bool, hadFeed: Bool) {
-        if hadFeed || lastRebuild != nil { lastRebuild = now }
+    mutating func rebuilt(at now: TimeInterval, stalled: Bool, opened: Bool = true) {
+        retryAt = now + (opened ? Self.firstBufferTimeout : Self.cooldown)
         if stalled { attempts += 1 }
     }
 }

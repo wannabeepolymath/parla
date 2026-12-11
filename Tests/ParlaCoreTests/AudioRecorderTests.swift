@@ -83,14 +83,15 @@ final class AudioRecorderTests: XCTestCase {
             try recorder.start(diagnosticOperation: operation)
             engine.feed(0.5)
             engine.failStart = fails
+            let retry = fails ? CaptureWatchdog.cooldown : CaptureWatchdog.firstBufferTimeout
             for attempt in 1...3 {
-                clock.advance(1)
+                clock.advance(attempt == 1 ? 1 : retry - 0.5)
                 XCTAssertEqual(engine.starts, attempt)
                 clock.advance(0.5)
                 XCTAssertEqual(engine.starts, attempt + 1)
                 XCTAssertTrue(reasons.isEmpty)
             }
-            clock.advance(1)
+            clock.advance(retry - 0.5)
             XCTAssertTrue(reasons.isEmpty, "Give the last engine time to deliver")
             clock.advance(0.5)
             XCTAssertEqual(reasons, [.stalled])
@@ -106,6 +107,38 @@ final class AudioRecorderTests: XCTestCase {
         }
     }
 
+    func testRebuiltEngineGetsTimeForItsFirstBufferThenResumesNormalGapDetection() throws {
+        for routeChange in [true, false] {
+            let clock = Clock(), engine = SilentEngine()
+            let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+            try recorder.start()
+            engine.feed(0.25)
+            if routeChange { engine.isRunning = false; engine.changed?() }
+            clock.advance(routeChange ? 0.5 : 1.5)
+            XCTAssertEqual(engine.starts, 2)
+            clock.advance(4)
+            XCTAssertEqual(engine.starts, 2, "Still waiting for the replacement mic")
+            engine.feed(0.5)
+            clock.advance(1.5)
+            XCTAssertEqual(engine.starts, 3, "A subsequent gap should trigger recovery")
+            XCTAssertEqual(recorder.stop(), [0.25, 0.5])
+        }
+    }
+
+    func testRouteChangeBeforeAnyAudioStillBoundsTheFirstBufferWait() throws {
+        let clock = Clock(), engine = SilentEngine()
+        let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+        try recorder.start()
+        engine.isRunning = false
+        engine.changed?()
+        clock.advance(AudioRecorder.rebuildDebounce)
+        clock.advance(CaptureWatchdog.firstBufferTimeout - 0.5)
+        XCTAssertEqual(engine.starts, 2)
+        clock.advance(0.5)
+        XCTAssertEqual(engine.starts, 3)
+        _ = recorder.stop()
+    }
+
     func testRouteAndWatchdogShareTheResumeLimitAndRejectOldEngineCallbacks() throws {
         let clock = Clock(), engine = SilentEngine()
         let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
@@ -118,7 +151,10 @@ final class AudioRecorderTests: XCTestCase {
         engine.changed?()
         clock.advance(0.5) // route notification restarted the engine
         XCTAssertEqual(engine.starts, 2)
-        clock.advance(1)
+        engine.isRunning = false
+        engine.changed?()
+        clock.advance(CaptureWatchdog.firstBufferTimeout - 0.5)
+        XCTAssertEqual(engine.starts, 2, "A second route notification must wait for the first buffer")
         engine.feed(1, to: oldTap)
         clock.advance(0.5)
         XCTAssertEqual(engine.starts, 3)
@@ -126,7 +162,7 @@ final class AudioRecorderTests: XCTestCase {
         engine.changed?() // a restart can itself cause another notification
         clock.advance(1)
         XCTAssertEqual(engine.starts, 3, "Notification cannot bypass the cooldown")
-        clock.advance(2)
+        clock.advance(2 * CaptureWatchdog.firstBufferTimeout - 1)
         XCTAssertEqual(engine.starts, 4)
         XCTAssertEqual(reasons, [.stalled])
         XCTAssertEqual(recorder.stop(), [0.25])
