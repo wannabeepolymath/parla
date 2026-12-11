@@ -624,8 +624,10 @@ extension AppDelegate {
     }
 
     /// After this generation's delivery HUD state; never for a canceled or superseded dictation.
+    /// Only replaces a plain success: errors, cleanup warnings and history feedback stay visible.
     func showCloudFallback(_ fallback: CloudRecognition.Fallback?, _ s: DictationSession.Session) {
-        guard let fallback, !s.operation.shouldAbort, s.gen == session.gen, s.delivery == .keyboard else { return }
+        guard let fallback, !s.operation.shouldAbort, s.gen == session.gen, s.delivery == .keyboard,
+              hud.shown == .done else { return }
         hud.show(.notice(fallback.message))
     }
 

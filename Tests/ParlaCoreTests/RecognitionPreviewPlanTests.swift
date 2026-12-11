@@ -55,6 +55,7 @@ final class RecognitionPreviewPlanTests: XCTestCase {
     }
     func testCloudFinalAllowsLocalPreviewModel() throws {
         var s = settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        s.whisperModelPath = "/tmp/custom-not-catalog.bin" // cloud must not depend on an owned local final model
         let plan = try XCTUnwrap(RecognitionPreviewPlan(settings: s, final: RecognitionRequest(settings: s),
             generation: 1, operationID: UUID(), ordinaryPhysical: true))
         XCTAssertNil(plan.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all))
