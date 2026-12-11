@@ -161,4 +161,29 @@ final class HubCredentialTests: XCTestCase {
         XCTAssertEqual(backend.values[try .compatible("http://localhost/v1")], "compatible")
         XCTAssertFalse(try String(contentsOf: store.url, encoding: .utf8).contains("apiKey"))
     }
+    /// Keys page (and Witty key sync) path: a plaintext key left in settings.json for the same
+    /// server is dropped with the change, so it can't block cleanup or be re-migrated later.
+    private func plaintextOpenAISettings() throws -> CredentialScope {
+        let original = Data(#"{"cleanup":{"provider":"openai-compatible","baseURL":"https://api.openai.com/v1","apiKey":"old-plain"}}"#.utf8)
+        try original.write(to: store.url); backend.readState = .canceled; hub.refresh(); backend.readState = nil
+        XCTAssertTrue(try String(contentsOf: store.url, encoding: .utf8).contains("old-plain")) // migration didn't happen
+        return LinkProvider.openai.scope
+    }
+    func testKeysPageSaveReplacesPlaintextCopy() throws {
+        let scope = try plaintextOpenAISettings()
+        XCTAssertNil(try hub.changeCredential(scope: scope, replacement: "new-key"))
+        XCTAssertEqual(backend.values[scope], "new-key")
+        XCTAssertNil(hub.settings.cleanup.apiKey)
+        XCTAssertFalse(try String(contentsOf: store.url, encoding: .utf8).contains("apiKey"))
+        XCTAssertNil(store.migrateCredentials()); XCTAssertNil(hub.credentialIssue)
+        XCTAssertEqual(backend.values[scope], "new-key")
+    }
+    func testKeysPageRemoveLeavesNothingToRemigrate() throws {
+        let scope = try plaintextOpenAISettings()
+        backend.values[scope] = "stored"
+        XCTAssertNil(try hub.changeCredential(scope: scope, replacement: nil))
+        XCTAssertNil(backend.values[scope]); XCTAssertNil(hub.settings.cleanup.apiKey)
+        XCTAssertFalse(try String(contentsOf: store.url, encoding: .utf8).contains("apiKey"))
+        XCTAssertNil(store.migrateCredentials()); XCTAssertNil(backend.values[scope])
+    }
 }

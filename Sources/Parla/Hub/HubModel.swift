@@ -472,21 +472,28 @@ final class HubModel: ObservableObject {
     private func changeCredential(remove: Bool) {
         guard loadError == nil else { credentialMessage = "Fix settings.json before changing keys."; return }
         guard remove || !credentialDraft.isEmpty else { return }
-        flushPendingSave()
-        guard saveError == nil || store.migrationError != nil else {
-            credentialMessage = "Fix the settings error before changing keys."
-            return
-        }
         do {
-            let scope = try CredentialScope.selected(settings)
-            try store.changeCredential(scope: scope, replacement: remove ? nil : credentialDraft)
+            credentialMessage = try changeCredential(scope: CredentialScope.selected(settings), replacement: remove ? nil : credentialDraft)
             credentialDraft = ""
-            // Never rehydrate a secret or replace unsaved endpoint/model drafts.
-            if scope == .anthropic { settings.anthropicApiKey = nil }
-            else { settings.cleanup.apiKey = nil }
-            credentialMessage = store.migrateCredentials()
         } catch { credentialMessage = (error as? CredentialFailure)?.description ?? "Couldn't update the key. Try again." }
         refreshCredentialStatus()
+    }
+
+    /// The one way to save (or, with nil, remove) a provider key: AI Cleanup, the Keys page and key
+    /// sync all land here, so a plaintext copy in settings.json is dropped with the change and can't
+    /// block cleanup or come back on the next migration. Throws CredentialFailure; returns a
+    /// migration note for the user when other keys still need to move to Keychain.
+    @discardableResult func changeCredential(scope: CredentialScope, replacement: String?) throws -> String? {
+        guard loadError == nil else { throw CredentialFailure("Fix settings.json before changing keys.") }
+        if replacement?.isEmpty == true { return nil }
+        flushPendingSave()
+        guard saveError == nil || store.migrationError != nil else { throw CredentialFailure("Fix the settings error before changing keys.") }
+        defer { refreshCredentialStatus() }
+        try store.changeCredential(scope: scope, replacement: replacement)
+        // Same rule as the store's on-disk strip. Never rehydrate a secret or replace unsaved endpoint/model drafts.
+        if scope == .anthropic { settings.anthropicApiKey = nil }
+        else if (try? CredentialScope.compatible(settings.cleanup.baseURL)) == scope { settings.cleanup.apiKey = nil }
+        return store.migrateCredentials()
     }
 
     @Published var words: [WordRow] = [] { didSet { if !loading { surroundingDraftChanged(); templates.relevantDraftChanged(); onScratchpadDictionaryDraftChanged(); audioImport.invalidate("Dictionary changed. Choose the file again.") }; touch() } }

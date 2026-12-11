@@ -27,13 +27,9 @@ struct HubKeysView: View {
     }
 
     private func change(_ provider: LinkProvider, _ key: String?) {
-        do {
-            if let key { try model.store.credentials.replace(key, scope: provider.scope) }
-            else { try model.store.credentials.remove(provider.scope) }
-            message = nil
-        } catch { message = (error as? CredentialFailure)?.description ?? "Couldn’t update the key. Try again." }
+        do { message = try model.changeCredential(scope: provider.scope, replacement: key) }
+        catch { message = (error as? CredentialFailure)?.description ?? "Couldn’t update the key. Try again." }
         refresh()
-        model.refreshCredentialStatus() // AI Cleanup may use the same slot
     }
 }
 

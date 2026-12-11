@@ -15,6 +15,16 @@ final class LinkProviderScopeTests: XCTestCase {
             XCTAssertEqual(provider.scope, try CredentialScope.compatible(url), provider.rawValue)
             XCTAssertEqual(provider.scope.account, "openai-compatible|" + url, provider.rawValue)
         }
+        // AI Cleanup resolves its slot through selected(); it must land in the same one.
+        for (provider, url) in urls {
+            var settings = Settings()
+            settings.cleanup.provider = "openai-compatible"; settings.cleanup.baseURL = url
+            XCTAssertEqual(try CredentialScope.selected(settings), provider.scope, provider.rawValue)
+        }
+        for name in ["", "anthropic"] {
+            var settings = Settings(); settings.cleanup.provider = name
+            XCTAssertEqual(try CredentialScope.selected(settings), LinkProvider.anthropic.scope, name)
+        }
         // The same server typed with a trailing slash or upper-case host still lands in that slot.
         XCTAssertEqual(LinkProvider.openai.scope, try CredentialScope.compatible("https://API.openai.com/v1/"))
         XCTAssertEqual(Set(LinkProvider.allCases.map(\.scope)).count, LinkProvider.allCases.count)
