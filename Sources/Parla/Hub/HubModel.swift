@@ -736,6 +736,7 @@ final class HubModel: ObservableObject {
     func refreshPermissions() {
         micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         axGranted = AXIsProcessTrusted()
+        // ponytail: macOS has no permission-change signal; System Settings grants reach Witty only at this Hub tick or the next showIdle().
         MainActor.assumeIsolated { WittyLink.shared.readinessChanged() }
     }
 

@@ -1,5 +1,6 @@
 import XCTest
 import Darwin
+@testable import ParlaCore
 @testable import Parla
 
 private struct AcceptingVerifier: LinkPeerVerifying { func verify(socket: Int32) -> Bool { true } }
@@ -29,6 +30,22 @@ final class WittyLinkReadinessTests: XCTestCase {
 
     func testAllGoodIsReady() {
         XCTAssertEqual(eval(), .init(ready: true, reason: nil))
+    }
+
+    func testSafeStartOnWithAppleSpeechIsReady() throws {
+        let root = URL(fileURLWithPath: "/tmp/pl-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let core = RecognitionPreparation(storage: { try PrivatePreparationStorage(root: root.appendingPathComponent("v1")) })
+        let preparation = NativePreparation(core: core)
+        let consent = UUID()
+        try core.prepareConsent(consent)
+        var settings = Settings()
+        settings.recognitionEngine = .appleSpeech; settings.appleSpeechLocale = "en-US"
+        settings.nativePreparationSafeStartEnabled = true; settings.nativePreparationConsent = consent
+        preparation.configure(settings, epoch: UUID())
+        XCTAssertEqual(preparation.snapshot.status, .unsupportedSelection, "the raw status alone would read as blocked")
+        XCTAssertFalse(AppDelegate.safeStartBlocks(preparation, request: RecognitionRequest(settings: settings)))
     }
 
     func testModelInstallFlipsReadyWithoutReconnect() async {

@@ -29,13 +29,20 @@ extension AppDelegate {
         let model: Bool
         switch request.selection.engine {
         case .whisper: model = FileManager.default.fileExists(atPath: request.modelPath)
+        // Other engines: any cached refusal maps to "model" by design (matches the menu-bar ⚠️).
         case .appleSpeech: model = appleSpeechPreparation.cachedRefusal(for: request) == nil
         case .parakeet: model = parakeetPreparation.cachedRefusal(for: request) == nil
         case .invalid: model = false
         }
-        let safeStartBlocks: Set<PreparationStatus> = [.paused, .trackingUnavailable, .unsupportedSelection]
         return .evaluate(modelInstalled: model, micAllowed: micGranted, accessibilityAllowed: axGranted,
-                         safeStart: safeStartBlocks.contains(nativePreparation.snapshot.status),
+                         safeStart: Self.safeStartBlocks(nativePreparation, request: request),
                          meetingActive: meetingHub.model.stoppingAvailable)
+    }
+
+    /// Safe Start blocks only when it paused loading and actually refuses this
+    /// selection: Apple Speech, Parakeet and other Whisper selections dictate anyway.
+    static func safeStartBlocks(_ preparation: NativePreparation, request: RecognitionRequest) -> Bool {
+        let blocking: Set<PreparationStatus> = [.paused, .trackingUnavailable, .unsupportedSelection]
+        return blocking.contains(preparation.snapshot.status) && preparation.cachedRefusal(for: request) != nil
     }
 }
