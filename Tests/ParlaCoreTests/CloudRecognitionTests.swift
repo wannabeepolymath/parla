@@ -1,0 +1,136 @@
+import XCTest
+@testable import ParlaCore
+
+final class CloudHTTP: HTTPPosting {
+    var requests: [URLRequest] = []
+    var status = 200
+    var body = Data(#"{"text":"hello world"}"#.utf8)
+    var error: Error?
+    var onPost: (() -> Void)?
+    func post(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        requests.append(request); onPost?()
+        if let error { throw error }
+        return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+final class CloudStubLocal: RecognitionClient {
+    var calls = 0
+    func recognize(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
+        calls += 1; return .completed(.init(text: "local"))
+    }
+    func transcribe(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> String? { nil }
+}
+
+final class CloudRecognitionTests: XCTestCase {
+    let http = CloudHTTP(), local = CloudStubLocal()
+    let base = "https://api.groq.com/openai/v1"
+    func client(key: String? = "k") -> CloudRecognition {
+        CloudRecognition(baseURL: base, model: "whisper-large-v3-turbo", apiKey: { key }, http: http, local: { self.local })
+    }
+    var bodyText: String { String(decoding: http.requests.first?.httpBody ?? Data(), as: UTF8.self) }
+    let samples: [Float] = [0, 0.5, -0.5]
+
+    func testWAVHeaderAndLength() {
+        let d = CloudWAV.encode([0, 1, -1, 2])
+        XCTAssertEqual(d.count, 44 + 8)
+        XCTAssertEqual(d.prefix(4), Data("RIFF".utf8)); XCTAssertEqual(d[8..<12], Data("WAVE".utf8))
+        XCTAssertEqual(d[24..<28], Data([0x80, 0x3E, 0, 0]))
+        XCTAssertEqual(d[46..<48], Data([0xFF, 0x7F]))
+        XCTAssertEqual(d[50..<52], Data([0xFF, 0x7F]))
+    }
+
+    func testSuccessSendsMultipartAndReturnsText() async {
+        let c = client()
+        let out = await c.recognize(samples, initialPrompt: "Sinead", language: "en", shouldAbort: nil)
+        XCTAssertEqual(out.text, "hello world"); XCTAssertNil(c.lastFallback); XCTAssertEqual(local.calls, 0)
+        let req = http.requests[0]
+        XCTAssertEqual(req.url?.absoluteString, base + "/audio/transcriptions")
+        XCTAssertEqual(req.httpMethod, "POST")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer k")
+        XCTAssertEqual(req.timeoutInterval, 15)
+        for part in ["name=\"model\"\r\n\r\nwhisper-large-v3-turbo", "name=\"language\"\r\n\r\nen", "name=\"prompt\"\r\n\r\nSinead",
+                     "name=\"response_format\"\r\n\r\njson", "name=\"temperature\"\r\n\r\n0", "filename=\"audio.wav\"", "RIFF"] {
+            XCTAssertTrue(bodyText.contains(part), part)
+        }
+        let boundary = req.value(forHTTPHeaderField: "Content-Type")!.components(separatedBy: "boundary=")[1]
+        XCTAssertTrue(boundary.hasPrefix("parla-")); XCTAssertTrue(bodyText.hasSuffix("--\(boundary)--\r\n"))
+    }
+
+    func testNoLanguageFieldWhenAuto() async {
+        _ = await client().recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertFalse(bodyText.contains("name=\"language\"")); XCTAssertFalse(bodyText.contains("name=\"prompt\""))
+    }
+
+    func assertFallback(_ c: CloudRecognition, _ expected: CloudRecognition.Fallback, requests: Int = 1, file: StaticString = #filePath, line: UInt = #line) async {
+        let out = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(out.text, "local", file: file, line: line)
+        XCTAssertEqual(c.lastFallback, expected, file: file, line: line)
+        XCTAssertEqual(http.requests.count, requests, file: file, line: line)
+    }
+
+    func testNetworkErrorFallsBackToLocal() async {
+        http.error = URLError(.notConnectedToInternet); await assertFallback(client(), .unavailable)
+    }
+    func testServerErrorFallsBackToLocal() async { http.status = 500; await assertFallback(client(), .unavailable) }
+    func testUnauthorizedFallsBackWithKeyRejected() async {
+        http.status = 401; await assertFallback(client(), .keyRejected)
+        http.status = 403; await assertFallback(client(), .keyRejected, requests: 2)
+    }
+    func testMissingKeyFallsBackWithoutRequest() async {
+        await assertFallback(client(key: nil), .keyRejected, requests: 0)
+        await assertFallback(client(key: "  \n"), .keyRejected, requests: 0)
+    }
+    func testOversizeSkipsUpload() async {
+        let c = client()
+        let out = await c.recognize([Float](repeating: 0, count: (CloudWAV.maxBytes - 44) / 2 + 1), initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(out.text, "local"); XCTAssertEqual(c.lastFallback, .unavailable); XCTAssertTrue(http.requests.isEmpty)
+    }
+    func testAbortBeforeUploadIsCanceled() async {
+        let out = await client().recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { true })
+        XCTAssertEqual(out, .canceled); XCTAssertTrue(http.requests.isEmpty); XCTAssertEqual(local.calls, 0)
+    }
+    func testAbortAfterResponseIsCanceledWithoutFallback() async {
+        var aborted = false; http.onPost = { aborted = true }; http.status = 500
+        let c = client()
+        let out = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { aborted })
+        XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
+    }
+    func testEmptyTextIsCompletedNotFallback() async {
+        http.body = Data(#"{"text":""}"#.utf8)
+        let c = client()
+        let out = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(out, .completed(.init(text: ""))); XCTAssertNil(c.lastFallback); XCTAssertEqual(local.calls, 0)
+    }
+    func testUnparseableBodyFallsBack() async { http.body = Data("<html>".utf8); await assertFallback(client(), .unavailable) }
+    func testLocalThrowingIsClientUnavailable() async {
+        http.status = 500
+        let c = CloudRecognition(baseURL: base, model: "m", apiKey: { "k" }, http: http, local: { throw URLError(.unknown) })
+        let out = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(out, .failed(.clientUnavailable)); XCTAssertEqual(c.lastFallback, .unavailable)
+    }
+    func testLastFallbackResetsEachCall() async {
+        let c = client(); http.status = 500
+        _ = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil); XCTAssertEqual(c.lastFallback, .unavailable)
+        http.status = 200
+        _ = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil); XCTAssertNil(c.lastFallback)
+    }
+    func testPromptRespectsBudget() {
+        let terms = (0..<200).map { $0.isMultiple(of: 2) ? "शब्दकोश\($0)नमस्ते" : "Kubernetes\($0)" }
+        let prompt = VocabularyHints.asrPrompt(terms, budget: client().promptBudget)!
+        XCTAssertLessThanOrEqual((prompt.utf8.count + 2) / 3, 200)
+        XCTAssertEqual(client().capabilities, .cloud)
+    }
+    func testKeyNeverAppearsInErrorsOrBodyOutsideHeader() async {
+        let secret = "gsk_SECRET123"
+        _ = await client(key: secret).recognize(samples, initialPrompt: "p", language: "en", shouldAbort: nil)
+        let req = http.requests[0]
+        XCTAssertFalse(bodyText.contains(secret)); XCTAssertFalse(req.url!.absoluteString.contains(secret))
+        XCTAssertEqual(req.allHTTPHeaderFields?.filter { $0.value.contains(secret) }.map(\.key), ["Authorization"])
+        XCTAssertFalse(CloudRecognition.Fallback.unavailable.message.contains(secret))
+    }
+    func testFallbackMessages() {
+        XCTAssertEqual(CloudRecognition.Fallback.unavailable.message, "Cloud unavailable — used the local model")
+        XCTAssertEqual(CloudRecognition.Fallback.keyRejected.message, "Cloud key rejected — used the local model")
+    }
+}
