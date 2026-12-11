@@ -104,10 +104,16 @@ final class WittyKeySyncTests: XCTestCase {
         sync.handle(.share(on: true))
         sync.handle(.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-witty"))])); sent = []
         sync.resolve(.anthropic, useParla: false)
-        XCTAssertEqual(sent, [.keyWant(["anthropic"]), .keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-parla"))])])
+        XCTAssertEqual(sent, [.keyWant(["anthropic"])], "no index with Parla's old fingerprint")
+        sent = []
         sync.handle(.keyPut(provider: "anthropic", key: "sk-witty"))
         XCTAssertEqual(backend.values[.anthropic], "sk-witty")
         XCTAssertEqual(sync.conflicts, [])
+        XCTAssertEqual(sent, [.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-witty"))])])
+        // Later keyPuts (newest save wins) don't re-index.
+        sent = []
+        sync.handle(.keyPut(provider: "anthropic", key: "sk-witty-2"))
+        XCTAssertEqual(sent, [])
     }
 
     func testLocalSaveSendsKeyPutOnlyWhenSharing() {

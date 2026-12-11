@@ -25,6 +25,8 @@ final class WittyKeySync: ObservableObject {
     private let linkReady: () -> Bool
     /// The provider whose received key is being saved; its save isn't sent back.
     private var receiving: LinkProvider?
+    /// "Use Witty's" was chosen; re-index once Witty's key for it is saved.
+    private var awaitingWitty: Set<LinkProvider> = []
 
     init(credentials: CredentialStore, defaults: UserDefaults,
          send: @escaping (ParlaLinkOutgoing) -> Void, linkReady: @escaping () -> Bool) {
@@ -37,7 +39,7 @@ final class WittyKeySync: ObservableObject {
         guard linkReady() else { return } // nothing before Witty's v1 hello
         switch m {
         case .hello:
-            conflicts = []
+            conflicts = []; awaitingWitty = []
             if sharing { sendIndex() } // reconnect while sharing
         case let .share(on):
             apply(on)
@@ -72,6 +74,7 @@ final class WittyKeySync: ObservableObject {
                 try save(p.scope, key)
                 conflicts.removeAll { $0 == p }
                 receivedSaves += 1
+                if awaitingWitty.remove(p) != nil { sendIndex() } // "Use Witty's" is done
             } catch {
                 NSLog("Parla: couldn't save Witty's %@ key: %@", p.rawValue, (error as? CredentialFailure)?.description ?? "error")
             }
@@ -96,16 +99,16 @@ final class WittyKeySync: ObservableObject {
     /// The conflict card: send Parla's key, or ask for Witty's (its `keyPut` clears the card).
     func resolve(_ p: LinkProvider, useParla: Bool) {
         guard sharing, linkReady() else { return }
-        if useParla { conflicts.removeAll { $0 == p }; put(p) }
-        else { send(.keyWant([p.rawValue])) }
-        // If Witty resolved the other way at the same moment, its next index shows the conflict again.
-        sendIndex()
+        // Re-index once Parla holds the chosen key, so a crossed resolution (Witty chose the other
+        // way at the same moment) shows the conflict again instead of silently swapping keys.
+        if useParla { conflicts.removeAll { $0 == p }; put(p); sendIndex() }
+        else { awaitingWitty.insert(p); send(.keyWant([p.rawValue])) }
     }
 
     private func apply(_ on: Bool) {
         sharing = on
         defaults.set(on, forKey: Self.sharingKey)
-        if !on { conflicts = [] }
+        if !on { conflicts = []; awaitingWitty = [] }
     }
 
     private func sendIndex() {
