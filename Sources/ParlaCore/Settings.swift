@@ -2,7 +2,7 @@ import Foundation
 
 public struct CleanupSettings: Codable, Equatable, Sendable {
     public var provider: String = "anthropic"   // also "apple-intelligence" (explicit opt-in)
-    /// Preserved for older settings documents. Dictation language now supplies the cleanup locale.
+    /// Older installs chose Apple Intelligence's source locale independently.
     public var localSourceLocale: String? = nil
     /// Only Apple Intelligence may use nearby text without cloud consent.
     public var localSurroundingTextEnabled = true
@@ -94,8 +94,14 @@ public struct Settings: Codable, Equatable, Sendable {
     /// Frozen composition refusal, never persisted as a fallback engine.
     public var recognitionConfigurationInvalid = false
     public var whisperModelPath: String? = nil
-    /// A missing key means English. Auto-detect is explicit on disk and nil in a request.
-    public var language: String? = "en"
+    var whisperModelFromProfile = false
+    /// Only fresh installs default to English. A chosen language supersedes migration defaults.
+    var resolvedLanguage: String? = "en"
+    var preservesLegacyLanguage = false
+    public var language: String? {
+        get { resolvedLanguage }
+        set { resolvedLanguage = newValue; preservesLegacyLanguage = false }
+    }
     public var cleanup: CleanupSettings = CleanupSettings()
     // Local-only dictation history (menu paste-last / Recent). Never leaves the
     // machine; secure-field dictations are never recorded regardless.
@@ -159,6 +165,7 @@ public struct Settings: Codable, Equatable, Sendable {
     // Tolerant decode: missing keys fall back to defaults so adding fields
     // never resets a user's settings.json. Encoding explicitly excludes credentials.
     private enum CodingKeys: String, CodingKey {
+        case dictationLanguage, preservesLegacyLanguage
         case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, cloudTranscription, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted
     }
 
@@ -192,7 +199,8 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(replacements, forKey: .replacements)
         try c.encodeIfPresent(cleanupModel, forKey: .cleanupModel)
         try c.encodeIfPresent(whisperModelPath, forKey: .whisperModelPath)
-        try c.encode(language ?? "auto", forKey: .language)
+        try c.encode(language ?? "auto", forKey: .dictationLanguage)
+        if preservesLegacyLanguage { try c.encode(true, forKey: .preservesLegacyLanguage) }
         try c.encodeIfPresent(cleanup, forKey: .cleanup)
         try c.encodeIfPresent(historyEnabled, forKey: .historyEnabled)
         try c.encodeIfPresent(historyTextCount, forKey: .historyTextCount)
@@ -227,8 +235,9 @@ public struct Settings: Codable, Equatable, Sendable {
             else { recognitionEngine = .invalid }
         }
         if c.contains(.parakeetLanguageFilter), !(try c.decodeNil(forKey: .parakeetLanguageFilter)) {
-            if let value = try? c.decode(String.self, forKey: .parakeetLanguageFilter), ParakeetWire.filters.contains(value) { parakeetLanguageFilter = value }
-            else { recognitionEngine = .invalid }
+            if let value = try? c.decode(String.self, forKey: .parakeetLanguageFilter), value == "none" || ParakeetWire.filters.contains(value) {
+                parakeetLanguageFilter = value == "none" ? nil : value
+            } else { recognitionEngine = .invalid }
         }
         cloudTranscription = try c.decodeIfPresent(CloudTranscriptionSettings.self, forKey: .cloudTranscription) ?? cloudTranscription
         scratchpadDictionaryAlternativesEnabled = try c.decodeIfPresent(Bool.self, forKey: .scratchpadDictionaryAlternativesEnabled) ?? false
@@ -251,14 +260,21 @@ public struct Settings: Codable, Equatable, Sendable {
         cleanupModel = try c.decodeIfPresent(String.self, forKey: .cleanupModel) ?? cleanupModel
         anthropicApiKey = try c.decodeIfPresent(String.self, forKey: .anthropicApiKey) ?? anthropicApiKey
         whisperModelPath = try c.decodeIfPresent(String.self, forKey: .whisperModelPath) ?? whisperModelPath
-        if let saved = try c.decodeIfPresent(String.self, forKey: .language) {
-            language = saved == "auto" ? nil : saved
-        } else if recognitionEngine == .appleSpeech, let appleSpeechLocale {
-            language = DictationLanguage.code(forLocale: appleSpeechLocale) ?? "en"
-        } else if recognitionEngine == .parakeet, let parakeetLanguageFilter {
-            language = parakeetLanguageFilter
-        }
         cleanup = try c.decodeIfPresent(CleanupSettings.self, forKey: .cleanup) ?? cleanup
+        let saved = try c.decodeIfPresent(String.self, forKey: .dictationLanguage)
+        let hint = saved == nil ? try c.decodeIfPresent(String.self, forKey: .language) : nil
+        if let saved {
+            language = saved == "auto" ? nil : saved
+            preservesLegacyLanguage = try c.decodeIfPresent(Bool.self, forKey: .preservesLegacyLanguage) ?? false
+        } else {
+            language = legacyLanguage(whisper: hint)
+            // Keep independent cleanup and English-only local models working across unrelated saves.
+            preservesLegacyLanguage = true
+        }
+        profiles = profiles.map { profile in
+            guard profile.language == nil, saved == nil || profile.legacyLanguage != nil else { return profile }
+            return ProfileResolver.migratingLanguage(for: profile, in: self, whisper: hint)
+        }
         historyEnabled = try c.decodeIfPresent(Bool.self, forKey: .historyEnabled) ?? historyEnabled
         historyTextCount = HistoryStore.boundedCount(try c.decodeIfPresent(Int.self, forKey: .historyTextCount) ?? HistoryStore.cap)
         recoveryAudioEnabled = try c.decodeIfPresent(Bool.self, forKey: .recoveryAudioEnabled) ?? true
@@ -279,6 +295,15 @@ public struct Settings: Codable, Equatable, Sendable {
         // Not `?? onboardingCompleted`: we only get here because a settings.json
         // exists, and an existing user must not be interrupted by a first-run flow.
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? true
+    }
+
+    func legacyLanguage(whisper hint: String?) -> String? {
+        switch recognitionEngine {
+        case .appleSpeech: return appleSpeechLocale.flatMap(DictationLanguage.code(forLocale:)) ?? "en"
+        case .parakeet: return parakeetLanguageFilter
+        case .whisper where ModelCatalog.isEnglishOnly(path: whisperModelPath ?? ModelCatalog.default.filename): return "en"
+        case .whisper, .cloud, .invalid: return hint == "auto" ? nil : hint
+        }
     }
 }
 

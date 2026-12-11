@@ -167,8 +167,9 @@ final class HubModel: ObservableObject {
         let prefix = cloud ? "Local fallback is unavailable. " : ""
         if let refusal = local.languageRefusal { return prefix + refusal.description }
         if local.language != "en", local.selection.engine == .whisper,
-           observedRecognition?.selection == local.selection, observedRecognition?.capabilities.modelLanguages == .englishOnly {
-            return prefix + DictationLanguageRefusal.englishOnly.description
+           observedRecognition?.selection == local.selection, observedRecognition?.capabilities.modelLanguages == .englishOnly,
+           let refusal = local.loadedModelRefusal(.englishOnly) {
+            return prefix + refusal.description
         }
         return nil
     }

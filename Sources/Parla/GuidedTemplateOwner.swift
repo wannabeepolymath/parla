@@ -13,11 +13,7 @@ final class GuidedTemplateOwner: ObservableObject {
         let consent: UUID?
         let dictionarySignature: Data
         init(_ saved: Settings) {
-            var bounded = Settings()
-            bounded.recognitionEngine = saved.recognitionEngine; bounded.whisperModelPath = saved.whisperModelPath
-            bounded.appleSpeechLocale = saved.appleSpeechLocale; bounded.parakeetModelID = saved.parakeetModelID
-            bounded.parakeetLanguageFilter = saved.parakeetLanguageFilter; bounded.language = saved.language
-            bounded.recognitionConfigurationInvalid = saved.recognitionConfigurationInvalid
+            var bounded = saved
             bounded.dictionary = VocabularyHints.select(saved.dictionary, byteLimit: VocabularyHints.asrBytes)
             request = RecognitionRequest(settings: bounded); inputUID = saved.inputDeviceUID
             safeStart = saved.nativePreparationSafeStartEnabled; consent = saved.nativePreparationConsent

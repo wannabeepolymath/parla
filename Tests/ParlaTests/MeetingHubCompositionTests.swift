@@ -434,7 +434,7 @@ extension MeetingHubCompositionTests {
             r.controller.transcribeRemaining();guard await hubEntered([entered]) else {return}
             let job = try XCTUnwrap(r.recognitionJobs.first)
             var changed = saved
-            switch edit {case .locale:changed.appleSpeechLocale = "fr-FR";case .model:changed.parakeetModelID = "different";case .filter:changed.parakeetLanguageFilter = "pl";case .invalid:changed.recognitionEngine = .invalid}
+            switch edit {case .locale:changed.appleSpeechLocale = "en-GB";case .model:changed.parakeetModelID = "different";case .filter:changed.language = "pl";case .invalid:changed.recognitionEngine = .invalid}
             r.settings.current = changed;r.changedSettings()
             XCTAssertFalse(job.context.authority.current);XCTAssertTrue(job.operation.shouldAbort);XCTAssertFalse(job.operation.hasExited)
             r.settings.current = saved;r.changedSettings();XCTAssertFalse(job.context.authority.current)

@@ -157,7 +157,7 @@ public final class DictationSession {
             var effective = output?.settings ?? settings
             // The destination supplies style and words, but it cannot change what was spoken.
             if effective.usesAppleIntelligence, mode == .dictation {
-                effective.language = recognition.language
+                effective.resolvedLanguage = recognition.language
                 effective.recognitionEngine = recognition.selection.engine
                 if case .appleSpeech(let locale) = recognition.selection { effective.appleSpeechLocale = locale }
             }

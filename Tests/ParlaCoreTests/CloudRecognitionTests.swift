@@ -60,17 +60,20 @@ final class CloudRecognitionTests: XCTestCase {
     }
 
     func testResolvedLanguageReachesMultipartAndAutoOmitsField() async throws {
-        for value in ["hi", "auto"] {
+        for (json, automatic) in [
+            (#"{"dictationLanguage":"hi"}"#, false), (#"{"dictationLanguage":"auto"}"#, true),
+            (#"{"recognitionEngine":"cloud","language":"hi"}"#, false), (#"{"recognitionEngine":"cloud"}"#, true)
+        ] {
             http.requests = []
-            var settings = try JSONDecoder().decode(Settings.self, from: Data("{\"language\":\"\(value)\"}".utf8))
+            var settings = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
             settings.recognitionEngine = .cloud
             settings.cloudTranscription.consentedHost = "api.groq.com"
             let factory = RecognitionFactory(cloudKey: { _ in "test" }, cloudHTTP: http)
             let handle = try await factory.acquire(request: RecognitionRequest(settings: settings))
             let result = await handle.recognize(samples, pass: .fullFinal)
             XCTAssertEqual(result.text, "hello world")
-            XCTAssertEqual(bodyText.contains("name=\"language\""), value != "auto")
-            if value != "auto" { XCTAssertTrue(bodyText.contains("name=\"language\"\r\n\r\nhi\r\n")) }
+            XCTAssertEqual(bodyText.contains("name=\"language\""), !automatic, json)
+            if !automatic { XCTAssertTrue(bodyText.contains("name=\"language\"\r\n\r\nhi\r\n")) }
         }
     }
 

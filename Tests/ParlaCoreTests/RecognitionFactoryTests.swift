@@ -226,6 +226,17 @@ final class RecognitionFactoryTests: XCTestCase {
         _ = await (try await factory.acquire(request: request("/owned/multi.bin", language: "es"))).recognize(audio, pass: .fullFinal)
         XCTAssertNil(hints.last(for: "/owned/multi.bin"))  // a pinned language never writes a hint
     }
+    func testLegacyDictationAllowsRenamedEnglishOnlyModelsToDecodeEnglish() async throws {
+        for json in [#"{"whisperModelPath":"renamed.bin"}"#, #"{"whisperModelPath":"renamed.bin","language":"hi"}"#] {
+            let settings = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+            let probe = NativeProbe()
+            probe.multilingual = false
+            let handle = try await probe.factory().acquire(request: RecognitionRequest(settings: settings))
+            _ = await handle.recognize(audio, pass: .fullFinal)
+            XCTAssertEqual(probe.calls.map(\.language), ["en"])
+        }
+    }
+
     func testIncompatibleWhisperRefusesBeforeDecodeEvenForRenamedModels() async {
         for pin in ["hi", nil] as [String?] {
             let probe = NativeProbe()

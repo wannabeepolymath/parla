@@ -57,6 +57,16 @@ func b26CoreResponse(_ request: URLRequest, model: String? = "exact-model", text
 }
 
 final class SurroundingTextContextTests: XCTestCase {
+    func testProfileWithDictationLanguageCanStillReviewNearbyText() throws {
+        let d = try B26CoreDocument()
+        try d.patch { root in
+            var profiles = root["profiles"] as! [[String: Any]]
+            profiles[0]["dictationLanguage"] = "en"
+            root["profiles"] = profiles
+        }
+        _ = try d.enable()
+    }
+
     func testA01A02IndependentRawAuthorityAndOrdinaryB21Isolation() throws {
         let d = try B26CoreDocument()
         XCTAssertNil(d.store.capturePhysicalSurroundingTextGrant(settings: d.store.load(), destination: .init(bundleID: "test.editor")))

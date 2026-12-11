@@ -233,7 +233,7 @@ final class ParakeetRecognitionTests: XCTestCase {
         XCTAssertEqual(RecognitionRequest(settings: ProfileResolver.resolve(settings, at: destination).settings).selection.engine, .whisper)
         XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings)), settings)
         XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: Data("{}".utf8)).recognitionEngine, .whisper)
-        for bad in ["hi", "none", "bs", "EN", ""] {
+        for bad in ["hi", "bs", "EN", ""] {
             let data = try JSONSerialization.data(withJSONObject: ["recognitionEngine": "parakeet", "parakeetLanguageFilter": bad])
             XCTAssertEqual(RecognitionRequest(settings: try JSONDecoder().decode(Settings.self, from: data)).selection, .invalid)
         }

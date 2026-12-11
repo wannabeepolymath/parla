@@ -163,7 +163,7 @@ public struct RecognitionFactory {
             owner = RecognitionResident(request: request, identity: identity, instance: UUID(), client: client)
             try permit?.constructed(owner.preparation)
             // Custom files can be renamed. The loaded vocabulary is authoritative.
-            if let refusal = client.languageRefusal(for: request.language) { throw refusal }
+            if let refusal = client.languageRefusal(for: request.language).flatMap(request.loadedModelRefusal) { throw refusal }
         }
         try permit?.validate()
         let handle = RecognitionHandle(owner: owner, capture: capture, preparation: permit)

@@ -16,10 +16,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(legacy.dictionary, ["Parla"])
         XCTAssertEqual(RecognitionRequest(settings: legacy).modelPath, WhisperTranscriber.defaultModelPath())
         for value in ["auto", "en", "hi"] {
-            let data = try JSONSerialization.data(withJSONObject: ["language": value])
+            let data = try JSONSerialization.data(withJSONObject: ["dictationLanguage": value, "language": "fr"])
             let saved = try decoder.decode(Settings.self, from: data)
             XCTAssertEqual(saved.language, value == "auto" ? nil : value)
             let encoded = try JSONEncoder().encode(saved)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertEqual(object["dictationLanguage"] as? String, value)
+            XCTAssertNil(object["language"])
             XCTAssertEqual(try decoder.decode(Settings.self, from: encoded).language, saved.language)
         }
     }
@@ -31,6 +34,38 @@ final class SettingsTests: XCTestCase {
         let parakeet = try JSONDecoder().decode(Settings.self, from: Data(#"{"recognitionEngine":"parakeet","parakeetLanguageFilter":"pl"}"#.utf8))
         XCTAssertEqual(parakeet.language, "pl")
         XCTAssertEqual(RecognitionRequest(settings: parakeet).selection, .parakeet(model: ParakeetWire.model, filter: "pl"))
+    }
+
+    func testLegacyDictationLanguageFollowsTheActiveEngineAndModel() throws {
+        let cases: [(String, String?, RecognitionSelection)] = [
+            (#"{"whisperModelPath":"ggml-large-v3-turbo-q5_0.bin"}"#, nil, .whisper(localPath: "ggml-large-v3-turbo-q5_0.bin")),
+            (#"{"whisperModelPath":"ggml-base.bin","language":"hi"}"#, "hi", .whisper(localPath: "ggml-base.bin")),
+            (#"{"language":"hi"}"#, "en", .whisper(localPath: WhisperTranscriber.defaultModelPath())),
+            (#"{"recognitionEngine":"appleSpeech","appleSpeechLocale":"fr-CA","language":"en"}"#, "fr", .appleSpeech(locale: "fr-CA")),
+            (#"{"recognitionEngine":"parakeet","language":"hi","parakeetLanguageFilter":"pl"}"#, "pl", .parakeet(model: ParakeetWire.model, filter: "pl")),
+            (#"{"recognitionEngine":"parakeet"}"#, nil, .parakeet(model: ParakeetWire.model, filter: nil)),
+            (#"{"recognitionEngine":"parakeet","language":"hi"}"#, nil, .parakeet(model: ParakeetWire.model, filter: nil)),
+            (#"{"recognitionEngine":"parakeet","parakeetLanguageFilter":"none"}"#, nil, .parakeet(model: ParakeetWire.model, filter: nil))
+        ]
+        for (json, language, selection) in cases {
+            let settings = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+            let saved = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
+            for value in [settings, saved] {
+                XCTAssertEqual(value.language, language, json)
+                XCTAssertEqual(RecognitionRequest(settings: value).selection, selection, json)
+            }
+        }
+    }
+
+    func testLegacyDictationCloudStillHasItsEnglishOnlyLocalFallback() throws {
+        let json = #"{"recognitionEngine":"cloud","cloudTranscription":{"consentedHost":"api.groq.com"}}"#
+        let settings = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+        for value in [settings, try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))] {
+            let cloud = RecognitionRequest(settings: value)
+            XCTAssertNil(cloud.language)
+            XCTAssertEqual(cloud.whisperFallback.selection.engine, .whisper)
+            XCTAssertEqual(cloud.whisperFallback.language, "en")
+        }
     }
 
     func testDefaultsWhenFileMissing() {

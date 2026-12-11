@@ -1,6 +1,7 @@
 # Multi-language dictation
 
-General → Speech recognition has one **Dictation language** picker. English is the default, including for old settings without a language. **Auto-detect** is explicit on disk (`"auto"`) and becomes a missing language hint at recognition. Profiles add **Same as global**. Resolve once when capture starts, including dictation from Witty. Keep the existing model selection, regional Apple choices and saved Parakeet filters.
+General → Speech recognition has one **Dictation language** picker. New installs start in English. Profiles add **Same as global**. Resolve once when capture starts, including dictation from Witty.
+On upgrade, derive each global and profile choice from the active engine’s model, locale, filter or language hint. Keep the old Apple Intelligence cleanup locale until the global language changes. Save the choice under `dictationLanguage` only, with `"auto"` for **Auto-detect**.
 
 | Engine | Fixed language | Auto-detect |
 | --- | --- | --- |

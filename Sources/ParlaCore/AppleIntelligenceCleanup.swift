@@ -46,6 +46,10 @@ public enum LocalCleanupReason: String, Codable, Error, Sendable, CaseIterable {
 public struct LocalCleanupConfiguration: Equatable, Sendable {
     public let sourceLocale: String?
     public init(settings: Settings) {
+        if settings.preservesLegacyLanguage {
+            sourceLocale = settings.cleanup.localSourceLocale
+            return
+        }
         sourceLocale = settings.recognitionEngine == .appleSpeech
             ? DictationLanguage.appleLocale(language: settings.language, preferred: settings.appleSpeechLocale)
             : settings.language

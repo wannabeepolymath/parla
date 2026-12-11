@@ -132,12 +132,27 @@ final class RecognitionRequestTests: XCTestCase {
         }
     }
 
+    func testLanguageRefusalPointsToTheProfileOnlyWhenItOverridesTheModel() {
+        var globals = Settings()
+        globals.language = "fr"
+        var profile = DictationProfile()
+        for path in ["ggml-base.en.bin", "ggml-small.en-q5_1.bin"] {
+            profile.whisperModelPath = path
+            let request = RecognitionRequest(settings: ProfileResolver.speechSettings(for: profile, in: globals))
+            XCTAssertTrue(request.languageRefusal?.description.hasSuffix("in this profile.") == true)
+        }
+        profile.whisperModelPath = nil
+        let inherited = RecognitionRequest(settings: ProfileResolver.speechSettings(for: profile, in: globals))
+        XCTAssertTrue(inherited.languageRefusal?.description.hasSuffix("in General.") == true)
+    }
+
     func testOnlySupportedLanguageCodesReachEngines() {
         var s = Settings()
         s.language = "yue"
         s.recognitionEngine = .cloud
         s.cloudTranscription.consentedHost = "api.groq.com"
         XCTAssertEqual(RecognitionRequest(settings: s).languageRefusal, .cloud)
+        XCTAssertEqual(DictationLanguageRefusal.cloud.description, "Cloud can't use this language. Choose another language or Auto-detect.")
         s.recognitionEngine = .whisper
         s.whisperModelPath = "/models/ggml-base.bin"
         XCTAssertEqual(RecognitionRequest(settings: s).languageRefusal, .whisper)

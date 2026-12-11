@@ -239,7 +239,7 @@ private final class MouseProvider: CleanupProviding, @unchecked Sendable {
         }
     }
     func testOldAbsentAndInvalidMouseSettingsPreserveCanonicalKeyboard() throws {
-        let old = #"{"hotkeys":{"pushToTalk":"rightcontrol","handsFree":"ctrl+space","pasteLast":"cmd+v","openScratchpad":"cmd+s"},"language":"hi"}"#
+        let old = #"{"hotkeys":{"pushToTalk":"rightcontrol","handsFree":"ctrl+space","pasteLast":"cmd+v","openScratchpad":"cmd+s"},"whisperModelPath":"ggml-large-v3-turbo-q5_0.bin","language":"hi"}"#
         let baseline = try JSONDecoder().decode(Settings.self, from: Data(old.utf8))
         XCTAssertNil(baseline.mouseBinding); XCTAssertNil(Settings().mouseBinding)
         for invalid in ["0", "1", "-1", "16", "999999999999999999999", "2.5", #""2""#, "true", "{}", "[]"] {

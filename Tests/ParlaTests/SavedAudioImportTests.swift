@@ -684,8 +684,9 @@ extension SavedAudioImportTests {
         recoveryHub.transcribeRecovery(failed); await rig.chain?.value
         XCTAssertTrue(FileManager.default.fileExists(atPath:failed.path)); XCTAssertNotNil(recoveryHub.recoveryPreview?.error)
         rig.native.outputs = [.init(status:0,segments:["native original"])]
-        h.settings.whisperModelPath = "/owned/"+ModelCatalog.default.filename
-        rig.native.generation = .init(bytes:ModelCatalog.default.bytes,modified:1)
+        let model = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))
+        h.settings.whisperModelPath = "/owned/"+model.filename
+        rig.native.generation = .init(bytes:model.bytes,modified:1)
         try rig.settings.save(h.settings); rig.hub.refreshAudioImportConfiguration()
         h.start(); h.send(.cancelRequested(silent:false,reason:.explicitCancel))
         let offer = try XCTUnwrap(h.undo.view.token); h.undo.undo(token:offer); await rig.chain?.value

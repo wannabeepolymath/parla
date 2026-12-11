@@ -32,7 +32,7 @@ public enum DictationLanguage {
 
 /// The same check backs the picker, engine readiness and admission, including Cloud fallback.
 public enum DictationLanguageRefusal: Error, Equatable, Sendable, CustomStringConvertible {
-    case englishOnly, smallEnglishOnly, whisper, cloud, parakeet
+    case englishOnly, smallEnglishOnly, profileEnglishOnly, whisper, cloud, parakeet
 
     static func check(_ engine: RecognitionEngine, language: String?, path: String) -> Self? {
         switch engine {
@@ -58,7 +58,8 @@ public enum DictationLanguageRefusal: Error, Equatable, Sendable, CustomStringCo
             let name = self == .smallEnglishOnly ? "Small" : "Base"
             return "This Whisper model is English only. Choose English or use \(name) (Multilingual) in General."
         case .whisper: return "This Whisper model doesn’t support this language. Choose another language or model."
-        case .cloud: return "Cloud needs a two-letter language code. Choose another language or Auto-detect."
+        case .profileEnglishOnly: return "This Whisper model is English only. Choose English or use a multilingual model in this profile."
+        case .cloud: return "Cloud can't use this language. Choose another language or Auto-detect."
         case .parakeet: return "Parakeet doesn’t support this language. Choose another language or engine."
         }
     }

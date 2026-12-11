@@ -11,14 +11,30 @@ public struct RecognitionRequest: Equatable, Sendable {
     }
     public let language: String?
     public let dictionary: [String]
-    public let languageRefusal: DictationLanguageRefusal?
+    private let whisperModelFromProfile: Bool
+    let preservesLegacyLanguage: Bool
+    private let refusal: DictationLanguageRefusal?
+    public var languageRefusal: DictationLanguageRefusal? { refusal.map(scopedRefusal) }
+
+    private func scopedRefusal(_ reason: DictationLanguageRefusal) -> DictationLanguageRefusal {
+        if whisperModelFromProfile, reason == .englishOnly || reason == .smallEnglishOnly { return .profileEnglishOnly }
+        return reason
+    }
+
+    public func loadedModelRefusal(_ reason: DictationLanguageRefusal) -> DictationLanguageRefusal? {
+        // A renamed English-only model used to decode English regardless of the saved hint.
+        if preservesLegacyLanguage, reason == .englishOnly { return nil }
+        return scopedRefusal(reason)
+    }
 
     public init(settings: Settings) {
         modelPath = settings.whisperModelPath ?? WhisperTranscriber.defaultModelPath()
         dictionary = settings.dictionary
         language = settings.language == "auto" ? nil : settings.language
-        languageRefusal = DictationLanguageRefusal.check(settings.recognitionEngine, language: language, path: modelPath)
-        if settings.recognitionConfigurationInvalid || languageRefusal != nil { selection = .invalid }
+        whisperModelFromProfile = settings.whisperModelFromProfile
+        preservesLegacyLanguage = settings.preservesLegacyLanguage
+        refusal = DictationLanguageRefusal.check(settings.recognitionEngine, language: language, path: modelPath)
+        if settings.recognitionConfigurationInvalid || refusal != nil { selection = .invalid }
         else {
             switch settings.recognitionEngine {
             case .whisper: selection = .whisper(localPath: modelPath)
@@ -40,10 +56,12 @@ public struct RecognitionRequest: Equatable, Sendable {
     }
     private init(whisperFallbackFor base: RecognitionRequest) {
         modelPath = base.modelPath
-        language = base.language
+        preservesLegacyLanguage = base.preservesLegacyLanguage
+        language = base.preservesLegacyLanguage && ModelCatalog.isEnglishOnly(path: modelPath) ? "en" : base.language
+        whisperModelFromProfile = base.whisperModelFromProfile
         dictionary = base.dictionary
-        languageRefusal = DictationLanguageRefusal.check(.whisper, language: language, path: modelPath)
-        selection = languageRefusal == nil ? .whisper(localPath: modelPath) : .invalid
+        refusal = DictationLanguageRefusal.check(.whisper, language: language, path: modelPath)
+        selection = refusal == nil ? .whisper(localPath: modelPath) : .invalid
     }
 
     /// Check the local model separately so a missing fallback never blocks Cloud.

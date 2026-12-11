@@ -53,6 +53,19 @@ final class RecognitionPreviewPlanTests: XCTestCase {
             generation: 1, operationID: UUID(), ordinaryPhysical: true))
         XCTAssertEqual(candidate.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .languageUnavailable)
     }
+    func testLegacyDictationAutoKeepsTheEnglishPreviewWithCloud() throws {
+        let json = """
+        {"recognitionEngine":"cloud","cloudTranscription":{"consentedHost":"api.groq.com"},
+         "streamPreviewEnabled":true,"recognitionPreviewModelID":"base.en"}
+        """
+        let settings = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+        let plan = try XCTUnwrap(RecognitionPreviewPlan(settings: settings, final: RecognitionRequest(settings: settings),
+            generation: 1, operationID: UUID(), ordinaryPhysical: true))
+        XCTAssertNil(plan.final.language)
+        XCTAssertEqual(plan.preview?.language, "en")
+        XCTAssertNil(plan.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all))
+    }
+
     func testCloudFinalAllowsLocalPreviewModel() throws {
         var s = settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
         s.whisperModelPath = "/tmp/custom-not-catalog.bin" // cloud must not depend on an owned local final model

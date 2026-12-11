@@ -46,6 +46,21 @@ private final class LocalBottom: @unchecked Sendable {
 }
 
 final class AppleIntelligenceCleanupTests: XCTestCase {
+    func testLegacyDictationKeepsLocalCleanupLocaleUntilLanguageIsChosen() throws {
+        for locale in ["fr_CA", nil] as [String?] {
+            let cleanup = ["provider": "apple-intelligence", "localSourceLocale": locale].compactMapValues { $0 }
+            let data = try JSONSerialization.data(withJSONObject: ["cleanup": cleanup])
+            let settings = try JSONDecoder().decode(Settings.self, from: data)
+            var saved = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
+            for value in [settings, saved] {
+                let session = DictationSession.Session(gen: 1, mode: .dictation, settings: value, cleanupConfigured: true)
+                XCTAssertEqual(LocalCleanupConfiguration(settings: session.effectiveSettings).sourceLocale, locale)
+            }
+            saved.language = "hi"
+            XCTAssertEqual(LocalCleanupConfiguration(settings: saved).sourceLocale, "hi")
+        }
+    }
+
     private func settings() -> Settings {
         var settings = Settings(); settings.cleanup.provider = "apple-intelligence"; settings.cleanup.localSourceLocale = "en"
         settings.cleanup.baseURL = "invalid inactive binding"; settings.cleanup.model = "remote-model"

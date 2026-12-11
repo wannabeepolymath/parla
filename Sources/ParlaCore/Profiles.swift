@@ -34,6 +34,15 @@ public struct DictationProfile: Codable, Equatable, Identifiable, Sendable {
     public var dictionary: [String] = []
     public init() {}
 
+    private enum CodingKeys: String, CodingKey {
+        case id, name, enabled, targetKind, target, cleanup, style, recognitionEngine, appleSpeechLocale
+        case parakeetModelID, parakeetLanguageFilter, whisperModelPath, cleanupModel, dictionary
+        case language = "dictationLanguage"
+    }
+    // A legacy Whisper hint can only be migrated once the inherited model and engine are known.
+    private enum LegacyKeys: String, CodingKey { case language }
+    var legacyLanguage: String?
+
     public init(from decoder: Decoder) throws {
         self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -58,6 +67,9 @@ public struct DictationProfile: Codable, Equatable, Identifiable, Sendable {
             else { recognitionEngine = .invalid }
         }
         language = try c.decodeIfPresent(String.self, forKey: .language)
+        if language == nil {
+            legacyLanguage = try decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .language)
+        }
         whisperModelPath = try c.decodeIfPresent(String.self, forKey: .whisperModelPath)
         cleanupModel = try c.decodeIfPresent(String.self, forKey: .cleanupModel)
         dictionary = try c.decodeIfPresent([String].self, forKey: .dictionary) ?? []
@@ -77,7 +89,7 @@ public struct DictationProfile: Codable, Equatable, Identifiable, Sendable {
     public var validationError: String? {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Give the profile a name." }
         if normalizedTarget == nil { return "Enter an app bundle ID or a host name like mail.google.com." }
-        if let language, language != "auto", !DictationLanguage.isKnown(language) {
+        if let language = language ?? legacyLanguage, language != "auto", !DictationLanguage.isKnown(language) {
             return "Choose a supported language."
         }
         if let whisperModelPath, whisperModelPath.isEmpty { return "Choose a Whisper model or Same as global." }
@@ -147,21 +159,42 @@ public enum ProfileResolver {
         return ProfileResolution(profile: winner, settings: effective)
     }
 
+    static func migratingLanguage(for profile: DictationProfile, in globals: Settings, whisper: String?) -> DictationProfile {
+        let effective = speechSettings(for: profile, in: globals)
+        let code = effective.legacyLanguage(whisper: profile.legacyLanguage ?? whisper)
+        var migrated = profile
+        migrated.legacyLanguage = nil
+        let explicit: Bool
+        switch effective.recognitionEngine {
+        case .appleSpeech: explicit = profile.appleSpeechLocale != nil
+        case .parakeet: explicit = profile.parakeetLanguageFilter != nil
+        default: explicit = profile.legacyLanguage != nil
+        }
+        // Keep "Same as global" unless this profile actually needs an override.
+        if explicit || code != globals.language { migrated.language = code ?? "auto" }
+        return migrated
+    }
+
     /// The profile editor previews the same composition before it has a matching target.
     public static func speechSettings(for profile: DictationProfile, in globals: Settings) -> Settings {
         var effective = globals
         let engine = profile.recognitionEngine ?? globals.recognitionEngine
         effective.recognitionEngine = engine
-        if let model = profile.whisperModelPath { effective.whisperModelPath = model }
+        if let model = profile.whisperModelPath {
+            effective.whisperModelPath = model
+            effective.whisperModelFromProfile = true
+        }
         if let locale = profile.appleSpeechLocale { effective.appleSpeechLocale = locale }
         if let model = profile.parakeetModelID { effective.parakeetModelID = model }
         if let filter = profile.parakeetLanguageFilter { effective.parakeetLanguageFilter = filter == "none" ? nil : filter }
         if let language = profile.language {
-            effective.language = language == "auto" ? nil : language
+            effective.resolvedLanguage = language == "auto" ? nil : language
+        } else if let hint = profile.legacyLanguage {
+            effective.resolvedLanguage = effective.legacyLanguage(whisper: hint)
         } else if engine == .appleSpeech, let locale = profile.appleSpeechLocale {
-            effective.language = DictationLanguage.code(forLocale: locale)
+            effective.resolvedLanguage = DictationLanguage.code(forLocale: locale)
         } else if engine == .parakeet, profile.parakeetLanguageFilter != nil {
-            effective.language = effective.parakeetLanguageFilter
+            effective.resolvedLanguage = effective.parakeetLanguageFilter
         }
         // A legacy Whisper model override still needs a deliberate engine choice.
         if profile.whisperModelPath != nil, profile.recognitionEngine == nil,

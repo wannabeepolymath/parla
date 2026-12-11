@@ -21,7 +21,8 @@ public struct RecognitionPreviewPlan: Equatable, Sendable {
             var value = settings
             value.recognitionEngine = .whisper
             value.whisperModelPath = directory.appendingPathComponent(model.filename).path
-            value.language = final.language; value.dictionary = final.dictionary
+            value.language = final.preservesLegacyLanguage && model.englishOnly && final.language == nil ? "en" : final.language
+            value.dictionary = final.dictionary
             preview = RecognitionRequest(settings: value)
         } else { preview = nil }
     }

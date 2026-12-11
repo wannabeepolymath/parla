@@ -14,7 +14,7 @@ final class GuidedTemplateCoreTests: XCTestCase {
         let encoded = try JSONEncoder().encode(settings)
         XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: encoded).guidedTemplates, settings.guidedTemplates)
         for block in ["null", "[]", "1", "{\"format\":\"parla-guided-templates\",\"schemaVersion\":2,\"definitions\":[]}"] {
-            let bytes = Data(("{\"language\":\"hi\",\"historyEnabled\":false,\"guidedTemplates\":" + block + "}").utf8)
+            let bytes = Data(("{\"dictationLanguage\":\"hi\",\"historyEnabled\":false,\"guidedTemplates\":" + block + "}").utf8)
             let backend = FakeCredentialBackend()
             let store = SettingsStore(url: URL(fileURLWithPath: "/synthetic/in-memory-settings"), credentials: CredentialStore(backend: backend), documentIO: .init(read: { bytes }))
             XCTAssertThrowsError(try store.savedRetrySnapshot())
@@ -138,7 +138,7 @@ extension GuidedTemplateCoreTests {
                       "{\"format\":\"parla-guided-templates\",\"schemaVersion\":1}",
                       "{\"format\":\"parla-guided-templates\",\"schemaVersion\":1,\"definitions\":null}"]
         for block in blocks {
-            let bytes = Data(("{\"language\":\"ur\",\"guidedTemplates\":"+block+"}").utf8)
+            let bytes = Data(("{\"dictationLanguage\":\"ur\",\"guidedTemplates\":"+block+"}").utf8)
             var writes = 0
             let backend = FakeCredentialBackend()
             let store = SettingsStore(url:URL(fileURLWithPath:"/synthetic/scoped"),credentials:CredentialStore(backend:backend),

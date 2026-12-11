@@ -88,7 +88,7 @@ public enum SurroundingTextAuthority {
               Set(settings.profiles.map { $0.targetKind.rawValue + ":" + $0.target }).count == settings.profiles.count,
               let index = settings.profiles.firstIndex(where: { $0.id == id }) else { throw SurroundingTextFailure.refused }
         let profile = settings.profiles[index]
-        try closed(rows[index], required: ["id", "name", "targetKind", "target"], optional: ["enabled", "cleanup", "style", "recognitionEngine", "appleSpeechLocale", "parakeetModelID", "parakeetLanguageFilter", "language", "whisperModelPath", "cleanupModel", "dictionary"])
+        try closed(rows[index], required: ["id", "name", "targetKind", "target"], optional: ["enabled", "cleanup", "style", "recognitionEngine", "appleSpeechLocale", "parakeetModelID", "parakeetLanguageFilter", "language", "dictationLanguage", "whisperModelPath", "cleanupModel", "dictionary"])
         guard profile.enabled, profile.targetKind == .app, profile.normalizedTarget == profile.target,
               !TextRules.isBrowser(bundleID: profile.target), profile.validationError == nil else { throw SurroundingTextFailure.refused }
         return profile

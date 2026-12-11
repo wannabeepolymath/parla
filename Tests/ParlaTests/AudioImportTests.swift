@@ -774,13 +774,14 @@ extension AudioImportTests {
         let core = RecognitionPreparation(storage: { try PrivatePreparationStorage(root: privateRoot.appendingPathComponent("health")) }, build: { build })
         try core.prepareConsent(consent)
         var settings = try r.store.savedRetrySnapshot()
-        settings.whisperModelPath = "/owned/" + ModelCatalog.default.filename
+        let model = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))
+        settings.whisperModelPath = "/owned/" + model.filename
         settings.nativePreparationSafeStartEnabled = true; settings.nativePreparationConsent = consent
         try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
         core.configure(enabled: true, consent: consent, selection: r.hub.modelSelectionEpoch)
         r.hub.audioImportPreparationEpoch = { core.admissionEpoch }
         var factory = p.factory(); factory.directory = URL(fileURLWithPath: "/owned")
-        factory.metadata = { _ in .init(bytes: ModelCatalog.default.bytes, modified: 7, fileNumber: 4) }
+        factory.metadata = { _ in .init(bytes: model.bytes, modified: 7, fileNumber: 4) }
         factory.preparation = core
         factory.guardedNative = { _, _, permit in try permit.nativeEntry { p.context() } }
         r.bind(factory: factory)

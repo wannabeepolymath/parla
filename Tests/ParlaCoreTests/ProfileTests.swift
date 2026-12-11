@@ -95,6 +95,47 @@ final class ProfileTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(DictationProfile.self, from: Data(bad.utf8)))
     }
 
+    func testLegacyProfileLanguageUsesEffectiveEngineAndModelThroughSave() throws {
+        let multilingual = ["whisperModelPath": "ggml-base.bin"]
+        let cloud = ["recognitionEngine": "cloud"]
+        let cases: [([String: String], [String: String], String?)] = [
+            ([:], ["recognitionEngine": "appleSpeech", "appleSpeechLocale": "fr-CA", "language": "en"], "fr"),
+            (["recognitionEngine": "appleSpeech", "appleSpeechLocale": "de-DE"], ["language": "hi"], "de"),
+            ([:], ["recognitionEngine": "parakeet", "parakeetLanguageFilter": "pl", "language": "hi"], "pl"),
+            ([:], ["recognitionEngine": "parakeet"], nil),
+            (["recognitionEngine": "parakeet", "parakeetLanguageFilter": "ru"], ["parakeetLanguageFilter": "none", "language": "fr"], nil),
+            (multilingual, ["whisperModelPath": "ggml-small.en-q5_1.bin", "language": "hi"], "en"),
+            ([:], multilingual, nil),
+            (["language": "hi"], multilingual, "hi"),
+            (multilingual, ["language": "hi"], "hi"),
+            (cloud, [:], nil),
+            (cloud, ["language": "hi"], "hi"),
+            (["dictationLanguage": "fr"], ["dictationLanguage": "auto", "language": "hi", "whisperModelPath": "ggml-base.bin"], nil)
+        ]
+        for (global, fields, language) in cases {
+            var input: [String: Any] = global
+            let app = ["id": UUID().uuidString, "name": "App", "targetKind": "app", "target": "app"]
+            input["profiles"] = [app.merging(fields) { _, value in value }]
+            input["cloudTranscription"] = ["consentedHost": "api.groq.com"]
+            let settings = try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: input))
+            let data = try JSONEncoder().encode(settings)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let profile = try XCTUnwrap((object["profiles"] as? [[String: Any]])?.first)
+            XCTAssertNil(profile["language"])
+            if language != settings.language || fields["dictationLanguage"] != nil {
+                XCTAssertEqual(profile["dictationLanguage"] as? String, language ?? "auto", "\(fields)")
+            }
+            for value in [settings, try JSONDecoder().decode(Settings.self, from: data)] {
+                let resolved = ProfileResolver.resolve(value, at: .init(bundleID: "app")).settings
+                let request = RecognitionRequest(settings: resolved)
+                XCTAssertEqual(request.language, language, "\(global) \(fields)")
+                XCTAssertEqual(request.selection.engine, resolved.recognitionEngine, "\(fields)")
+                if case .appleSpeech(let locale) = request.selection { XCTAssertEqual(locale, resolved.appleSpeechLocale) }
+                if case .parakeet(_, let filter) = request.selection { XCTAssertEqual(filter, language) }
+            }
+        }
+    }
+
     func testProfilePriorityUsesSharedByteBudgetsWithoutDeletingSavedWords() {
         var s = Settings()
         s.dictionary = (0..<200).map { "Global\($0)" + String(repeating: "界", count: 70) }
