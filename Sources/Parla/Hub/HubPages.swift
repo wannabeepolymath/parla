@@ -194,8 +194,31 @@ struct GeneralPage: View {
                 }
                 }
             }
+
+            if WittyPresence.supported { wittySection }
         }
         .onReceive(permissionTick) { _ in model.refreshPermissions() }
+    }
+
+    private var wittySection: some View {
+        let card = model.wittyCard
+        let detail = switch card {
+        case .notInstalled: "A voice helper that sees your screen. With Witty installed, your dictation shows in the Mac's notch."
+        case .installedNotRunning: "Installed. Open Witty to show dictation in the notch."
+        case .linked: "Connected. Your dictation shows in Witty's notch."
+        case .linkedNoNotch: "Connected. Witty's panel is open, so Parla shows its own pill for now."
+        }
+        return HubSection("Witty") {
+            HubRow("Witty", detail: detail) {
+                if card == .notInstalled {
+                    Button("Download Witty") { NSWorkspace.shared.open(WittyPresence.downloadURL) }
+                        .buttonStyle(HubButtonStyle())
+                } else {
+                    Button("Open Witty") { WittyPresence.open() }
+                        .buttonStyle(HubButtonStyle())
+                }
+            }
+        }
     }
 
     private func shortcutRow(_ label: String, _ detail: String?,

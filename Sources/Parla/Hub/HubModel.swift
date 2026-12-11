@@ -567,6 +567,7 @@ final class HubModel: ObservableObject {
     @Published var launchAtLogin = false
     @Published var micGranted = false
     @Published var axGranted = false
+    @Published var wittyCard = WittyCard.notInstalled
     /// Why the last recorded shortcut was refused, nil when nothing was.
     @Published var lastRecognitionProfile: String?
     @Published var lastOutputProfile: String?
@@ -737,7 +738,10 @@ final class HubModel: ObservableObject {
         micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         axGranted = AXIsProcessTrusted()
         // ponytail: macOS has no permission-change signal; System Settings grants reach Witty only at this Hub tick or the next showIdle().
-        MainActor.assumeIsolated { WittyLink.shared.readinessChanged() }
+        MainActor.assumeIsolated {
+            WittyLink.shared.readinessChanged()
+            wittyCard = WittyPresence.current() // ponytail: rides the same 2 s tick; WittyLink has no change signal
+        }
     }
 
     /// The system prompt only ever appears once, so anything past `notDetermined`
