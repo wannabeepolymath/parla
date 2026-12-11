@@ -74,6 +74,46 @@ final class HUDWittyForwardingTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
     }
 
+    func testIdleBarHidesWhileWittyHoldsNotch() {
+        draws = false
+        hud.showAlways = true
+        XCTAssertTrue(panel.isVisible)
+        draws = true
+        hud.wittyTookNotch()
+        XCTAssertFalse(panel.isVisible)
+        draws = false
+        hud.wittyReleasedNotch()
+        XCTAssertTrue(panel.isVisible, "idle bar back")
+        XCTAssertEqual(sent, [])
+    }
+
+    func testInProgressPillMovesToWittyWhenItTakesNotch() {
+        draws = false
+        hud.show(.preview("hello there"))
+        XCTAssertTrue(panel.isVisible)
+        draws = true
+        hud.wittyTookNotch()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(sent, [.state("preview", text: "hello there")])
+        draws = false
+        hud.wittyReleasedNotch()
+        XCTAssertTrue(panel.isVisible, "the held state comes back")
+    }
+
+    func testUndoUIAndFinishingToastStayWhenWittyTakesNotch() {
+        draws = false
+        hud.showCanceledCapture(.offer(UUID()))
+        draws = true
+        hud.wittyTookNotch()
+        XCTAssertTrue(panel.isVisible, "Undo is never hidden")
+        draws = false
+        hud.show(.done)
+        draws = true
+        hud.wittyTookNotch()
+        XCTAssertTrue(panel.isVisible, "a finishing toast runs out on the pill")
+        XCTAssertEqual(sent, [])
+    }
+
     func testCanceledCaptureStillUsesPill() {
         hud.showCanceledCapture(.offer(UUID()))
         XCTAssertTrue(panel.isVisible)

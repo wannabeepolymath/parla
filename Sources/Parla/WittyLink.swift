@@ -73,17 +73,18 @@ final class WittyLink {
     private(set) var isConnected = false
     private(set) var peerVersion: Int?
     /// Falls to false on `notch: false` or when the connection drops.
-    var wittyShowsNotch = false {
-        didSet { if oldValue, !wittyShowsNotch { onNotchReleased() } }
-    }
+    private(set) var wittyShowsNotch = false
     /// A v1 Witty is connected and drawing the notch, so it receives Parla's states.
     var drawsParlaStates: Bool { isConnected && wittyShowsNotch && peerVersion == ParlaLinkOutgoing.version }
     /// Parla's current readiness; read on connect and by `readinessChanged()`.
     var readiness: @MainActor () -> WittyLinkReadiness = { .isReady }
     private var sentReadiness: WittyLinkReadiness?
     var onMessage: (WittyLinkMessage) -> Void = { _ in }
-    /// Witty stopped drawing Parla's states (quit, dropped, or `notch: false`).
+    /// `drawsParlaStates` fell: Witty quit, dropped, or said `notch: false`.
     var onNotchReleased: () -> Void = {}
+    /// `drawsParlaStates` rose: a v1 Witty now draws the notch.
+    var onNotchTaken: () -> Void = {}
+    private var announcedDraws = false
 
     private let socketPath: String
     private let verifier: LinkPeerVerifying?
@@ -205,6 +206,7 @@ final class WittyLink {
             case let .notch(available): wittyShowsNotch = available
             default: break
             }
+            announceDraws()
             onMessage(m)
             guard fd == connectionFD else { return } // a callback may have dropped us
         }
@@ -218,6 +220,15 @@ final class WittyLink {
         sentReadiness = nil
         wittyShowsNotch = false
         peerVersion = nil
+        announceDraws()
+    }
+
+    /// Signals each edge of `drawsParlaStates` once.
+    private func announceDraws() {
+        let now = drawsParlaStates
+        guard now != announcedDraws else { return }
+        announcedDraws = now
+        if now { onNotchTaken() } else { onNotchReleased() }
     }
 
     nonisolated static func connect(_ fd: Int32, path: String) -> Bool {

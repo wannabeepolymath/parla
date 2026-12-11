@@ -143,6 +143,24 @@ final class HUD: @unchecked Sendable {
     /// An in-progress state Witty drew in place of the pill; it comes back here
     /// at once if Witty stops drawing mid-dictation.
     private var wittyHeldState: State?
+    /// The last state the pill itself drew.
+    private var pillState: State?
+
+    /// Witty started drawing the notch: hand it the idle bar or the in-progress state.
+    /// A finishing toast or the canceled-capture Undo UI stays on the pill.
+    func wittyTookNotch() {
+        guard panel.isVisible, canceledCaptureView == .empty else { return }
+        if isIdle { panel.orderOut(nil) }
+        else if let state = pillState, Self.inProgress(state) { show(state) }
+    }
+
+    /// Dictation still running: Witty holds these until the next state.
+    private static func inProgress(_ state: State) -> Bool {
+        switch state {
+        case .listening, .handsFree, .preview, .speculativePreview, .transcribing, .polishing: return true
+        default: return false
+        }
+    }
 
     /// Witty quit or said `notch: false`: bring the pill back now.
     func wittyReleasedNotch() {
@@ -328,14 +346,12 @@ final class HUD: @unchecked Sendable {
             // Re-checked: a failed write drops the link, and then the pill draws.
             if wittyDraws() {
                 panel.orderOut(nil)
-                switch state {
-                case .listening, .handsFree, .preview, .speculativePreview, .transcribing, .polishing:
-                    wittyHeldState = state
-                default: scheduleHide() // settle() then tells Witty "idle", as the pill's toast would
-                }
+                if Self.inProgress(state) { wittyHeldState = state }
+                else { scheduleHide() } // settle() then tells Witty "idle", as the pill's toast would
                 return
             }
         }
+        pillState = state
         // .listening moves to the screen the user is dictating into; every other
         // state stays on the panel's current screen.
         switch state {

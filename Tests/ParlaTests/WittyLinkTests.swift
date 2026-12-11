@@ -129,8 +129,8 @@ final class WittyLinkTests: XCTestCase {
         XCTAssertFalse(link.isConnected)
     }
 
-    /// Connects as Witty, sends `hello`, and holds the socket open until the returned closure runs.
-    private func connectWitty(hello: String) async -> () -> Void {
+    /// Connects as Witty, sends `hello`, and returns the open socket (the caller closes it).
+    private func connectWitty(hello: String) async -> Int32 {
         let path = self.path
         let fd = await withCheckedContinuation { (done: CheckedContinuation<Int32, Never>) in
             DispatchQueue.global().async {
@@ -142,14 +142,60 @@ final class WittyLinkTests: XCTestCase {
                 done.resume(returning: fd)
             }
         }
-        return { close(fd) }
+        return fd
+    }
+
+    private func writeLine(_ fd: Int32, _ line: String) {
+        let bytes = Array(line.utf8) + [0x0A]
+        _ = write(fd, bytes, bytes.count)
+    }
+
+    func testNotchFalseFiresRelease() async {
+        let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        link.start()
+        defer { link.stop() }
+        var taken = 0, released = 0
+        link.onNotchTaken = { taken += 1 }
+        link.onNotchReleased = { released += 1 }
+        let fd = await connectWitty(hello: #"{"t":"hello","v":1,"notch":true}"#)
+        defer { close(fd) }
+        for _ in 0..<50 where taken == 0 { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(taken, 1)
+        writeLine(fd, #"{"t":"notch","available":false}"#)
+        for _ in 0..<50 where released == 0 { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(released, 1)
+        XCTAssertTrue(link.isConnected)
+        XCTAssertFalse(link.drawsParlaStates)
+    }
+
+    func testIdleBarFollowsWittyNotch() async throws {
+        let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        link.start()
+        defer { link.stop() }
+        let hud = HUD()
+        let panel = try XCTUnwrap(Mirror(reflecting: hud).children.first { $0.label == "panel" }?.value as? NSPanel)
+        panel.alphaValue = 0
+        hud.wittyDraws = { link.drawsParlaStates }
+        hud.sendToWitty = { link.send($0) }
+        link.onNotchTaken = { hud.wittyTookNotch() }
+        link.onNotchReleased = { hud.wittyReleasedNotch() }
+        defer { hud.wittyDraws = { false }; hud.showAlways = false; hud.hide(); panel.orderOut(nil) }
+        hud.showAlways = true // startup shows the idle bar before Witty connects
+        XCTAssertTrue(panel.isVisible)
+        let fd = await connectWitty(hello: #"{"t":"hello","v":1,"notch":true}"#)
+        defer { close(fd) }
+        for _ in 0..<50 where panel.isVisible { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertFalse(panel.isVisible, "Witty's notch replaces the idle bar")
+        writeLine(fd, #"{"t":"notch","available":false}"#)
+        for _ in 0..<50 where !panel.isVisible { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(panel.isVisible, "idle bar back")
     }
 
     func testOnlyV1WittyDrawsParlaStates() async {
         for (hello, draws) in [(#"{"t":"hello","v":2,"notch":true}"#, false), (#"{"t":"hello","v":1,"notch":true}"#, true)] {
             let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
             link.start()
-            let hangUp = await connectWitty(hello: hello)
+            let fd = await connectWitty(hello: hello)
             for _ in 0..<50 where !link.wittyShowsNotch { try? await Task.sleep(nanoseconds: 20_000_000) }
             XCTAssertTrue(link.wittyShowsNotch, hello)
             XCTAssertEqual(link.drawsParlaStates, draws, hello)
@@ -162,7 +208,7 @@ final class WittyLinkTests: XCTestCase {
             XCTAssertEqual(panel?.isVisible, !draws, hello)
             hud.wittyDraws = { false }
             hud.hide()
-            hangUp()
+            close(fd)
             link.stop()
         }
     }

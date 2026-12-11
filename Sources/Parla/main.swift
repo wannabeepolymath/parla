@@ -875,6 +875,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
         buildMenu()
         WittyLink.shared.onNotchReleased = { [weak self] in self?.hud.wittyReleasedNotch() }
+        WittyLink.shared.onNotchTaken = { [weak self] in self?.hud.wittyTookNotch() }
         WittyLink.shared.readiness = { [weak self] in self?.wittyReadiness ?? .isReady }
         WittyLink.shared.onMessage = { WittyKeySync.shared.handle($0) }
         // A received key takes AI Cleanup's save path; through the Hub when it exists, so its drafts and status follow.
