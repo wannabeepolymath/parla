@@ -1,6 +1,7 @@
 import AppKit
+import ParlaCore
 
-enum WittyCard: Equatable { case notInstalled, installedNotRunning, linked, linkedNoNotch }
+enum WittyCard: Equatable { case notInstalled, installedNotRunning, linked, linkedNoNotch, linkedNotReady, needsUpdate }
 
 /// Is Witty installed / linked, for the Hub's Witty section. Parla only opens
 /// Witty when the user clicks Open Witty.
@@ -12,8 +13,14 @@ enum WittyPresence {
 
     /// `running` never counts as installed: a Witty run from the DMG still offers Download.
     /// It stays in the signature because the brief's interface names it.
-    static func card(installed: Bool, running: Bool, linked: Bool, notch: Bool) -> WittyCard {
-        if linked { return notch ? .linked : .linkedNoNotch }
+    /// `ready`: Parla can dictate. `sameVersion`: Witty speaks Parla's link version.
+    static func card(installed: Bool, running: Bool, linked: Bool, notch: Bool,
+                     ready: Bool = true, sameVersion: Bool = true) -> WittyCard {
+        if linked {
+            if !sameVersion { return .needsUpdate }
+            if !ready { return .linkedNotReady }
+            return notch ? .linked : .linkedNoNotch
+        }
         return installed ? .installedNotRunning : .notInstalled
     }
 
@@ -34,7 +41,9 @@ enum WittyPresence {
         let link = WittyLink.shared
         return card(installed: isInstalled(copies),
                     running: !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
-                    linked: link.isConnected, notch: link.drawsParlaStates)
+                    linked: link.isConnected, notch: link.wittyShowsNotch, ready: link.readiness().ready,
+                    // nil until Witty's hello arrives: not yet a mismatch
+                    sameVersion: link.peerVersion.map { $0 == ParlaLinkOutgoing.version } ?? true)
     }
 
     /// User clicked Open Witty.

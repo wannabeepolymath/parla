@@ -208,10 +208,12 @@ struct GeneralPage: View {
         case .installedNotRunning: "Installed. Open Witty to show dictation in the notch."
         case .linked: "Connected. Your dictation shows in Witty's notch."
         case .linkedNoNotch: "Connected. Witty's panel is open, so Parla shows its own pill for now."
+        case .linkedNotReady: "Connected. Finish setting up Parla to dictate."
+        case .needsUpdate: "Update Witty to show dictation in the notch."
         }
         return HubSection("Witty") {
             HubRow("Witty", detail: detail) {
-                if card == .notInstalled {
+                if card == .notInstalled || card == .needsUpdate {
                     Button("Download Witty") { NSWorkspace.shared.open(WittyPresence.downloadURL) }
                         .buttonStyle(HubButtonStyle())
                 } else {

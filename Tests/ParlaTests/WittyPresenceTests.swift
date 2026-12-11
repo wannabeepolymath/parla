@@ -46,4 +46,13 @@ final class WittyPresenceTests: XCTestCase {
     func testLinkedNoNotchCard() {
         XCTAssertEqual(WittyPresence.card(installed: true, running: true, linked: true, notch: false), .linkedNoNotch)
     }
+
+    func testLinkedButParlaNotReadyCard() {
+        XCTAssertEqual(WittyPresence.card(installed: true, running: true, linked: true, notch: true, ready: false), .linkedNotReady)
+    }
+
+    func testOtherLinkVersionAsksToUpdateWitty() {
+        XCTAssertEqual(WittyPresence.card(installed: true, running: true, linked: true, notch: true, sameVersion: false), .needsUpdate)
+        XCTAssertEqual(WittyPresence.card(installed: true, running: true, linked: true, notch: false, sameVersion: false), .needsUpdate)
+    }
 }
