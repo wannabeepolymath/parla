@@ -580,6 +580,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return self.tryoutStart()
         }
         m.onTryoutCancel = { [weak self] in self?.cancelTryout() }
+        m.onPracticeEnd = { [weak self] in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.shortcutPractice.reset(self.hotkey) }
+        }
         m.onTryoutStop = { [weak self] done in
             guard let self else { return done("") }
             self.tryoutStop(done)
@@ -656,8 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     } }
     lazy var hubController = HubWindowController(model: hubModel)
     lazy var shortcutPractice = MainActor.assumeIsolated {
-        ShortcutPractice(active: { [unowned self] in self.hubModel.practiceArmed && self.hubController.isKey },
-                         send: { [unowned self] in self.hubModel.practiceEdges.send($0) })
+        ShortcutPractice(session: session, hub: hubBootstrap, isKey: { [unowned self] in self.hubController.isKey })
     }
     lazy var scratchpad = MainActor.assumeIsolated { ScratchpadController.application(store: store) }
 
@@ -971,7 +974,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         hotkey.onMouseEdge = { [weak self] edge in
-            MainActor.assumeIsolated { self?.inputRouter.mouse(edge) }
+            guard let self else { return }
+            MainActor.assumeIsolated { self.inputRouter.mouse(edge, practice: self.shortcutPractice) }
         }
         hotkey.onTapStatus = { [weak self] status in self?.hubBootstrap.updateTapStatus(status) }
         MainActor.assumeIsolated { startup.bootstrap() }

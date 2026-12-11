@@ -190,6 +190,34 @@ private final class MouseProvider: CleanupProviding, @unchecked Sendable {
 }
 
 @MainActor final class MouseInputTests: XCTestCase {
+    func testPracticeOwnsOnlyItsMouseHoldsIncludingShortAndRevokedPresses() throws {
+        let rig = try MouseRig(); defer { try! rig.close() }
+        var active = true, actions: [ShortcutPractice.Action] = []
+        let practice = ShortcutPractice(session: rig.machine, active: { active }, send: { actions.append($0) })
+        rig.monitor.onMouseEdge = { [unowned rig] edge in
+            rig.router.mouse(edge, practice: practice)
+        }
+        XCTAssertTrue(rig.down()); rig.drain()
+        active = false
+        XCTAssertTrue(rig.up()); rig.drain()
+        active = true
+        XCTAssertTrue(rig.down()); rig.drain()
+        XCTAssertTrue(rig.up(after: 0.05)); rig.drain()
+        XCTAssertTrue(rig.down()); rig.monitor.receiveTapStatus(.disabled); rig.drain()
+        XCTAssertTrue(rig.up()); rig.drain()
+        XCTAssertEqual(actions, [.start, .stop, .start, .cancel])
+        XCTAssertEqual(rig.captures, 0)
+
+        rig.monitor.receiveTapStatus(.ready)
+        active = false
+        XCTAssertTrue(rig.down()); rig.drain()
+        active = true
+        XCTAssertTrue(rig.up()); rig.drain()
+        XCTAssertEqual(rig.captures, 1)
+        XCTAssertEqual(rig.stops, 1)
+        XCTAssertTrue(practice.isActive)
+    }
+
     func testMouseKeyboardAndHandsFreeActualFinalizationUseRealWhisperFactory() async throws {
         for source in 0..<3 {
             let rig = try MouseRig(); try recordWave4BFixture(rig.root, "created")

@@ -392,6 +392,7 @@ struct OnboardingView: View {
 
     private func stopTryout() {
         guard recording else { return }
+        model.onPracticeEnd()
         recording = false; shortcutHeld = false
         transcribing = true
         model.onTryoutStop { text in
@@ -402,6 +403,7 @@ struct OnboardingView: View {
 
     /// The window can close mid-recording; the mic must not stay open for it.
     private func endTryout() {
+        model.onPracticeEnd()
         shortcutHeld = false
         guard recording || transcribing else { return }
         recording = false; transcribing = false

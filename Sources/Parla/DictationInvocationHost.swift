@@ -118,10 +118,9 @@ import ParlaCore
         return true
     }
 
-    /// Own a mouse hold only through the reducer's real captureAccepted effect.
-    /// Native consumption alone is never capture authority. A queued down is
-    /// refused after another source, exclusion lease or suspension intervened.
-    @discardableResult func mouseDown(_ press: MousePress, prepare: () -> DictationSession.Event?, secureRefused: () -> Void) -> Bool {
+    /// A queued down, including a practice press, is refused after another
+    /// source, exclusion lease or suspension intervened.
+    func allowsMouseDown(_ press: MousePress) -> Bool {
         if let reason = ordinaryBusyReason() { busyFeedback(reason); return false }
         guard press.isValid, press.inputEpoch == inputAuthority.snapshot.epoch,
               press.admissionRevision == captureAdmission.revision,
@@ -129,9 +128,13 @@ import ParlaCore
               !HotkeyMonitor.suspended, captureAdmission.allowsKeyboard, keyboardAllowed(), !tryoutActive else { return false }
         switch machine.state {
         case .starting(let session), .recording(let session):
-            guard session.delivery == .resultOnly else { return false }
-        default: break
+            return session.delivery == .resultOnly
+        default: return true
         }
+    }
+    /// Own a mouse hold only through the reducer's real captureAccepted effect.
+    @discardableResult func mouseDown(_ press: MousePress, prepare: () -> DictationSession.Event?, secureRefused: () -> Void) -> Bool {
+        guard allowsMouseDown(press) else { return false }
         invalidateCanceledCapture()
         guard !secure() else { secureRefusal(secureRefused); press.invalidate(); return false }
         guard let event = prepare(), press.isValid else { press.invalidate(); return false }

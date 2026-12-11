@@ -242,6 +242,7 @@ final class HubModel: ObservableObject {
     /// Set by the try-out step while it is shown; AppDelegate also needs the
     /// Hub window to be key before push-to-talk goes to the try-out.
     var practiceArmed = false
+    var onPracticeEnd: () -> Void = {}
     let practiceEdges = PassthroughSubject<ShortcutPractice.Action, Never>()
 
     // The editable draft's base survives unrelated store.load() calls.

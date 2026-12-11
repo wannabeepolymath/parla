@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class ShortcutPracticeTests: XCTestCase {
     private var active = true
+    private let session = DictationSession()
     private var tryout: [ShortcutPractice.Action] = []
     private var dictation: [HotkeyMonitor.Edge] = []
     private var monitor: HotkeyMonitor!
@@ -14,7 +15,7 @@ final class ShortcutPracticeTests: XCTestCase {
 
     override func setUp() {
         active = true; tryout = []; dictation = []
-        practice = ShortcutPractice(active: { [unowned self] in active }, send: { [unowned self] in tryout.append($0) })
+        practice = ShortcutPractice(session: session, active: { [unowned self] in active }, send: { [unowned self] in tryout.append($0) })
         monitor = HotkeyMonitor(store: SettingsStore(url: URL(fileURLWithPath: "/dev/null/parla-tests"), credentials: testCredentialStore()))
         monitor.keyIsPhysicallyDown = { _ in false }
         // Same dispatch as AppDelegate's onEdge: practice first, dictation only if it declines.
@@ -71,6 +72,37 @@ final class ShortcutPracticeTests: XCTestCase {
         fn(false, at: 0.6); fn(true, at: 2)
         XCTAssertEqual(tryout, [.start, .stop])
         XCTAssertEqual(dictation, [])
+    }
+
+    func testLeavingLatchedPracticeReleasesTypingAndNextPress() {
+        fn(true, at: 0)
+        XCTAssertTrue(monitor.keyDown(keyCode: 49, modifiers: [.fn], at: 0.5))
+        fn(false, at: 0.6)
+        active = false
+        practice.reset(monitor)
+        XCTAssertFalse(practice.route(.pasteLast))
+        XCTAssertFalse(monitor.keyDown(keyCode: 49, at: 1))
+        XCTAssertFalse(monitor.keyDown(keyCode: 36, at: 1.1))
+        fn(true, at: 2); fn(false, at: 3)
+        XCTAssertEqual(dictation, [.down(command: false), .up(short: false)])
+    }
+
+    func testOpeningPracticeDuringHandsFreeLeavesStopAndEscapeWithDictation() {
+        for cancel in [false, true] {
+            active = false; dictation = []
+            fn(true, at: 0)
+            XCTAssertTrue(monitor.keyDown(keyCode: 49, modifiers: [.fn], at: 0.5))
+            fn(false, at: 0.6)
+            _ = session.handle(.startDictation(settings: Settings(), cleanupConfigured: false, live: false))
+            _ = session.handle(.recorderStarted(gen: session.gen))
+            active = true
+            practice.reset(monitor)
+            if cancel { XCTAssertTrue(monitor.keyDown(keyCode: 53, at: 1)) }
+            else { fn(true, at: 1); fn(false, at: 2) }
+            XCTAssertEqual(dictation, [.down(command: false), .handsFree, cancel ? .cancel : .up(short: false)])
+            XCTAssertTrue(tryout.isEmpty)
+            _ = session.handle(.cancelRequested(silent: true))
+        }
     }
 
     func testOtherShortcutsAreHeldBackWhilePracticeIsShown() {

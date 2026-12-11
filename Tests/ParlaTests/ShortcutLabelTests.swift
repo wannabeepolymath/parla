@@ -195,6 +195,20 @@ final class ShortcutLabelTests: XCTestCase {
         XCTAssertEqual(saves, 0)
     }
 
+    @MainActor func testPracticeChecksOnlyAnExistingArmedHubBeforeReadingItsWindow() {
+        let state = HubBootstrapState(shortcutLabels: labels)
+        var keyChecks = 0
+        let practice = ShortcutPractice(session: DictationSession(), hub: state, isKey: { keyChecks += 1; return true })
+        XCTAssertFalse(practice.route(.down(command: false)))
+        XCTAssertNil(state.existingHub)
+        state.attach(hub)
+        XCTAssertFalse(practice.route(.down(command: false)))
+        XCTAssertEqual(keyChecks, 0)
+        hub.practiceArmed = true
+        XCTAssertTrue(practice.route(.down(command: false)))
+        XCTAssertEqual(keyChecks, 1)
+    }
+
     func testProductionLazyHubCompositionUsesOneLabelsOwnerAndCachesTapWithoutConstruction() throws {
         let state = HubBootstrapState(shortcutLabels: labels)
         var constructed = 0
