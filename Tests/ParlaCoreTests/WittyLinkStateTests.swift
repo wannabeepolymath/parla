@@ -16,6 +16,7 @@ final class WittyLinkStateTests: XCTestCase {
         check(.speculativePreview(.draft("draft words", englishOnly: true)), "preview", "draft words")
         check(.speculativePreview(.status(.limitReached)), "preview", RecognitionPreviewStatus.limitReached.message)
         check(.transcribing, "transcribing")
+        check(.progress("Mic stopped"), "notice", "Mic stopped")
         check(.polishing, "polishing")
         check(.done, "done")
         check(.savedToHistory, "savedToHistory")

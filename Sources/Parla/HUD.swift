@@ -222,7 +222,7 @@ final class HUD: @unchecked Sendable {
     /// Dictation still running: Witty holds these until the next state.
     private static func inProgress(_ state: State) -> Bool {
         switch state {
-        case .listening, .handsFree, .preview, .speculativePreview, .transcribing, .polishing: return true
+        case .listening, .handsFree, .preview, .speculativePreview, .transcribing, .polishing, .progress: return true
         default: return false
         }
     }
@@ -400,12 +400,19 @@ final class HUD: @unchecked Sendable {
 
     /// The last state shown since the HUD settled; nil once idle.
     private(set) var shown: State?
-    func show(_ state: State, copyText: String? = nil) {
-        show(state, action: copyText.map(NoticeAction.copy))
+    func show(_ state: State, copyText: String? = nil, captureEnd: AudioRecorder.EndReason? = nil) {
+        show(state, action: copyText.map(NoticeAction.copy), captureEnd: captureEnd)
     }
 
-    private func show(_ state: State, action: NoticeAction?) {
-        if action != nil, secure() { settle(); return }
+    private func show(_ state: State, action: NoticeAction?, captureEnd: AudioRecorder.EndReason? = nil) {
+        if let action, secure() {
+            switch action {
+            case .copy: show(state == .noTextField ? .discardedNoField : state, captureEnd: captureEnd)
+            case .spelling: settle()
+            }
+            return
+        }
+        let state = state.reportingCaptureEnd(captureEnd)
         shown = state
         clearActions(notify: true)
         hideItem?.cancel()
@@ -477,7 +484,7 @@ final class HUD: @unchecked Sendable {
             label.lineBreakMode = .byTruncatingTail
         }
         switch state {
-        case .listening, .handsFree, .transcribing, .polishing, .speculativePreview: showingToast = false
+        case .listening, .handsFree, .transcribing, .polishing, .speculativePreview, .progress: showingToast = false
         default: showingToast = true
         }
         switch state {
@@ -541,13 +548,16 @@ final class HUD: @unchecked Sendable {
         case .error(let msg):
             showSphere(false)
             label.stringValue = "⚠️ \(msg)"
-            panel.orderFrontRegardless()
+            if state == .discardedNoField {
+                // Keep “text discarded” visible at the end of the message.
+                showActionPanel(width: ceil(label.intrinsicContentSize.width) + 32, height: Self.activePillFrame.height)
+            } else { panel.orderFrontRegardless() }
             scheduleHide()
-        case .notice(let msg):
+        case .notice(let msg), .progress(let msg):
             showSphere(false)
             label.stringValue = msg
             panel.orderFrontRegardless()
-            scheduleHide()
+            if showingToast { scheduleHide() }
         }
     }
 

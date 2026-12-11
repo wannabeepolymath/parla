@@ -6,8 +6,15 @@ extension HUDState {
     /// Show the interruption as soon as the mic stops and keep it readable
     /// through a fast paste. Errors and actionable feedback take precedence.
     func reportingCaptureEnd(_ reason: AudioRecorder.EndReason?) -> Self {
-        guard reason == .stalled, self == .transcribing || self == .done else { return self }
-        return .notice("Mic stopped — kept the first part")
+        guard reason == .stalled else { return self }
+        let message = "Mic stopped — kept the first part"
+        switch self {
+        case .transcribing, .polishing: return .progress(message)
+        case .done: return .notice(message)
+        case .savedToHistory, .cleanedInHistory: return .notice("Mic stopped · In History")
+        case .noTextField: return .notice("Mic stopped · No field")
+        default: return self
+        }
     }
 }
 
@@ -84,6 +91,11 @@ extension AppDelegate {
         }
         canceledCaptureDeadlines.removeAll()
         MainActor.assumeIsolated { invocation.synchronizeInput() }
+    }
+
+    private func showDictationHUD(_ state: HUDState, copyText: String? = nil) {
+        let summary = capturedGeneration == session.gen ? capturedSummary : captureSummaries[session.gen]
+        hud.show(state, copyText: copyText, captureEnd: summary?.ended)
     }
 
     func perform(_ effect: DictationSession.Effect) {
@@ -296,6 +308,7 @@ extension AppDelegate {
         case let .transcribeCommand(s):
             let destination = selectionDestinations.removeValue(forKey: s.gen)
             let samples = takeCaptured()
+            captureSummaries[s.gen] = capturedSummary
             processTask = enqueueOperation(s) {
                 await self.transform(s, samples: samples, destination: destination)
             }
@@ -357,7 +370,7 @@ extension AppDelegate {
                 // AX can't prove the field still ends with our text — leave it
                 // alone; history retains the result when enabled.
                 NSLog("Parla replace: unverified, field left alone")
-                if let state = historySink.feedback(unverifiedHUD) { hud.show(state) }
+                if let state = historySink.feedback(unverifiedHUD) { showDictationHUD(state) }
                 return
             }
             // One atomic AX value write over the tail, read-back verified inside
@@ -376,7 +389,7 @@ extension AppDelegate {
                 NSLog("Parla replace: atomic ax swap (erase %d)", erase)
             case .unverified:
                 NSLog("Parla replace: ax write unconfirmed, field left alone (erase %d)", erase)
-                if let state = historySink.feedback(unverifiedHUD) { hud.show(state) }
+                if let state = historySink.feedback(unverifiedHUD) { showDictationHUD(state) }
                 return
             case .unavailable:
                 NSLog("Parla replace: ax-verified tail swap (erase %d)", erase)
@@ -384,7 +397,7 @@ extension AppDelegate {
                 Inserter.typeUnicode(append, diagnostics: diagnostic)
             }
             if verifiedHUD == .done { cleanupFailures = nil } // cleanup replaced already-typed text
-            hud.show(verifiedHUD)
+            showDictationHUD(verifiedHUD)
             CorrectionWatcher.shared.arm(inserted: String(expect.dropLast(erase)) + append,
                                          dictionary: store.load().dictionary)
 
@@ -392,7 +405,7 @@ extension AppDelegate {
 
         case let .offerCopy(text, generation):
             guard generation == session.gen else { return }
-            hud.show(historySink.undeliveredFeedback, copyText: text)
+            showDictationHUD(historySink.undeliveredFeedback, copyText: text)
         case let .hud(state):
             if case .rawFallback(let reason) = state {
                 cleanupFailures = (reason, cleanupFailures?.reason == reason ? cleanupFailures!.count + 1 : 1)
@@ -403,8 +416,7 @@ extension AppDelegate {
                 hud.show(.error(failure))
                 insertionFailure = nil
             } else if let state = historySink.feedback(state) {
-                let summary = capturedGeneration == session.gen ? capturedSummary : captureSummaries[session.gen]
-                hud.show(state.reportingCaptureEnd(summary?.ended))
+                showDictationHUD(state)
             }
         case let .secureRefusal(passwordField):
             canceledCaptureUndo.invalidate()
@@ -428,7 +440,7 @@ extension AppDelegate {
         // MARK: - Records
 
         case .appendTransformHistory, .appendHistory:
-            if let feedback = historySink.record(effect, insertionFailed: insertionFailure != nil) { hud.show(feedback) }
+            if let feedback = historySink.record(effect, insertionFailed: insertionFailure != nil) { showDictationHUD(feedback) }
         case let .log(line): NSLog("%@", line)
         case let .trace(s): stamp(s)
         case .flushTrace: Trace.flush()
@@ -442,6 +454,7 @@ extension AppDelegate {
             self.recognitionHandles[s.gen] = nil
             self.recognitionErrors[s.gen] = nil
             await MainActor.run {
+                self.captureSummaries[s.gen] = nil
                 self.localCleanupAdmission.exited(s.operation)
                 self.operationAudio[s.operation.id] = nil
                 self.send(.operationFinished(s.operation))

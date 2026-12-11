@@ -70,15 +70,40 @@ final class HUDWittyForwardingTests: XCTestCase {
 
     func testStallNoticeSurvivesAFastPasteAndFitsTheLocalPill() throws {
         let message = "Mic stopped — kept the first part"
-        hud.show(HUDState.transcribing.reportingCaptureEnd(.stalled))
+        var delays: [TimeInterval] = []
+        hud.schedule = { delay, _ in delays.append(delay) }
+        hud.show(.transcribing, captureEnd: .stalled)
         XCTAssertEqual(sent, [.state("notice", text: message)])
+        XCTAssertTrue(delays.isEmpty)
         draws = false
-        hud.show(HUDState.done.reportingCaptureEnd(.stalled))
+        hud.wittyReleasedNotch()
+        hud.dismiss()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(delays.isEmpty)
+        hud.show(.polishing, captureEnd: .stalled)
+        XCTAssertTrue(delays.isEmpty)
+        hud.show(.done, captureEnd: .stalled)
+        XCTAssertEqual(delays, [1.2])
         let pill = try XCTUnwrap(panel.contentView?.subviews.first { $0 is DraggablePill })
         let label = try XCTUnwrap(pill.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == message })
         XCTAssertLessThanOrEqual(label.intrinsicContentSize.width, label.frame.width)
         XCTAssertEqual(HUDState.error("Paste failed").reportingCaptureEnd(.stalled), .error("Paste failed"))
         XCTAssertEqual(HUDState.done.reportingCaptureEnd(nil), .done)
+    }
+
+    func testStalledCopyReportsWhereThePrefixLandedAndKeepsTheActionLocal() throws {
+        for state in [HUDState.notice("No text field"), .savedToHistory] {
+            hud.show(state, copyText: "prefix", captureEnd: .stalled)
+            guard case .notice(let message) = hud.shown else { return XCTFail("Missing interruption notice") }
+            XCTAssertTrue(message.contains("Mic stopped"))
+            XCTAssertTrue(message.localizedCaseInsensitiveContains(state == .savedToHistory ? "history" : "field"))
+            let pill = try XCTUnwrap(panel.contentView?.subviews.first { $0 is DraggablePill })
+            let label = try XCTUnwrap(pill.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == message })
+            XCTAssertLessThanOrEqual(label.intrinsicContentSize.width, label.frame.width)
+            try copyButton().performClick(nil)
+        }
+        XCTAssertEqual(copies, ["prefix", "prefix"])
+        XCTAssertFalse(sent.contains { if case .state(_, let text) = $0 { return text != nil }; return false })
     }
 
     func testToastDrawnByWittyEndsWithIdle() {
@@ -308,6 +333,20 @@ final class HUDWittyForwardingTests: XCTestCase {
         XCTAssertTrue(copies.isEmpty)
     }
 
+    func testSecureCopyFallbackFitsThePillWithoutDisplayingAnAction() throws {
+        draws = false; secure = true
+        hud.show(.noTextField, copyText: "private", captureEnd: .stalled)
+        XCTAssertEqual(hud.shown, .discardedNoField)
+        let pill = try XCTUnwrap(panel.contentView?.subviews.first { $0 is DraggablePill })
+        let label = try XCTUnwrap(pill.subviews.compactMap { $0 as? NSTextField }.first { !$0.isHidden })
+        XCTAssertTrue(label.stringValue.contains("text discarded"))
+        XCTAssertLessThanOrEqual(label.intrinsicContentSize.width, label.frame.width)
+        XCTAssertFalse(pill.subviews.contains { $0 is NSButton && !$0.isHidden })
+        XCTAssertTrue(copies.isEmpty)
+        hud.show(.done)
+        XCTAssertEqual(pill.frame.width, 260)
+    }
+
     func testUndeliveredCopyClearsForNextCaptureDismissalAndSecureFocus() throws {
         for clear in [{ self.hud.clearActionNotice() }, { self.hud.dismiss() }, { self.secure = true }] {
             hud.show(.notice("No text field"), copyText: "private")
@@ -318,6 +357,10 @@ final class HUDWittyForwardingTests: XCTestCase {
             XCTAssertNil(hud.shown)
         }
         hud.show(.notice("No text field"), copyText: "still secure")
-        XCTAssertNil(hud.shown)
+        XCTAssertEqual(hud.shown, .error("No text field and History is off — text discarded"))
+        hud.show(.savedToHistory, copyText: "also secure")
+        XCTAssertEqual(hud.shown, .savedToHistory)
+        XCTAssertTrue(copies.isEmpty)
+        XCTAssertFalse(panel.isVisible)
     }
 }

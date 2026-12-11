@@ -15,6 +15,6 @@ public func linkState(for state: HUDState) -> (s: String, text: String?)? {
     case .rawFallback(let reason): return ("rawFallback", reason)
     case .cancelled: return ("cancelled", nil)
     case .error(let message): return ("error", message)
-    case .notice(let message): return ("notice", message)
+    case .notice(let message), .progress(let message): return ("notice", message)
     }
 }

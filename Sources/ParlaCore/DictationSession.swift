@@ -16,6 +16,7 @@ public enum HUDState: Equatable, Sendable {
     case speculativePreview(RecognitionPreviewUpdate)
     case transcribing   // fn-up → raw text landing (fast, on-device)
     case polishing      // LLM cleanup in flight; final text has not necessarily landed
+    case progress(String) // stays visible until the next state
     case done
     case savedToHistory   // nothing landed in a field; transcript lives in history
     case cleanedInHistory // swap unverifiable; cleaned text only in history
