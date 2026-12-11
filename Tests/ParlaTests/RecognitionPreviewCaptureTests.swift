@@ -213,6 +213,9 @@ final class RecognitionPreviewCaptureTests: XCTestCase {
     }
     @MainActor func testPreviewDetectedLanguageDoesNotSeedFreshFinalAndNoDraftPromptFeedback() async throws {
         let c = try Capture(preview: "large-v3-turbo-q5_0", final: "large-v3-turbo-q5_0")
+        var settings = c.store.load()
+        settings.language = nil
+        try c.store.save(settings)
         c.native.detectedLanguage = "hi"
         try c.start(); c.enqueuePreview(); await c.chain?.value
         c.enqueueFinal(); await c.chain?.value
@@ -451,17 +454,19 @@ final class RecognitionPreviewCaptureTests: XCTestCase {
         XCTAssertEqual(c.entries, [.stash])
     }
     @MainActor func testStartProfileFreezesAutoDictionaryAndFinalDespiteLaterSavedSettings() async throws {
-        let c = try Capture(final: "large-v3-turbo-q5_0")
+        let c = try Capture(preview: "base", final: "large-v3-turbo-q5_0")
+        let preview = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))
+        let final = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: "ggml-small.en-q5_1.bin"))
         var saved = c.store.load(), profile = DictationProfile()
         profile.name = "Start"; profile.target = "start.app"; profile.language = "auto"
-        profile.whisperModelPath = ModelCatalog.path(for: ModelCatalog.all[1]); profile.dictionary = ["Profile"]
+        profile.whisperModelPath = ModelCatalog.path(for: final); profile.dictionary = ["Profile"]
         saved.profiles = [profile]; saved.language = "hi"; try c.store.save(saved)
         try c.start(destination: .init(bundleID: "start.app"))
         c.enqueuePreview(); await c.chain?.value
         saved.language = "es"; saved.dictionary = ["Later"]
         saved.whisperModelPath = "/custom/new.bin"; try c.store.save(saved)
         c.enqueueFinal(); await c.chain?.value
-        XCTAssertEqual(c.native.paths, [ModelCatalog.path(for: ModelCatalog.all[0]), ModelCatalog.path(for: ModelCatalog.all[1])])
+        XCTAssertEqual(c.native.paths, [ModelCatalog.path(for: preview), ModelCatalog.path(for: final)])
         XCTAssertEqual(c.native.calls.map(\.prompt), ["Profile, FrozenDictionary", "Profile, FrozenDictionary"])
         XCTAssertEqual(c.native.calls.map(\.language), ["en", "en"])
         XCTAssertNil(c.session.recognition.language)

@@ -111,7 +111,7 @@ import XCTest
             let scope = try XCTUnwrap(try r.record().prepared)
             let factory = r.factory()
             for filter in [Optional<String>.none] + ParakeetWire.filters.map(Optional.some) {
-                var effective = hub.store.load(); effective.recognitionEngine = .parakeet; effective.parakeetLanguageFilter = filter
+                var effective = hub.store.load(); effective.recognitionEngine = .parakeet; effective.language = filter
                 let request = RecognitionRequest(settings: effective)
                 XCTAssertNil(r.owner.cachedRefusal(for: request))
                 var handle: RecognitionHandle? = try await RecognitionAcquisition.acquire(request: request, resident: nil, factory: factory)
@@ -257,7 +257,7 @@ import XCTest
             XCTAssertEqual(effective.parakeetModelID, ParakeetWire.model)
         }
         settings.recognitionEngine = .parakeet; settings.profiles[0].recognitionEngine = nil; settings.profiles[0].language = "en"
-        XCTAssertEqual(RecognitionRequest(settings: ProfileResolver.resolve(settings, at: .init(bundleID: app.target)).settings).selection, .invalid)
+        XCTAssertEqual(RecognitionRequest(settings: ProfileResolver.resolve(settings, at: .init(bundleID: app.target)).settings).selection, .parakeet(model: ParakeetWire.model, filter: "en"))
         settings.recognitionEngine = .whisper
         XCTAssertEqual(session.recognition.selection, .parakeet(model: ParakeetWire.model, filter: "fr"), "Later output settings cannot change ASR")
     }
@@ -543,11 +543,11 @@ import XCTest
         let hub = try r.hub(); ParakeetAudioEntry.reconcile(r.settings, valid: true, owner: r.owner); await r.wait()
         hub.settings.recognitionEngine = .parakeet; hub.flushPendingSave()
         for filter in [Optional<String>.none] + ParakeetWire.filters.sorted().map(Optional.some) {
-            hub.settings.parakeetLanguageFilter = filter; hub.flushPendingSave()
-            XCTAssertEqual(hub.store.load().parakeetLanguageFilter, filter)
+            hub.settings.language = filter; hub.flushPendingSave()
+            XCTAssertEqual(hub.store.load().language, filter)
             XCTAssertEqual(hub.parakeetTarget(.global)?.selection, .parakeet(model: ParakeetWire.model, filter: filter))
         }
-        hub.settings.parakeetLanguageFilter = "pl"; hub.flushPendingSave()
+        hub.settings.language = "pl"; hub.flushPendingSave()
         var profile = DictationProfile(); profile.name = "PRIVATE_FIXED_DOMAIN"; profile.target = "com.g2b.saved"
         XCTAssertTrue(hub.saveProfile(profile)); hub.flushPendingSave()
         for model in [Optional<String>.none, ParakeetWire.model] {

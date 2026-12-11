@@ -1015,9 +1015,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             catch { hud.show(.error("Choose a preset in Rewrite Presets first")); return nil }
         }
         let refusal = MainActor.assumeIsolated {
-            ParakeetAudioEntry.physical(settings, destination: destination, owner: parakeetPreparation)
+            ParakeetAudioEntry.physical(settings, destination: destination, owner: parakeetPreparation, command: command)
         }
-        if let refusal { hud.show(.error(refusal.message)); return nil }
+        if let refusal { hud.show(.error(refusal)); return nil }
         // Keep recognition and profile values frozen while carrying migration's
         // credential fields. A refused ASR entry never reaches this boundary.
         MainActor.assumeIsolated { appleSpeechPreparation.deliberateEntry() }
@@ -1161,7 +1161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                           epoch == self.hubModel.modelSelectionEpoch, request == RecognitionRequest(settings: self.store.load()) else { return }
                     self.lastGoodModelPath = nil; self.residentRecognition = nil; self.modelReady = false
                     self.hubModel.observedRecognition = nil; self.hubModel.modelLoaded = false
-                    self.hud.show(.error("Speech model unavailable — check General")); self.showIdle()
+                    self.hud.show(.error((error as? DictationLanguageRefusal)?.description ?? "Speech model unavailable — check General"))
+                    self.showIdle()
                 }
             }
         })

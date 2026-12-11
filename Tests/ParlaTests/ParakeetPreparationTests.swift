@@ -206,7 +206,8 @@ final class G2aBottoms: @unchecked Sendable {
         }
         self.binary = binary
         product = .init(protocolVersion: 1, adapterRevision: 1, sdk: ParakeetWire.sdk, helperSHA256: ParakeetDataRelease.sha256(binary), sourceSHA256: String(repeating: "d", count: 64), resources: ["Contents/Resources/fixture": ParakeetDataRelease.sha256(resource)], team: "TESTTEAM123")
-        var settings = Settings(); settings.recognitionEngine = .parakeet; settings.parakeetLanguageFilter = "pl"
+        var settings = Settings(); settings.recognitionEngine = .parakeet; settings.language = "pl"
+        settings.whisperModelPath = "/synthetic/ggml-base.bin" // The fixture also switches back to Whisper.
         self.settings = settings
     }
     func cleanup() { XCTAssertFalse(owner.hasWork); try? FileManager.default.removeItem(at: root) }

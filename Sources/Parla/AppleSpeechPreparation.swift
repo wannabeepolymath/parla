@@ -82,7 +82,11 @@ struct AppleSpeechSnapshot: Equatable {
     func configure(_ settings: Settings, valid: Bool = true) {
         settingsValid = valid
         var next = Set<String>()
-        if settings.recognitionEngine == .appleSpeech, let locale = settings.appleSpeechLocale { next.insert(locale) }
+        let selected: String?
+        if case .appleSpeech(let locale) = RecognitionRequest(settings: settings).selection {
+            selected = locale
+            next.insert(locale)
+        } else { selected = nil }
         for profile in settings.profiles where profile.enabled {
             var globals = settings; globals.profiles = [profile]
             let resolved = ProfileResolver.resolve(globals, at: ProfileDestination(bundleID: profile.targetKind == .app ? profile.target : "com.apple.Safari", browserURL: profile.targetKind == .host ? "https://" + profile.target : nil))
@@ -90,7 +94,6 @@ struct AppleSpeechSnapshot: Equatable {
         }
         let changedReferences = references != next || configuredEngine != settings.recognitionEngine
         references = next; configuredEngine = settings.recognitionEngine
-        let selected: String? = settings.recognitionEngine == .appleSpeech ? settings.appleSpeechLocale : nil
         if target != selected || changedReferences || !valid {
             epoch = UUID(); target = selected; cancel(); latestCheck = nil
             if worker == nil { snapshot = AppleSpeechSnapshot(locale: selected, refusal: valid ? nil : .configuration) }

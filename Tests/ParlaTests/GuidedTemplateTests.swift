@@ -167,11 +167,11 @@ final class GuidedTemplateConnectedTests: XCTestCase {
             let apple = AppleOwnerRig()
             switch mode {
             case 0: saved.recognitionEngine = .invalid
-            case 1: saved.recognitionEngine = .appleSpeech; saved.appleSpeechLocale = nil
+            case 1: saved.recognitionEngine = .appleSpeech; saved.appleSpeechLocale = "auto"
             case 2: saved.recognitionEngine = .parakeet; saved.parakeetModelID = "unsupported-synthetic"
             default:
                 apple.nilRequest = true; apple.configure(); await apple.wait(); await apple.prepare()
-                saved.recognitionEngine = .appleSpeech; saved.appleSpeechLocale = "en-US"
+                saved.recognitionEngine = .appleSpeech; saved.appleSpeechLocale = "en-US"; saved.language = "en"
                 let request = RecognitionRequest(settings:saved)
                 XCTAssertNil(apple.owner.cachedRefusal(for:request,deliberate:true))
                 XCTAssertTrue(apple.owner.reserveRestart())

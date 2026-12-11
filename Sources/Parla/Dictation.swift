@@ -278,7 +278,9 @@ extension AppDelegate {
                     }
                 } catch {
                     guard !s.operation.shouldAbort else { return }
-                    let message = (error as? ParakeetInstallationRefusal)?.message ?? (error as? AppleSpeechRefusal)?.message ?? (error as? PreparationRefusal)?.description ?? "Speech model unavailable — check General"
+                    let message = (error as? DictationLanguageRefusal)?.description
+                        ?? (error as? ParakeetInstallationRefusal)?.message ?? (error as? AppleSpeechRefusal)?.message
+                        ?? (error as? PreparationRefusal)?.description ?? "Speech model unavailable — check General"
                     self.recognitionErrors[s.gen] = message
                     await MainActor.run {
                         if s.recognition.selection.engine == .whisper { self.nativePreparation.refresh() }
@@ -536,7 +538,8 @@ extension AppDelegate {
                         self.hubModel.observedRecognition = (handle.request.selection, handle.client.capabilities)
                     }
                 } catch {
-                    recognitionErrors[s.gen] = (error as? PreparationRefusal)?.description ?? "Speech model unavailable — check General"
+                    recognitionErrors[s.gen] = (error as? DictationLanguageRefusal)?.description
+                        ?? (error as? PreparationRefusal)?.description ?? "Speech model unavailable — check General"
                 }
             }
             guard let handle = recognitionHandles[s.gen] else {

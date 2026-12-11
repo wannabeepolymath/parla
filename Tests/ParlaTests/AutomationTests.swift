@@ -595,7 +595,7 @@ final class AutomationTests: XCTestCase {
         let start = try await rig.start(), session = try XCTUnwrap(rig.accepted)
         rig.settings.whisperModelPath = "/inert/different-model.bin"; rig.settings.language = "hi"
         rig.settings.outputMode = .selectedPreset; rig.settings.replacements = [.init(source: "raw", replacement: "changed")]
-        XCTAssertEqual(session.recognition.modelPath, "/inert/verified-model.bin"); XCTAssertNil(session.recognition.language)
+        XCTAssertEqual(session.recognition.modelPath, "/inert/verified-model.bin"); XCTAssertEqual(session.recognition.language, "en")
         rig.send(.stopRequested); let task = rig.run(session); await task.value
         let original = try await rig.broker.stop(sessionID: start.sessionID).get()
         XCTAssertEqual(original.text, "raw dictated text")

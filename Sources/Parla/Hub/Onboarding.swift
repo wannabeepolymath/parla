@@ -430,6 +430,7 @@ extension AppDelegate {
         let request = RecognitionRequest(settings: store.load())
         let refusal: String? = MainActor.assumeIsolated {
             guard store.lastError == nil, !invocation.secureEvidence() else { return "Can't start right now. Check your settings and try again." }
+            if let refusal = request.languageRefusal { return refusal.description }
             return ParakeetAudioEntry.tryout(request, owner: parakeetPreparation, otherEngine: {
                 appleSpeechPreparation.deliberateEntry()
                 if request.selection.engine == .invalid { return "Choose a speech engine in General." }

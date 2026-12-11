@@ -20,7 +20,7 @@ private final class AsyncOriginClient: RecognitionClient {
 
 final class AsyncRecognitionOriginTests: XCTestCase {
     private var settings: Settings {
-        var settings = Settings(); settings.whisperModelPath = "/owned/ggml-base.en.bin"
+        var settings = Settings(); settings.whisperModelPath = "/owned/ggml-base.bin"
         settings.language = "hi"; settings.dictionary = ["Frozen"]; settings.canceledCaptureUndoEnabled = true
         return settings
     }

@@ -133,7 +133,7 @@ extension MeetingRecognitionExecutionTests {
         XCTAssertEqual(a.artifact,.systemUnknown);XCTAssertEqual(a.language,"fr-FR");XCTAssertEqual(a.systemScope,"");XCTAssertEqual(a.verification,"")
         var appleRequest = Settings();appleRequest.whisperModelPath = "/virtual/model";appleRequest.recognitionEngine = .appleSpeech;appleRequest.appleSpeechLocale = "en-US";appleRequest.language = "fr"
         let requestedApple = try MeetingRecognitionExecution.requestedProvenance(request:.init(settings:appleRequest),id:UUID(),generation:1)
-        XCTAssertEqual(requestedApple.engine,.appleSpeech);XCTAssertEqual(requestedApple.language,"en-US");XCTAssertEqual(requestedApple.artifact,.unknown);XCTAssertEqual(requestedApple.systemScope,"")
+        XCTAssertEqual(requestedApple.engine,.appleSpeech);XCTAssertEqual(requestedApple.language,"fr_FR");XCTAssertEqual(requestedApple.artifact,.unknown);XCTAssertEqual(requestedApple.systemScope,"")
         for invalid in [
             RecognitionIdentity(engine:.whisper,selection:.whisper(localPath:"/v"),artifact:.admittedCatalog(id:"x",expectedSHA256:"invalid",expectedBytes:1),generation:nil,runtime:nil,unknownRevisionScope:nil),
             RecognitionIdentity(engine:.whisper,selection:.whisper(localPath:"/v"),artifact:.customRevisionUnknown,generation:nil,runtime:.init(nativeVersion:"x",buildScope:"",compute:.init(defaultsRevision:-1)),unknownRevisionScope:nil),

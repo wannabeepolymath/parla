@@ -339,10 +339,12 @@ import ParlaCore
     }
     /// Called after physical focus/output guards, before credentials or recorder.
     static func physical(_ settings: Settings, destination: ProfileDestination,
-                         owner: ParakeetPreparation) -> ParakeetInstallationRefusal? {
-        let request = RecognitionRequest(settings: ProfileResolver.resolve(settings, at: destination).settings)
+                         owner: ParakeetPreparation, command: Bool = false) -> String? {
+        let resolved = RecognitionRequest(settings: ProfileResolver.resolve(settings, at: destination).settings)
+        let request = command ? resolved.onDevice : resolved
+        if let reason = request.languageRefusal { return reason.description }
         deliberate(request, owner: owner)
-        return refusal(request, owner: owner)
+        return refusal(request, owner: owner)?.message
     }
     static func tryout(_ request: RecognitionRequest, owner: ParakeetPreparation,
                        otherEngine: () -> String?) -> String? {

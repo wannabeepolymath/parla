@@ -271,7 +271,7 @@ extension GuidedTemplateLifecycleTests {
     @MainActor func testT15ActualAppleAndParakeetFactoriesUseFreshFullRawTakeAndRetake() async throws {
         for apple in [true,false] {
             let r = try GuidedRig(); var s = try r.store.savedRetrySnapshot()
-            s.recognitionEngine = apple ? .appleSpeech : .parakeet; s.appleSpeechLocale = "en-US"
+            s.recognitionEngine = apple ? .appleSpeech : .parakeet; s.appleSpeechLocale = "en-US"; s.language = "en"
             try r.store.save(s)
             var constructors = 0, leases = 0, releases = 0
             var sessions:[GuidedSpeechSession] = [], children:[G2aChild] = []
@@ -310,7 +310,7 @@ extension GuidedTemplateLifecycleTests {
     }
     @MainActor func testT17AppleCollectorAndCancellationJoinHoldSessionUntilActualExit() async throws {
         let r = try GuidedRig(), session = GuidedSpeechSession(); session.hold = true; session.holdCancel = true
-        var s = try r.store.savedRetrySnapshot(); s.recognitionEngine = .appleSpeech; s.appleSpeechLocale = "en-US"; try r.store.save(s)
+        var s = try r.store.savedRetrySnapshot(); s.recognitionEngine = .appleSpeech; s.appleSpeechLocale = "en-US"; s.language = "en"; try r.store.save(s)
         var retired = 0
         r.factoryProvider = {var f = r.makeFactory(); f.appleBottom = .init(available:{},session:{_ in session})
             f.appleInstalledUse = {_,op in .init(operation:try XCTUnwrap(op),retirement:{retired += 1})}; return f}
@@ -325,7 +325,7 @@ extension GuidedTemplateLifecycleTests {
     @MainActor func testT17ParakeetTerminalIOExitAndPipeJoinAreSeparateFromPublication() async throws {
         let r = try GuidedRig(), product = GuidedParaProduct(), join = G2aLatch(), joined = G2aLatch()
         let child = G2aChild(holdExit:true,holdIO:true,join:join,joined:joined,text:"late terminal")
-        var s = try r.store.savedRetrySnapshot(); s.recognitionEngine = .parakeet; try r.store.save(s)
+        var s = try r.store.savedRetrySnapshot(); s.recognitionEngine = .parakeet; s.language = "en"; try r.store.save(s)
         var retired = 0
         r.factoryProvider = {var f = r.makeFactory(); f.parakeetTrust = product.trust
             f.parakeetPreparedUse = {_,_ in .init(directory:r.root.appendingPathComponent("synthetic-installation"),product:product.identity,osScope:"synthetic-os",release:{retired += 1})}
@@ -521,7 +521,7 @@ extension GuidedTemplateLifecycleTests {
         for acquiring in [false,true] {
             let r = try GuidedRig(), speech = GuidedSpeechSession(), watchdog = GuidedSpeechDeadline()
             let entered = RecognitionTestLatch(), release = RecognitionTestLatch()
-            var s = try r.store.savedRetrySnapshot(); s.recognitionEngine = .appleSpeech; s.appleSpeechLocale = "en-US"; try r.store.save(s)
+            var s = try r.store.savedRetrySnapshot(); s.recognitionEngine = .appleSpeech; s.appleSpeechLocale = "en-US"; s.language = "en"; try r.store.save(s)
             var retired = 0
             speech.hold = true; speech.holdCancel = true
             r.factoryProvider = {

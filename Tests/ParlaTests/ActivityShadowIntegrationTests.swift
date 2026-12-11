@@ -255,6 +255,7 @@ final class ActivityShadowIntegrationTests: XCTestCase {
     @MainActor func testFrozenProfileLanguageDictionaryAndOutputUseStartSettings() async throws {
         let c = try Capture(); c.deterministic()
         var settings = c.store.load(), profile = DictationProfile()
+        profile.whisperModelPath = ModelCatalog.path(for: try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename)))
         profile.name = "PRIVATE_PROFILE"; profile.target = "start.app"; profile.language = "hi"; profile.dictionary = ["ProfileWord"]
         settings.profiles = [profile]; try c.store.save(settings)
         c.start(destination: .init(bundleID: "start.app"))

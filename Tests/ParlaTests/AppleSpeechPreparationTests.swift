@@ -181,7 +181,7 @@ final class AppleOriginSession: AppleSpeechSession {
             await fulfillment(of: [rig.installationEntered], timeout: 3)
             let shutdown = XCTestExpectation(description: "shutdown drained")
             switch mode {
-            case "selection": rig.saved.appleSpeechLocale = "ja-JP"; rig.configure()
+            case "selection": rig.saved.language = "ja"; rig.saved.appleSpeechLocale = "ja-JP"; rig.configure()
             case "shutdown": rig.owner.beginShutdown(chain: { rig.chain }, reply: { _ in shutdown.fulfill() })
             case "deadline":
                 await fulfillment(of: [watchdogEntered], timeout: 3)

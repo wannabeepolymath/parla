@@ -41,7 +41,7 @@ final class RecognitionAcquisitionTests: XCTestCase {
         let probe = FoundationNativeProbe(), factory = probe.factory()
         var saved = settings("/custom/ggml-base.en.bin"); saved.language = "en"; saved.dictionary = ["Global"]
         var profile = DictationProfile(); profile.name = "start"; profile.target = "start.app"
-        profile.language = "auto"; profile.dictionary = ["Profile"]; profile.whisperModelPath = "/owned/ggml-small.en-q5_1.bin"
+        profile.language = "auto"; profile.dictionary = ["Profile"]; profile.whisperModelPath = "/owned/ggml-small-q5_1.bin"
         saved.profiles = [profile]
         let decoded = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(saved))
         XCTAssertEqual(decoded.whisperModelPath, saved.whisperModelPath)
@@ -52,13 +52,13 @@ final class RecognitionAcquisitionTests: XCTestCase {
         saved.whisperModelPath = "/new.bin"; saved.language = "es"; saved.dictionary = ["New"]
         recognitionAssertEqual(await handle.commandResult(samples: audio).text, "native original")
         XCTAssertEqual(probe.calls.last?.language, "en"); XCTAssertEqual(probe.calls.last?.prompt, "Profile, Global")
-        XCTAssertEqual(handle.request.modelPath, "/owned/ggml-small.en-q5_1.bin")
+        XCTAssertEqual(handle.request.modelPath, "/owned/ggml-small-q5_1.bin")
         XCTAssertEqual(session.settings.whisperModelPath, "/custom/ggml-base.en.bin")
         XCTAssertEqual(session.settings.dictionary, ["Global"])
     }
     func testSetupWarmupUsesNativeDefaultsFrozenLanguageAndNoManualPrompt() async throws {
         let native = FoundationNativeProbe()
-        var saved = settings(); saved.language = "hi"; saved.dictionary = ["ManualHint"]
+        var saved = settings("/owned/ggml-base.bin"); saved.language = "hi"; saved.dictionary = ["ManualHint"]
         let handle = try await RecognitionAcquisition.acquire(request: RecognitionRequest(settings: saved), resident: nil, factory: native.factory())
         let result = await handle.recognize([Float](repeating: 0, count: 16000), pass: .warmup)
         XCTAssertEqual(result.pass, .warmup)
@@ -110,7 +110,7 @@ final class RecognitionAcquisitionTests: XCTestCase {
     func testDictatedPresetAndSpokenCommandUseRealNativeFrozenRecognitionAndOutput() async throws {
         for command in [false, true] {
             let native = FoundationNativeProbe(), factory = native.factory(), provider = TransformClient()
-            var saved = settings(); saved.language = "hi"; saved.dictionary = ["Global"]
+            var saved = settings("/owned/ggml-base.bin"); saved.language = "hi"; saved.dictionary = ["Global"]
             let preset = TransformPreset(name: "Rewrite", instruction: "be concise")
             saved.transformPresets = [preset]; saved.selectedPresetID = preset.id
             saved.outputMode = command ? .cleanup : .selectedPreset
