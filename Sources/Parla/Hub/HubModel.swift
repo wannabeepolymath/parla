@@ -249,7 +249,8 @@ final class HubModel: ObservableObject {
     var settingsBase = Settings()
     private var activityShadowDraftTouched = false
     @Published var settings = Settings() { didSet {
-        if !loading, oldValue.cloudTranscription.baseURL != settings.cloudTranscription.baseURL {
+        if !loading, oldValue.cloudTranscription.baseURL != settings.cloudTranscription.baseURL
+            || oldValue.recognitionEngine != settings.recognitionEngine && settings.recognitionEngine == .cloud {
             cloudKeyDraft = ""; refreshCloudKeyStatus()
         }
         // Cloud is batch-only: live preview needs a local model, not "Same as dictation".
@@ -759,7 +760,8 @@ final class HubModel: ObservableObject {
         if store.lastError == nil { onPreparationSaved(settings) }
         else { onPreparationSaveFailed() }
         credentialDraft = ""; cloudKeyDraft = ""; cloudKeyMessage = nil
-        refreshCredentialStatus(); refreshCloudKeyStatus()
+        refreshCredentialStatus()
+        if settings.recognitionEngine == .cloud { refreshCloudKeyStatus() }
         loadError = store.lastError
         onCanceledCaptureConfigurationChanged(loadError == nil)
         // Valid disk state replaces the failed edit; there is no pending save to retry.
