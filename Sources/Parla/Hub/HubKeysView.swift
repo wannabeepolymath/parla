@@ -33,7 +33,7 @@ struct HubKeysView: View {
                 ForEach(Array(LinkProvider.allCases.enumerated()), id: \.element) { index, provider in
                     if index > 0 { HubDivider() }
                     KeyRow(provider: provider, status: statuses[provider] ?? .missing, shared: linked && sync.sharing,
-                           save: { change(provider, $0) }, remove: { change(provider, nil) })
+                           save: { change(provider, $0) }, remove: { _ = change(provider, nil) })
                 }
             }
             if let message { HubNote(message, warning: true) }
@@ -54,10 +54,11 @@ struct HubKeysView: View {
         statuses = Dictionary(uniqueKeysWithValues: LinkProvider.allCases.map { ($0, store.status($0.scope)) })
     }
 
-    private func change(_ provider: LinkProvider, _ key: String?) {
-        do { message = try model.changeCredential(scope: provider.scope, replacement: key) }
-        catch { message = (error as? CredentialFailure)?.description ?? "Couldn’t update the key. Try again." }
-        refresh()
+    /// False when the save failed, so the row keeps what was typed.
+    @discardableResult private func change(_ provider: LinkProvider, _ key: String?) -> Bool {
+        defer { refresh() }
+        do { message = try model.changeCredential(scope: provider.scope, replacement: key); return true }
+        catch { message = (error as? CredentialFailure)?.description ?? "Couldn’t update the key. Try again."; return false }
     }
 }
 
@@ -66,7 +67,8 @@ private struct KeyRow: View {
     let status: CredentialStatus
     /// Sharing is on with a linked Witty.
     let shared: Bool
-    let save: (String) -> Void
+    /// Returns false when the save failed.
+    let save: (String) -> Bool
     let remove: () -> Void
     @State private var draft = ""
     @State private var replacing = false
@@ -100,7 +102,8 @@ private struct KeyRow: View {
 
     private func commit() {
         guard !draft.isEmpty else { return }
-        save(draft); draft = ""; replacing = false
+        guard save(draft) else { return } // keep the typed key to retry
+        draft = ""; replacing = false
     }
 
     private var name: String { provider.name }
