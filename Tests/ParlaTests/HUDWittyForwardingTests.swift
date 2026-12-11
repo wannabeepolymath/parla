@@ -64,6 +64,16 @@ final class HUDWittyForwardingTests: XCTestCase {
         XCTAssertTrue(panel.isVisible)
     }
 
+    func testToastDrawnByWittyEndsWithIdle() {
+        hud.show(.error("Microphone unavailable"))
+        XCTAssertFalse(panel.isVisible)
+        let hidden = expectation(description: "toast hides")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { hidden.fulfill() }
+        wait(for: [hidden], timeout: 3)
+        XCTAssertEqual(sent, [.state("error", text: "Microphone unavailable"), .state("idle", text: nil)])
+        XCTAssertFalse(panel.isVisible)
+    }
+
     func testCanceledCaptureStillUsesPill() {
         hud.showCanceledCapture(.offer(UUID()))
         XCTAssertTrue(panel.isVisible)

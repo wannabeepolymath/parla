@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import Darwin
 @testable import ParlaCore
@@ -126,6 +127,44 @@ final class WittyLinkTests: XCTestCase {
         XCTAssertEqual(released, 1)
         XCTAssertFalse(link.wittyShowsNotch)
         XCTAssertFalse(link.isConnected)
+    }
+
+    /// Connects as Witty, sends `hello`, and holds the socket open until the returned closure runs.
+    private func connectWitty(hello: String) async -> () -> Void {
+        let path = self.path
+        let fd = await withCheckedContinuation { (done: CheckedContinuation<Int32, Never>) in
+            DispatchQueue.global().async {
+                let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+                if WittyLink.connect(fd, path: path) {
+                    let line = Array(hello.utf8) + [0x0A]
+                    _ = write(fd, line, line.count)
+                }
+                done.resume(returning: fd)
+            }
+        }
+        return { close(fd) }
+    }
+
+    func testOnlyV1WittyDrawsParlaStates() async {
+        for (hello, draws) in [(#"{"t":"hello","v":2,"notch":true}"#, false), (#"{"t":"hello","v":1,"notch":true}"#, true)] {
+            let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+            link.start()
+            let hangUp = await connectWitty(hello: hello)
+            for _ in 0..<50 where !link.wittyShowsNotch { try? await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertTrue(link.wittyShowsNotch, hello)
+            XCTAssertEqual(link.drawsParlaStates, draws, hello)
+            // The pill follows: a v2 Witty that gets nothing leaves Parla's pill showing.
+            let hud = HUD()
+            let panel = try? XCTUnwrap(Mirror(reflecting: hud).children.first { $0.label == "panel" }?.value as? NSPanel)
+            panel?.alphaValue = 0
+            hud.wittyDraws = { link.drawsParlaStates }
+            hud.show(.listening(command: false))
+            XCTAssertEqual(panel?.isVisible, !draws, hello)
+            hud.wittyDraws = { false }
+            hud.hide()
+            hangUp()
+            link.stop()
+        }
     }
 
     func testNoVerifierMeansNoSocket() {

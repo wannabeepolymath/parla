@@ -69,6 +69,8 @@ final class WittyLink {
     var wittyShowsNotch = false {
         didSet { if oldValue, !wittyShowsNotch { onNotchReleased() } }
     }
+    /// A v1 Witty is connected and drawing the notch, so it receives Parla's states.
+    var drawsParlaStates: Bool { isConnected && wittyShowsNotch && peerVersion == ParlaLinkOutgoing.version }
     var onMessage: (WittyLinkMessage) -> Void = { _ in }
     /// Witty stopped drawing Parla's states (quit, dropped, or `notch: false`).
     var onNotchReleased: () -> Void = {}
