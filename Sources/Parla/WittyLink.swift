@@ -65,8 +65,13 @@ final class WittyLink {
     private(set) var isListening = false
     private(set) var isConnected = false
     private(set) var peerVersion: Int?
-    var wittyShowsNotch = false
+    /// Falls to false on `notch: false` or when the connection drops.
+    var wittyShowsNotch = false {
+        didSet { if oldValue, !wittyShowsNotch { onNotchReleased() } }
+    }
     var onMessage: (WittyLinkMessage) -> Void = { _ in }
+    /// Witty stopped drawing Parla's states (quit, dropped, or `notch: false`).
+    var onNotchReleased: () -> Void = {}
 
     private let socketPath: String
     private let verifier: LinkPeerVerifying?

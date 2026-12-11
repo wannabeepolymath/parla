@@ -102,6 +102,32 @@ final class WittyLinkTests: XCTestCase {
         XCTAssertEqual(d.st_mode & 0o777, 0o700)
     }
 
+    func testNotchReleasedWhenWittyQuits() async {
+        let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        link.start()
+        defer { link.stop() }
+        var released = 0
+        link.onNotchReleased = { released += 1 }
+        let path = self.path
+        // Witty: connect, say hello with the notch, then quit.
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+                if WittyLink.connect(fd, path: path) {
+                    let hello = Array(#"{"t":"hello","v":1,"notch":true}"#.utf8) + [0x0A]
+                    _ = write(fd, hello, hello.count)
+                    usleep(300_000)
+                }
+                close(fd)
+                done.resume()
+            }
+        }
+        for _ in 0..<50 where released == 0 { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(released, 1)
+        XCTAssertFalse(link.wittyShowsNotch)
+        XCTAssertFalse(link.isConnected)
+    }
+
     func testNoVerifierMeansNoSocket() {
         let link = WittyLink(socketPath: path, verifier: nil)
         link.start()

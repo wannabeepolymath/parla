@@ -872,6 +872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setStatus("🎤")
         installMainMenu()
         buildMenu()
+        WittyLink.shared.onNotchReleased = { [weak self] in self?.hud.wittyReleasedNotch() }
         WittyLink.shared.start() // after `hud` exists; Witty connects as a client
         // No proven intent-specific launch discriminator exists. All launches
         // register passively; setup/model+mic warmup starts at explicit user entry.

@@ -134,12 +134,28 @@ final class HUD: @unchecked Sendable {
         }
     }
 
+    /// Whether Witty draws dictation states in the notch instead of this pill.
+    /// Tests replace both hooks.
+    var wittyDraws: () -> Bool = {
+        MainActor.assumeIsolated { WittyLink.shared.isConnected && WittyLink.shared.wittyShowsNotch }
+    }
+    var sendToWitty: (ParlaLinkOutgoing) -> Void = { m in MainActor.assumeIsolated { WittyLink.shared.send(m) } }
+    /// An in-progress state Witty drew in place of the pill; it comes back here
+    /// at once if Witty stops drawing mid-dictation.
+    private var wittyHeldState: State?
+
+    /// Witty quit or said `notch: false`: bring the pill back now.
+    func wittyReleasedNotch() {
+        if let state = wittyHeldState { show(state) }
+        else if showAlways, !panel.isVisible { showIdle() }
+    }
+
     /// Keep the pill floating as a mini idle capsule whenever not dictating.
     var showAlways = false {
         didSet {
             guard showAlways != oldValue else { return }
             if showAlways {
-                if !panel.isVisible { showIdle() }
+                if !panel.isVisible, !wittyDraws() { showIdle() }
             } else if isIdle {
                 panel.orderOut(nil)
             }
@@ -297,13 +313,29 @@ final class HUD: @unchecked Sendable {
         clearCanceledCaptureUI(notify: true)
         hideItem?.cancel()
         hideItem = nil
-        if showAlways { collapse(animated: true) } else { panel.orderOut(nil) }
+        wittyHeldState = nil
+        if wittyDraws() { sendToWitty(.state("idle", text: nil)) }
+        if wittyDraws() { panel.orderOut(nil) } else if showAlways { collapse(animated: true) } else { panel.orderOut(nil) }
     }
 
     func show(_ state: State) {
         clearCanceledCaptureUI(notify: true)
         hideItem?.cancel()
         hideItem = nil
+        wittyHeldState = nil
+        if wittyDraws(), let m = linkState(for: state) {
+            sendToWitty(.state(m.s, text: m.text))
+            // Re-checked: a failed write drops the link, and then the pill draws.
+            if wittyDraws() {
+                panel.orderOut(nil)
+                switch state {
+                case .listening, .handsFree, .preview, .speculativePreview, .transcribing, .polishing:
+                    wittyHeldState = state
+                default: break
+                }
+                return
+            }
+        }
         // .listening moves to the screen the user is dictating into; every other
         // state stays on the panel's current screen.
         switch state {
