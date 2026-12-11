@@ -16,6 +16,14 @@ final class HUD: @unchecked Sendable {
     private let waveform = WaveformView()
     private let appIcon = NSImageView() // shown only inside the drag chip
     private var hideItem: DispatchWorkItem?
+    var schedule: (TimeInterval, DispatchWorkItem) -> Void = { delay, item in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+    private static let copyLifetime: TimeInterval = 60
+    private let now: () -> TimeInterval
+    private let secure: () -> Bool
+    private let copy: (String) -> Void
+    private var undelivered: (token: UUID, text: String, expires: TimeInterval)?
     var canceledCaptureActions: CanceledCaptureHUDActions?
     var onCanceledCaptureDismiss: () -> Void = {}
     private var canceledCaptureView: CanceledCaptureView = .empty
@@ -33,7 +41,8 @@ final class HUD: @unchecked Sendable {
         copyButton.setAccessibilityLabel("Copy canceled dictation text")
         discardButton.setAccessibilityLabel("Discard canceled dictation")
     }
-    private func clearCanceledCaptureUI(notify: Bool) {
+    private func clearActions(notify: Bool) {
+        undelivered = nil
         let hadOwner = canceledCaptureView != .empty
         canceledCaptureView = .empty
         for button in [undoButton, copyButton, discardButton] { button.isHidden = true; button.captureToken = nil }
@@ -43,13 +52,7 @@ final class HUD: @unchecked Sendable {
         }
         if notify && hadOwner { onCanceledCaptureDismiss() }
     }
-    func showCanceledCapture(_ state: CanceledCaptureView) {
-        if state == .empty {
-            guard canceledCaptureView != .empty else { return }
-            clearCanceledCaptureUI(notify: false); settle(); return
-        }
-        hideItem?.cancel(); hideItem = nil
-        clearCanceledCaptureUI(notify: false)
+    private func resetButtons() {
         // A control still tracking an old mouse press must never acquire the
         // next offer's token. Retire its instance before painting new actions.
         for button in [undoButton, copyButton, discardButton] { button.removeFromSuperview() }
@@ -57,6 +60,15 @@ final class HUD: @unchecked Sendable {
         copyButton = CanceledCaptureButton(title: "Copy", target: nil, action: nil)
         discardButton = CanceledCaptureButton(title: "Discard", target: nil, action: nil)
         installCanceledCaptureButtons()
+    }
+    func showCanceledCapture(_ state: CanceledCaptureView) {
+        if state == .empty {
+            guard canceledCaptureView != .empty else { return }
+            clearActions(notify: false); settle(); return
+        }
+        hideItem?.cancel(); hideItem = nil
+        clearActions(notify: false)
+        resetButtons()
         canceledCaptureView = state
         expand()
         isIdle = false; showingToast = true
@@ -82,6 +94,19 @@ final class HUD: @unchecked Sendable {
         canceledCaptureActions?.bind(discardButton, action: .discard, token: state.token)
         if let screen = currentScreen() { panel.setFrameOrigin(dockOrigin(idle: false, on: screen)) }
         panel.orderFrontRegardless()
+    }
+
+    func clearUndelivered() {
+        if undelivered != nil { settle() }
+    }
+
+    @objc private func copyUndelivered(_ sender: CanceledCaptureButton) {
+        guard let token = sender.captureToken, undelivered?.token == token else { return }
+        let blocked = secure()
+        guard let offer = undelivered, offer.token == token else { return }
+        guard !blocked, now() < offer.expires else { settle(); return }
+        settle() // Consume before writing to the clipboard, even on a reentrant click.
+        copy(offer.text)
     }
     // Currently collapsed to the mini idle capsule (vs. the full active pill).
     private var isIdle = false
@@ -180,7 +205,10 @@ final class HUD: @unchecked Sendable {
         }
     }
 
-    init() {
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         secure: @escaping () -> Bool = { OriginalCopyController.currentSecurity() == .secure },
+         copy: @escaping (String) -> Void = HubModel.writeExplicitCopy) {
+        self.now = now; self.secure = secure; self.copy = copy
         // Panel leaves a margin around the active pill; its clear pixels pass clicks through.
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 284, height: 68),
                         styleMask: [.borderless, .nonactivatingPanel],
@@ -329,7 +357,7 @@ final class HUD: @unchecked Sendable {
     /// Settle after a dictation: collapse to idle when always-on, else order out.
     private func settle() {
         shown = nil
-        clearCanceledCaptureUI(notify: true)
+        clearActions(notify: true)
         hideItem?.cancel()
         hideItem = nil
         wittyHeldState = nil
@@ -339,13 +367,27 @@ final class HUD: @unchecked Sendable {
 
     /// The last state shown since the HUD settled; nil once idle.
     private(set) var shown: State?
-    func show(_ state: State) {
+    func show(_ state: State, copyText: String? = nil) {
+        if copyText != nil, secure() { settle(); return }
         shown = state
-        clearCanceledCaptureUI(notify: true)
+        clearActions(notify: true)
         hideItem?.cancel()
         hideItem = nil
         wittyHeldState = nil
-        if wittyDraws(), let m = linkState(for: state) {
+        if let copyText {
+            // Only the local pill can host the button. The notice and timer
+            // never carry the transcript, and each click belongs to one paint.
+            if wittyDraws() { sendToWitty(.state("idle", text: nil)) }
+            let token = UUID()
+            undelivered = (token, copyText, now() + Self.copyLifetime)
+            resetButtons()
+            copyButton.captureToken = token
+            copyButton.target = self
+            copyButton.action = #selector(copyUndelivered(_:))
+            copyButton.setAccessibilityLabel("Copy dictation text")
+            copyButton.frame = NSRect(x: 172, y: 7, width: 76, height: 30)
+            copyButton.isHidden = false
+        } else if wittyDraws(), let m = linkState(for: state) {
             sendToWitty(.state(m.s, text: m.text))
             // Re-checked: a failed write drops the link, and then the pill draws.
             if wittyDraws() {
@@ -375,7 +417,7 @@ final class HUD: @unchecked Sendable {
             label.frame = NSRect(x: 30, y: 12, width: 214, height: 20)
         default:
             // No waveform in these states — let longer labels use the full pill.
-            label.frame = NSRect(x: 16, y: 12, width: 228, height: 20)
+            label.frame = NSRect(x: 16, y: 12, width: copyText == nil ? 228 : 152, height: 20)
         }
         // Preview text grows to the right, so show its tail — the newest words.
         if case .preview = state {
@@ -490,7 +532,7 @@ final class HUD: @unchecked Sendable {
     private func scheduleHide() {
         let item = DispatchWorkItem { [weak self] in self?.settle() }
         hideItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: item)
+        schedule(undelivered == nil ? 1.2 : Self.copyLifetime, item)
     }
 
     /// Panel origin that docks the pill to `dockEdge` at `dockOffset` along it,

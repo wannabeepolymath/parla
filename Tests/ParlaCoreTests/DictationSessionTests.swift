@@ -115,7 +115,8 @@ final class DictationSessionTests: XCTestCase {
         let landed = pending(s)
         let fx = m.handle(.cleanReady(s, landed, text: "Hi Sam.", failure: nil, focus: .none))
         XCTAssertFalse(fx.contains { if case .insertText = $0 { return true }; return false })
-        XCTAssertTrue(fx.contains(.hud(.savedToHistory)))
+        XCTAssertTrue(fx.contains(.offerCopy("Hi Sam.", generation: s.gen)))
+        XCTAssertTrue(fx.contains(.appendHistory(raw: landed.raw, cleaned: "Hi Sam.", appName: "Chrome")))
     }
 
     func testDeferredTerminalPasteSurvivesOutputAndOpaqueFocus() {
@@ -147,6 +148,7 @@ final class DictationSessionTests: XCTestCase {
         let fx = m.handle(.cleanReady(s, landed, text: "secret", failure: nil, focus: .secure))
         XCTAssertFalse(fx.contains { if case .insertText = $0 { return true }; return false })
         XCTAssertFalse(fx.contains { if case .appendHistory = $0 { return true }; return false })
+        XCTAssertFalse(fx.contains { if case .offerCopy = $0 { return true }; return false })
         XCTAssertTrue(fx.contains(.secureRefusal("Not supported in password fields")))
     }
 
@@ -380,8 +382,9 @@ final class DictationSessionTests: XCTestCase {
         _ = m.handle(.streamTyped(gen: 1, text: "helo"))
         _ = m.handle(.stopRequested)
         let fx = quiet(m.handle(.transcribed(s, raw: "hello world", probe: probe(typedIsOurs: false))))
-        XCTAssertEqual(fx, [.hud(.savedToHistory), .trace(.landed), .playSound(.finish),
+        XCTAssertEqual(fx, [.trace(.landed), .playSound(.finish),
                             .appendHistory(raw: "hello world", cleaned: nil, appName: "TextEdit"),
+                            .offerCopy("hello world", generation: s.gen),
                             .flushTrace, .menuBar(.idle), .releaseModelIfPolicyImmediate])
         XCTAssertFalse(fx.contains { if case .replaceTailIfOurs = $0 { return true }; return false })
     }
@@ -393,7 +396,7 @@ final class DictationSessionTests: XCTestCase {
         _ = m.handle(.streamTyped(gen: 1, text: "helo"))
         _ = m.handle(.stopRequested)
         let fx = quiet(m.handle(.transcribed(s, raw: "hello world", probe: probe(typedIsOurs: false))))
-        XCTAssertEqual(fx.first, .hud(.error("No text field and History is off — text discarded")))
+        XCTAssertTrue(fx.contains(.offerCopy("hello world", generation: s.gen)))
         XCTAssertFalse(fx.contains(.playSound(.finish)))
         XCTAssertFalse(fx.contains { if case .appendHistory = $0 { return true }; return false })
     }
@@ -412,8 +415,51 @@ final class DictationSessionTests: XCTestCase {
         let s = startDictation(cleanup: false, focus: .none)
         _ = m.handle(.stopRequested)
         let fx = quiet(m.handle(.transcribed(s, raw: "hello world", probe: probe(.none))))
-        XCTAssertEqual(fx.first, .hud(.savedToHistory))
+        XCTAssertTrue(fx.contains(.offerCopy("hello world", generation: s.gen)))
         XCTAssertEqual(fx.filter { if case .insertText = $0 { return true }; return false }, [])
+    }
+
+    func testNoFieldWithHistoryOffOffersTheFinalTextWithoutInsertingOrSaving() {
+        var settings = settings(history: false)
+        settings.keepLastOriginalEnabled = false
+        settings.replacements = [.init(source: "hello", replacement: "hi")]
+        let s = startDictation(settings, cleanup: false, focus: .none)
+        _ = m.handle(.stopRequested)
+        let fx = m.handle(.transcribed(s, raw: "hello world", probe: probe(.none)))
+        XCTAssertTrue(fx.contains(.offerCopy("hi world", generation: s.gen)))
+        XCTAssertFalse(fx.contains {
+            switch $0 { case .insertText, .appendHistory, .hud(.error): return true; default: return false }
+        })
+    }
+
+    func testNoFieldWaitsForCleanupAndOffersOnlyTheFinalResultOnce() throws {
+        for history in [false, true] {
+            let s = startDictation(settings(history: history))
+            let fx = m.handle(.transcribed(s, raw: "hello", probe: .init(focus: .none, deferInsertionUntilClean: true)))
+            XCTAssertFalse(fx.contains { if case .offerCopy = $0 { return true }; return false })
+            let landed = try XCTUnwrap(fx.compactMap { if case .polish(_, let l) = $0 { return l }; return nil }.first)
+            let event = Event.cleanReady(s, landed, text: "Hello!", failure: nil, focus: .none)
+            let result = m.handle(event)
+            XCTAssertTrue(result.contains(.offerCopy("Hello!", generation: s.gen)))
+            XCTAssertEqual(result.contains { if case .appendHistory = $0 { return true }; return false }, history)
+            XCTAssertFalse(m.handle(event).contains { if case .offerCopy = $0 { return true }; return false })
+        }
+    }
+
+    func testUndeliveredCopyExcludesSecureInsertionOnlyStaleAndOversizedResults() {
+        for landing in [Landing.pending, .history] {
+            let landed = Landed(landing: landing, raw: "raw", insertText: "", bundleID: nil, appName: nil)
+            for reason in ["secure", "insertionOnly", "stale", "oversized", "empty"] {
+                let s = startDictation()
+                if reason == "insertionOnly" { s.surroundingTextRun.willSend() }
+                if reason == "stale" { startDictation() }
+                let text = reason == "oversized" ? String(repeating: "x", count: OriginalDictationContext.maximumBytes + 1)
+                    : reason == "empty" ? " " : "final"
+                let fx = m.handle(.cleanReady(s, landed, text: text, failure: nil, focus: reason == "secure" ? .secure : .none))
+                XCTAssertFalse(fx.contains { if case .offerCopy = $0 { return true }; return false }, reason)
+                if reason == "secure" { XCTAssertFalse(fx.contains { if case .appendHistory = $0 { return true }; return false }) }
+            }
+        }
     }
 
     /// Logs now land in a plain file (~/Library/Logs/Parla.log), which outlives
@@ -445,7 +491,7 @@ final class DictationSessionTests: XCTestCase {
         _ = m.handle(.stopRequested)
         var fx = quiet(m.handle(.transcribed(s, raw: "hello world", probe: probe(.none))))
         XCTAssertEqual(fx.filter { if case .insertText = $0 { return true }; return false }, [])
-        XCTAssertEqual(fx.first, .hud(.savedToHistory))
+        XCTAssertTrue(fx.contains(.offerCopy("hello world", generation: s.gen)))
         // Latched none, but the user clicked into a field while speaking: the
         // transcript belongs in the field they are looking at, not history.
         s = startDictation(cleanup: false, focus: .none)

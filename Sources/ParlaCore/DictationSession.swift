@@ -371,6 +371,8 @@ public final class DictationSession {
                                verifiedHUD: HUDState, unverifiedHUD: HUDState)
         // UI
         case hud(HUDState)
+        /// Kept out of HUDState: notices can be forwarded to Witty.
+        case offerCopy(String, generation: Int)
         /// The toast for a `.secure` refusal, carrying the password-field wording.
         /// Its own effect because `.secure` is two signals — a password field, or
         /// secure input held somewhere on the Mac — and telling them apart is a
@@ -771,6 +773,22 @@ public final class DictationSession {
         return [.finalResult(s, result)]
     }
 
+    /// Decide before terminal claims the result. Present after any History write
+    /// so the notice can report its actual outcome.
+    private func undelivered(_ s: Session, text: String) -> [Effect] {
+        guard s.gen == gen, !s.operation.hasFinalResult, s.focus != .secure else { return [] }
+        guard !s.surroundingTextRun.insertionOnly else {
+            return [.hud(.notice(s.settings.historyEnabled ? "No text field to type into — saved in History" : "No text field to type into"))]
+        }
+        guard text.utf8.count <= OriginalDictationContext.maximumBytes else {
+            return [.hud(s.settings.historyEnabled ? .savedToHistory : .error("Text too long to copy"))]
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return [.hud(.error("No text recognized"))]
+        }
+        return [.offerCopy(text, generation: s.gen)]
+    }
+
     // MARK: - Landing
 
     /// The instant raw finalize. Deliberately **not** generation-gated: the user
@@ -840,8 +858,6 @@ public final class DictationSession {
         // "polishing…" only when a polish is actually coming; without one the raw
         // transcript IS final, so land the terminal state directly.
         let fieldHUD: HUDState = willPolish ? .polishing : .done
-        let historyHUD: HUDState = willPolish ? .polishing
-            : s.settings.historyEnabled ? .savedToHistory : .error("No text field and History is off — text discarded")
 
         // Length, never the text: logs land in a plain file that outlives "history off".
         var fx: [Effect] = [.log("Parla finish: chars=\(insertText.count) live=\(s.live ? 1 : 0) "
@@ -867,7 +883,7 @@ public final class DictationSession {
             } else {
                 // Can't prove the field still ends with our streamed text — leave
                 // it in place; history retains the final when enabled.
-                fx += [.log("Parla finish path: unverified, no safe finalize"), .hud(historyHUD)]
+                fx.append(.log("Parla finish path: unverified, no safe finalize"))
                 landing = .history
             }
         } else {
@@ -885,21 +901,23 @@ public final class DictationSession {
             case .none, .secure:
                 s.operation.diagnostics?.disposition(.noDestination)
                 // Nothing focused: never type into the void; history may retain it.
-                fx += [.log("Parla finish path: no focus, no insertion"), .hud(historyHUD)]
+                fx.append(.log("Parla finish path: no focus, no insertion"))
                 landing = .history
             }
         }
 
+        if landing == .history, willPolish, s.gen == gen { fx.append(.hud(.polishing)) }
         fx.append(.trace(.landed))
         let sound: [Effect] = (landing == .field || s.settings.historyEnabled) ? [.playSound(.finish)] : []
         guard willPolish else {
             // Local output is final: retain it when history is enabled, then stop — no
             // polish, no swap, no interstitial that nothing would ever resolve.
+            let notice = landing == .history ? undelivered(s, text: insertText) : []
             fx += terminal(s, .text(insertText, .final)) + sound
             if s.settings.historyEnabled {
                 fx.append(.appendHistory(raw: raw, cleaned: localText != raw ? localText : nil, appName: probe.appName))
             }
-            return fx + finishTail(s)
+            return fx + notice + finishTail(s)
         }
         // The POST is issued after the landing keystrokes, which is the whole
         // point of the effect list being ordered.
@@ -936,6 +954,10 @@ public final class DictationSession {
             fx += [.hud(.notice(failure == nil ? "Result ready" : "Result ready (without cleanup)")), .playSound(.finish)]
             return fx + finishTail(s)
         }
+        if s.gen == gen, landed.landing != .field, focus == .secure || s.focus == .secure {
+            s.operation.diagnostics?.disposition(.secure, delivery: .refused)
+            return terminal(s, .failure(.secure)) + [.secureRefusal("Not supported in password fields")] + finishTail(s)
+        }
         if s.effectiveSettings.outputMode == .selectedPreset {
             return dictatedPresetReady(s, landed, text: text, failure: failure, focus: focus, metrics: metrics)
         }
@@ -947,10 +969,6 @@ public final class DictationSession {
             // Nothing has been written yet. Never send late text into a newer
             // session or a changed target. A secure destination drops the result
             // entirely, including history, just like the initial landing check.
-            if s.gen == gen, focus == .secure {
-                s.operation.diagnostics?.disposition(.secure, delivery: .refused)
-                return terminal(s, .failure(.secure)) + [.secureRefusal("Not supported in password fields")] + finishTail(s)
-            }
             let category = TextRules.category(bundleID: landed.bundleID, browserURL: landed.browserURL)
             let finalText = landed.singleLine || category == .terminal || category == .chat
                 ? TextRules.flattenForTerminal(text) : text
@@ -962,9 +980,6 @@ public final class DictationSession {
                 } else {
                     s.operation.diagnostics?.disposition(.noDestination)
                     fx.append(.log("Parla delivery: no current destination, insertion withheld"))
-                    fx.append(.hud(s.surroundingTextRun.insertionOnly
-                        ? .notice(historyEnabled ? "No text field to type into — saved in History" : "No text field to type into")
-                        : historyEnabled ? .savedToHistory : .error("No text field and History is off — text discarded")))
                 }
             } else {
                 s.operation.diagnostics?.disposition(.staleGeneration)
@@ -975,6 +990,7 @@ public final class DictationSession {
                                          cleaned: retainFinal && text != landed.raw ? text : nil,
                                          appName: landed.appName))
             }
+            if focus == .none { fx += undelivered(s, text: finalText) }
             fx += terminal(s, .text(finalText, failure == nil ? .final : .localFallback))
             fx.append(.trace(.cleanedSwapped))
             return fx + finishTail(s)
@@ -1003,25 +1019,17 @@ public final class DictationSession {
             s.operation.diagnostics?.disposition(.secure, delivery: .refused)
             fx.append(.log("Parla swap path: focus moved to secure field, no cleaned swap"))
             fx.append(.hud(failureHUD ?? (plan == nil ? .done : unverifiedHUD)))
-        } else {
-            switch landed.landing {
-            case .pending, .resultOnly:
-                break // handled above
-            case .history:
-                // Nothing of ours in a field — history is the only durable landing.
-                fx.append(.hud(historyEnabled ? (failureHUD ?? .savedToHistory)
-                                              : .error("No text field and History is off — text discarded")))
-            case .field:
-                if let plan {
-                    fx.append(.replaceTailIfOurs(expect: landed.insertText, erase: plan.eraseTail.count,
-                                                 append: plan.replacement, verifiedHUD: .done,
-                                                 unverifiedHUD: unverifiedHUD))
-                } else {
-                    // Polish was a no-op: cleanup failed, or the LLM agreed raw was fine.
-                    fx.append(.hud(failureHUD ?? .done))
-                }
+        } else if landed.landing == .field {
+            if let plan {
+                fx.append(.replaceTailIfOurs(expect: landed.insertText, erase: plan.eraseTail.count,
+                                             append: plan.replacement, verifiedHUD: .done,
+                                             unverifiedHUD: unverifiedHUD))
+            } else {
+                // Polish was a no-op: cleanup failed, or the LLM agreed raw was fine.
+                fx.append(.hud(failureHUD ?? .done))
             }
         }
+        let notice = landed.landing == .history ? undelivered(s, text: cleaned) : []
         fx += terminal(s, .text(cleaned, failure == nil ? .final : .localFallback))
         fx.append(.trace(.cleanedSwapped))
         if historyEnabled {
@@ -1029,7 +1037,7 @@ public final class DictationSession {
             let cleanedForHistory = retainFinal && text != landed.raw ? text : nil
             fx.append(.appendHistory(raw: landed.raw, cleaned: cleanedForHistory, appName: landed.appName))
         }
-        return fx + finishTail(s)
+        return fx + notice + finishTail(s)
     }
 
     // MARK: - Transform
@@ -1069,11 +1077,6 @@ public final class DictationSession {
 
     private func dictatedPresetReady(_ s: Session, _ landed: Landed, text: String, failure: String?,
                                      focus: Inserter.FocusTarget, metrics: PipelineMetrics?) -> [Effect] {
-        // Native secure capture exclusion applies to dictated source/results too.
-        if s.gen == gen, focus == .secure {
-            s.operation.diagnostics?.disposition(.secure, delivery: .refused)
-            return terminal(s, .failure(.secure)) + [.secureRefusal("Not supported in password fields")] + finishTail(s)
-        }
         let result = failure == nil ? try? IntentionalTransform.result(text, source: landed.raw) : nil
         let safe = s.gen == gen && landed.landing == .pending && (focus == .editable || focus == .unknown)
         if !safe { s.operation.diagnostics?.disposition(s.gen != gen ? .staleGeneration : .noDestination) }
@@ -1083,9 +1086,8 @@ public final class DictationSession {
             let category = TextRules.category(bundleID: landed.bundleID, browserURL: landed.browserURL)
             let flatten = landed.singleLine || category == .terminal || category == .chat
             fx += [.insertText(flatten ? TextRules.flattenForTerminal(result) : result, historyEnabled: s.settings.historyEnabled), .playSound(.finish), .hud(.done)]
-        } else if s.gen == gen {
-            fx.append(.hud(result == nil ? .error(failure ?? "Transform failed")
-                : s.settings.historyEnabled ? .savedToHistory : .error("Couldn’t type it and History is off — text discarded")))
+        } else if s.gen == gen, result == nil {
+            fx.append(.hud(.error(failure ?? "Transform failed")))
         }
         if s.settings.historyEnabled {
             let record = Effect.appendTransformHistory(raw: landed.raw, cleaned: result, appName: landed.appName,
@@ -1093,6 +1095,7 @@ public final class DictationSession {
                                               outcome: result == nil ? .failed : safe ? .completed : .parked), metrics: metrics)
             fx.insert(record, at: result != nil && safe ? 1 : fx.count)
         }
+        if let result, !safe { fx += undelivered(s, text: result) }
         fx += terminal(s, result.map { .text($0, .final) } ?? .failure(.unavailable))
         return fx + finishTail(s)
     }

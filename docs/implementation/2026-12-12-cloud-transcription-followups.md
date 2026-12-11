@@ -23,7 +23,7 @@ By design, not a gap: the local fallback ignores the cloud prompt budget and use
 1. **Multi-language support.** Not designed yet. Needs a spec before code: language choice per profile, auto-detect versus fixed language for Cloud (`language` field) and local Whisper (multilingual models instead of `.en`), and how cleanup handles non-English text.
 2. **Tier 1 items from `docs/research/clicky-dictation-improvements-2026-12-11.md`:**
    1. Dictionary words switch off Apple Intelligence cleanup. ✅ Done 2026-12-12: hints are admitted by size, shape and the locale's script; the full language check still covers transcript, selection, snippets and output.
-   2. Undelivered text is discarded when History is off. Offer **Copy** on the HUD instead.
+   2. ✅ Done 2026-12-12. With History on or off, the HUD offers **Copy** for the latest undelivered dictation for up to 60 seconds. Secure and insertion-only runs are excluded.
    3. No watchdog for microphone callbacks that stop mid-recording.
    4. Ask about a learned spelling at the moment it is learned.
    5. Practise the real shortcut during onboarding.

@@ -226,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return actions
     }()
-    func clearDictationRecovery() { originalCopy.clear(); guardedEdits.clear() }
+    func clearDictationRecovery() { originalCopy.clear(); guardedEdits.clear(); hud.clearUndelivered() }
     lazy var insertionExecutor: DictationInsertionExecutor = {
         let configuration: () -> Settings? = { [weak self] in
             guard let self else { return nil }

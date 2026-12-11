@@ -31,6 +31,7 @@ final class HistorySinkTests: XCTestCase {
         sink.beginEvent()
         return effects.compactMap { effect in
             if case .hud(let state) = effect { return sink.feedback(state) }
+            if case .offerCopy = effect { return sink.undeliveredFeedback }
             return sink.record(effect, metrics: { nil })
         }
     }
@@ -112,7 +113,8 @@ final class HistorySinkTests: XCTestCase {
         XCTAssertTrue(drive(effects).contains(.savedToHistory)); XCTAssertEqual(history.entries.count, 1)
         let next = try ordinary(machine, current)
         let off = machine.handle(.transcribed(next, raw: "new session off", probe: .init(focus: .none)))
-        _ = drive(off); XCTAssertEqual(history.entries.first?.raw, "permitted old session")
+        XCTAssertEqual(drive(off), [.notice("No text field")])
+        XCTAssertEqual(history.entries.first?.raw, "permitted old session")
         let offOld = try ordinary(machine, current)
         current.historyEnabled = true; try settings.save(current)
         _ = drive(machine.handle(.transcribed(offOld, raw: "started off", probe: .init(focus: .none))))

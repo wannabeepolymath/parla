@@ -82,7 +82,9 @@ extension AppDelegate {
         guardedEdits.observe(effect)
         switch effect {
 
-        case .captureAccepted(let s): MainActor.assumeIsolated { invocation.accepted(s) }
+        case .captureAccepted(let s):
+            hud.clearUndelivered()
+            MainActor.assumeIsolated { invocation.accepted(s) }
         case .captureAcknowledged(let s):
             canceledCaptureUndo.acknowledged(s)
             MainActor.assumeIsolated { invocation.acknowledged(s) }
@@ -378,6 +380,9 @@ extension AppDelegate {
 
         // MARK: - UI
 
+        case let .offerCopy(text, generation):
+            guard generation == session.gen else { return }
+            hud.show(historySink.undeliveredFeedback, copyText: text)
         case let .hud(state):
             if case .rawFallback(let reason) = state {
                 cleanupFailures = (reason, cleanupFailures?.reason == reason ? cleanupFailures!.count + 1 : 1)
@@ -601,10 +606,18 @@ extension AppDelegate {
             let (outputSession, landed, destination, fallback) = context
             await MainActor.run {
                 guard !s.operation.shouldAbort else { return }
-                // Only the swap paths that can type consult this, so only they pay
-                // for the AX read.
-                var focus = s.delivery == .resultOnly ? (Self.automationSecureEvidence() ? .secure : .unknown) : (landed.landing == .field || landed.landing == .pending) && s.gen == self.session.gen
-                    ? Inserter.focusTarget() : Inserter.FocusTarget.none
+                // A history landing can now offer Copy. Check for secure focus
+                // without waking accessibility or changing the delivery target.
+                var focus: Inserter.FocusTarget = .none
+                if s.delivery == .resultOnly {
+                    focus = Self.automationSecureEvidence() ? .secure : .unknown
+                } else if s.gen == self.session.gen {
+                    if landed.landing == .history {
+                        if Inserter.securityFocusTarget() == .secure { focus = .secure }
+                    } else {
+                        focus = Inserter.focusTarget()
+                    }
+                }
                 if landed.landing == .pending, focus != .secure, destination?.isCurrent() != true {
                     NSLog("Parla delivery: destination or selection changed, or identity unavailable; insertion withheld")
                     s.operation.diagnostics?.disposition(.destinationChanged)

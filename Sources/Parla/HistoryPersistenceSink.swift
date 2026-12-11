@@ -16,6 +16,12 @@ final class HistoryPersistenceSink {
 
     func beginEvent() { saved = nil; deferredHUD = nil; permitsStorageHUD = true; ownedMetrics = nil }
 
+    /// Copy is available even if this event's History write failed or was disabled.
+    var undeliveredFeedback: HUDState {
+        guard let saved else { return .notice("No text field") }
+        return saved ? .savedToHistory : .error("History save failed")
+    }
+
     func beginEvent(for event: DictationSession.Event, currentGeneration: Int) {
         beginEvent()
         if case let .cleanReady(s, _, _, _, _, usage) = event,

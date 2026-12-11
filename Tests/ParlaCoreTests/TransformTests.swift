@@ -252,13 +252,13 @@ final class TransformTests: XCTestCase {
     func testHistoryOffSuccessParkAndFailureHaveNoRecordsAndHonestStatus() throws {
         for mode in [DictationOutputMode.raw, .selectedPreset] {
             let s = settings(mode: mode, history: false), m = DictationSession()
-            let (session, landed) = try pending(m, s)
             for (focus, failure) in [(Inserter.FocusTarget.editable, Optional<String>.none), (.none, nil), (.editable, "Transform failed")] {
+                let (session, landed) = try pending(m, s)
                 let fx = m.handle(.cleanReady(session, landed, text: "result", failure: failure, focus: focus))
                 XCTAssertTrue(records(fx).isEmpty)
                 XCTAssertFalse(fx.contains { if case .appendHistory = $0 { return true }; return false })
                 if mode == .selectedPreset, failure != nil { noInsert(fx); XCTAssertFalse(fx.contains(.hud(.done))) }
-                if focus == .none { noInsert(fx); XCTAssertTrue(fx.contains(.hud(.error(mode == .raw ? "No text field and History is off — text discarded" : "Couldn’t type it and History is off — text discarded")))) }
+                if focus == .none { noInsert(fx); XCTAssertTrue(fx.contains(.offerCopy("result", generation: session.gen))) }
             }
         }
         let s = settings(history: false), m = DictationSession(), session = try saved(m, s)
