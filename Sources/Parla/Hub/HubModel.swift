@@ -237,6 +237,12 @@ final class HubModel: ObservableObject {
     // @escaping: the completion outlives the call — transcription finishes well
     // after tryoutStop returns.
     var onTryoutStop: (@escaping (String) -> Void) -> Void = { $0("") }
+    /// Shortcuts › Practise Shortcut reopens onboarding's try-out step.
+    @Published var practiceRequested = false
+    /// Set by the try-out step while it is shown; AppDelegate also needs the
+    /// Hub window to be key before push-to-talk goes to the try-out.
+    var practiceArmed = false
+    let practiceEdges = PassthroughSubject<ShortcutPractice.Action, Never>()
 
     // The editable draft's base survives unrelated store.load() calls.
     var settingsBase = Settings()

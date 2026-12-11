@@ -186,14 +186,16 @@ import ParlaCore
         send(.captureEnded(gen: generation, reason: reason))
         synchronizeInput()
     }
-    func beginTryout() -> Bool {
+    /// `suspendHotkeys: false` is shortcut practice: the tap must stay live to
+    /// see the release, and `ShortcutPractice` keeps every edge away from dictation.
+    func beginTryout(suspendHotkeys: Bool = true) -> Bool {
         invalidateCanceledCapture()
         guard captureAdmission.allowsKeyboard, !tryoutActive else { return false }
         broker.preempt()
         guard captureAdmission.isAvailable, !machine.isCapturing else { return false }
         invalidateOriginal()
         results.clear(); eligibility = nil; tryoutActive = true
-        tryoutSuspension = HotkeyMonitor.acquireSuspension()
+        if suspendHotkeys { tryoutSuspension = HotkeyMonitor.acquireSuspension() }
         return true
     }
     func endTryout() {

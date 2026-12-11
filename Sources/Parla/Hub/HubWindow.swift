@@ -103,6 +103,8 @@ final class HubWindowController: NSObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    var isKey: Bool { window?.isKeyWindow == true }
+
     func windowDidBecomeKey(_ notification: Notification) {
         if model.meetingPageActive { return }
         if model.templatesPageActive { model.refreshTemplates() }
@@ -187,7 +189,7 @@ struct HubRootView: View {
         Group {
             // First run owns the whole window: there is nothing useful to
             // configure until the permissions and the model are in place.
-            if page == .meetings || model.requestedPage == .meetings || page == .templates || model.requestedPage == .templates || model.loadError != nil || model.settings.onboardingCompleted || page == .safeStart || model.requestedPage == .safeStart || page == .history || page == .privacy || page == .microphone || model.requestedPage == .microphone || model.requestedPage == .history || page == .audioImport || model.requestedPage == .audioImport {
+            if page == .meetings || model.requestedPage == .meetings || page == .templates || model.requestedPage == .templates || model.loadError != nil || (model.settings.onboardingCompleted && !model.practiceRequested) || page == .safeStart || model.requestedPage == .safeStart || page == .history || page == .privacy || page == .microphone || model.requestedPage == .microphone || model.requestedPage == .history || page == .audioImport || model.requestedPage == .audioImport {
                 HStack(spacing: 0) {
                     sidebar
                     content

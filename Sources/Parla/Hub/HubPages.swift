@@ -45,7 +45,9 @@ struct GeneralPage: View {
             if let problem = model.hotkeyError {
                 HubBanner(text: problem, kind: .warning)
             }
-            HubSection("Shortcuts", footer: "Click a shortcut, then press the new keys. Esc cancels.") {
+            HubSection("Shortcuts", footer: "Click a shortcut, then press the new keys. Esc cancels.", accessory: {
+                Button("Practise Shortcut") { model.practiceRequested = true }.buttonStyle(HubButtonStyle())
+            }) {
                 shortcutRow("Push to talk", "Hold to dictate, release to insert",
                             \.pushToTalk, modifierOnly: true)
                 HubDivider()

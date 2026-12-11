@@ -655,6 +655,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return m
     } }
     lazy var hubController = HubWindowController(model: hubModel)
+    lazy var shortcutPractice = MainActor.assumeIsolated {
+        ShortcutPractice(active: { [unowned self] in self.hubModel.practiceArmed && self.hubController.isKey },
+                         send: { [unowned self] in self.hubModel.practiceEdges.send($0) })
+    }
     lazy var scratchpad = MainActor.assumeIsolated { ScratchpadController.application(store: store) }
 
     @objc func openHub() {
@@ -935,6 +939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey.onEdge = { [weak self] edge in
             guard let self else { return }
             NSLog("Parla: fn edge %@", "\(edge)")
+            if MainActor.assumeIsolated({ self.shortcutPractice.route(edge) }) { return }
             switch edge {
             case .down(let command):
                 let nextGen = self.session.gen + 1

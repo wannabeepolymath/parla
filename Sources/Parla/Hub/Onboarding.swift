@@ -8,7 +8,9 @@ import SwiftUI
 /// in the menu bar and had to go find the menu to learn why.
 struct OnboardingView: View {
     @ObservedObject var model: HubModel
-    @State private var step = 0
+    @State private var step: Int
+    /// The current recording was started by holding the shortcut, not by Test.
+    @State private var shortcutHeld = false
     @State private var recording = false
     @State private var transcribing = false
     @State private var transcript: String?
@@ -28,9 +30,16 @@ struct OnboardingView: View {
     /// One centered column for header, steps and footer controls.
     private static let column: CGFloat = 600
 
+    init(model: HubModel) {
+        self.model = model
+        // Practise Shortcut in the Hub replays the try-out step on its own.
+        _step = State(initialValue: model.practiceRequested ? 2 : 0)
+    }
+    private var replay: Bool { model.practiceRequested }
+
     private var key: String { keycapText(model.shortcutDisplay(model.settings.hotkeys.pushToTalk)) }
     private var subtitle: String {
-        step == 2 ? "First, check that Parla can hear you. After setup, hold \(key) to dictate in another app." : Self.subtitles[step]
+        step == 2 ? "Try the shortcut here. What you say shows up only in this window." : Self.subtitles[step]
     }
 
     /// The primary button's gate. Skip is always there, so nobody is trapped.
@@ -39,7 +48,7 @@ struct OnboardingView: View {
         case 0: return model.micGranted && model.axGranted
         // A running download keeps going after this step, so it doesn't block Continue.
         case 1: return model.modelInstalled || model.downloadProgress != nil
-        default: return transcript != nil
+        default: return transcript != nil || replay
         }
     }
 
@@ -63,7 +72,10 @@ struct OnboardingView: View {
         .background(Theme.bg)
         .tint(Theme.accent)
         .onReceive(tick) { _ in model.refreshPermissions(); model.refreshWitty() }
-        .onDisappear(perform: endTryout)
+        .onAppear { model.practiceArmed = step == 2 }
+        .onChange(of: step) { model.practiceArmed = $0 == 2 }
+        .onDisappear { model.practiceArmed = false; endTryout() }
+        .onReceive(model.practiceEdges, perform: practice)
         // onDisappear cannot cover a window close: HubWindowController keeps the
         // window (isReleasedWhenClosed = false), so the view is never torn down
         // and the tryout would hold the mic and a suspended hotkey tap forever.
@@ -117,14 +129,14 @@ struct OnboardingView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            if step > 0 {
+            if step > 0 && !replay {
                 // Leaving the tryout step backwards releases the mic and the
                 // hotkey too — only advance() used to.
                 Button("Back") { endTryout(); step -= 1 }.buttonStyle(HubButtonStyle())
             }
             Menu("Having Trouble?") {
-                Button("Test Microphone") { model.requestedPage = .microphone }
-                Button("Safe Start…") { model.requestedPage = .safeStart }
+                Button("Test Microphone") { model.practiceRequested = false; model.requestedPage = .microphone }
+                Button("Safe Start…") { model.practiceRequested = false; model.requestedPage = .safeStart }
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -139,7 +151,7 @@ struct OnboardingView: View {
                     .foregroundStyle(Theme.muted)
                     .padding(.trailing, 8)
             }
-            Button(step == Self.titles.count - 1 ? "Start Using Parla"
+            Button(replay ? "Done" : step == Self.titles.count - 1 ? "Start Using Parla"
                    : step == 1 && !model.modelInstalled && model.downloadProgress != nil ? "Continue While Downloading" : "Continue") { advance() }
                 .buttonStyle(HubButtonStyle(kind: .primary))
                 .keyboardShortcut(.defaultAction)
@@ -285,18 +297,19 @@ struct OnboardingView: View {
         if transcribing { return "Transcribing…" }
         if let transcript { return transcript.isEmpty ? "Nothing was heard" : "Speech recognition works" }
         if missingPrerequisite != nil { return "Not ready yet" }
-        return "Click Test and say a sentence"
+        return "Hold \(key), say something, then let go"
     }
 
     private var tryoutDetail: String {
-        if recording { return "Say a sentence, then click Stop" }
+        if recording { return shortcutHeld ? "Let go of \(key) when you’re done" : "Say a sentence, then click Stop" }
         if transcribing { return "Turning your speech into text" }
         if let transcript {
             return transcript.isEmpty ? "Try again a little louder."
+                : replay ? "Now try it in a text field in another app."
                 : "Click Start Using Parla, then try dictating in a text field in another app."
         }
         if missingPrerequisite != nil { return "Test becomes available once that’s done." }
-        return "Parla shows the text here. Nothing is typed into other apps."
+        return "Your words show up here. Nothing is typed into other apps. You can also click Test."
     }
 
     private var tryout: some View {
@@ -306,7 +319,7 @@ struct OnboardingView: View {
             } else if let tryoutError {
                 HubBanner(text: tryoutError)
             }
-            HubSection("Check speech recognition") {
+            HubSection("Try your shortcut") {
                 HubRow(tryoutTitle, detail: tryoutDetail) {
                     HStack(spacing: 10) {
                         if recording { ListeningIndicator() }
@@ -358,6 +371,19 @@ struct OnboardingView: View {
         }
     }
 
+    /// Push-to-talk while this step is shown and focused (see ShortcutPractice).
+    private func practice(_ action: ShortcutPractice.Action) {
+        guard step == 2 else { return }
+        switch action {
+        case .start:
+            // A recording started with Test keeps its Stop button.
+            guard !recording, !transcribing, missingPrerequisite == nil else { return }
+            startTryout(); shortcutHeld = recording
+        case .stop: if shortcutHeld { stopTryout() }
+        case .cancel: if shortcutHeld { endTryout() }
+        }
+    }
+
     private func startTryout() {
         transcript = nil
         tryoutError = model.onTryoutStart()
@@ -365,7 +391,8 @@ struct OnboardingView: View {
     }
 
     private func stopTryout() {
-        recording = false
+        guard recording else { return }
+        recording = false; shortcutHeld = false
         transcribing = true
         model.onTryoutStop { text in
             transcribing = false
@@ -375,6 +402,7 @@ struct OnboardingView: View {
 
     /// The window can close mid-recording; the mic must not stay open for it.
     private func endTryout() {
+        shortcutHeld = false
         guard recording || transcribing else { return }
         recording = false; transcribing = false
         model.onTryoutCancel()
@@ -382,6 +410,7 @@ struct OnboardingView: View {
 
     private func advance() {
         endTryout()
+        if replay { model.practiceRequested = false; return }
         if step < Self.titles.count - 1 {
             step += 1
         } else {
@@ -395,7 +424,7 @@ struct OnboardingView: View {
 /// app" a property of the code rather than a promise.
 extension AppDelegate {
     func tryoutStart() -> String? {
-        guard MainActor.assumeIsolated({ invocation.beginTryout() }) else { return "Finish the current dictation first." }
+        guard MainActor.assumeIsolated({ invocation.beginTryout(suspendHotkeys: !shortcutPractice.isActive) }) else { return "Finish the current dictation first." }
         let request = RecognitionRequest(settings: store.load())
         let refusal: String? = MainActor.assumeIsolated {
             guard store.lastError == nil, !invocation.secureEvidence() else { return "Can't start right now. Check your settings and try again." }
