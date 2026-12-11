@@ -1,0 +1,111 @@
+import XCTest
+import Darwin
+@testable import ParlaCore
+@testable import Parla
+
+private struct RejectingVerifier: LinkPeerVerifying { func verify(socket: Int32) -> Bool { false } }
+private struct AcceptingVerifier: LinkPeerVerifying { func verify(socket: Int32) -> Bool { true } }
+
+/// Connects to `path` and reads until EOF or the first newline, off the main
+/// thread so the link's main-queue sources keep running.
+private func readFirstLine(_ path: String) async -> Data? {
+    await withCheckedContinuation { done in
+        DispatchQueue.global().async {
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            defer { close(fd) }
+            var tv = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            guard WittyLink.connect(fd, path: path) else { return done.resume(returning: nil) }
+            var got = Data(), buf = [UInt8](repeating: 0, count: 1024)
+            while true {
+                let n = read(fd, &buf, buf.count)
+                if n <= 0 { break }
+                got.append(contentsOf: buf[0..<n])
+                if got.contains(0x0A) { break }
+            }
+            done.resume(returning: got)
+        }
+    }
+}
+
+@MainActor
+final class WittyLinkTests: XCTestCase {
+    private var dir = ""
+    private var path: String { dir + "/link.sock" }
+
+    override func setUp() {
+        dir = "/tmp/pl-\(UUID().uuidString.prefix(8))/Parla"
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(atPath: (dir as NSString).deletingLastPathComponent)
+    }
+
+    func testUnverifiedPeerIsClosedBeforeAnySend() async {
+        let link = WittyLink(socketPath: path, verifier: RejectingVerifier())
+        link.start()
+        defer { link.stop() }
+        XCTAssertTrue(link.isListening)
+        let got = await readFirstLine(path)
+        XCTAssertEqual(got, Data())
+        XCTAssertFalse(link.isConnected)
+    }
+
+    func testVerifiedPeerGetsHello() async {
+        let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        link.start()
+        defer { link.stop() }
+        let got = await readFirstLine(path)
+        XCTAssertEqual(got.map { String(decoding: $0, as: UTF8.self) }, #"{"ready":true,"t":"hello","v":1}"# + "\n")
+    }
+
+    func testSecondServerOnLiveSocketDoesNotStealIt() async {
+        let a = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        a.start()
+        defer { a.stop() }
+        let b = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        b.start()
+        defer { b.stop() }
+        XCTAssertTrue(a.isListening)
+        XCTAssertFalse(b.isListening)
+        let got = await readFirstLine(path)
+        XCTAssertEqual(got?.last, 0x0A, "A still accepts and says hello")
+    }
+
+    func testStaleSocketFileIsReplaced() {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // A crashed Parla leaves a bound socket file nobody listens on.
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        let dead = socket(AF_UNIX, SOCK_STREAM, 0)
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(dead, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        close(dead)
+        XCTAssertEqual(bound, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        link.start()
+        defer { link.stop() }
+        XCTAssertTrue(link.isListening)
+    }
+
+    func testSocketFileIs0600AndDirectory0700() {
+        let link = WittyLink(socketPath: path, verifier: AcceptingVerifier())
+        link.start()
+        defer { link.stop() }
+        var s = stat(), d = stat()
+        XCTAssertEqual(stat(path, &s), 0)
+        XCTAssertEqual(stat(dir, &d), 0)
+        XCTAssertEqual(s.st_mode & 0o777, 0o600)
+        XCTAssertEqual(d.st_mode & 0o777, 0o700)
+    }
+
+    func testNoVerifierMeansNoSocket() {
+        let link = WittyLink(socketPath: path, verifier: nil)
+        link.start()
+        XCTAssertFalse(link.isListening)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+}
