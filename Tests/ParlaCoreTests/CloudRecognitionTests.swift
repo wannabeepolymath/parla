@@ -7,8 +7,10 @@ final class CloudHTTP: HTTPPosting {
     var body = Data(#"{"text":"hello world"}"#.utf8)
     var error: Error?
     var onPost: (() -> Void)?
+    var suspend = false
     func post(_ request: URLRequest) async throws -> (Data, URLResponse) {
         requests.append(request); onPost?()
+        if suspend { try await Task.sleep(nanoseconds: 30_000_000_000) } // throws when the Task is cancelled
         if let error { throw error }
         return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
@@ -117,6 +119,26 @@ final class CloudRecognitionTests: XCTestCase {
         http.onPost = { withUnsafeCurrentTask { $0?.cancel() } }; http.error = URLError(.cancelled)
         let out = await Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }.value
         XCTAssertEqual(http.requests.count, 1)
+        XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
+    }
+    func testTaskCancelledWhileReadingKeyNeverUploadsOrFallsBack() async {
+        for key in ["k", nil] as [String?] {
+            let c = CloudRecognition(baseURL: base, model: "m", apiKey: { withUnsafeCurrentTask { $0?.cancel() }; return key },
+                                     http: http, local: { self.local })
+            let samples = samples
+            let out = await Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }.value
+            XCTAssertEqual(out, .canceled, String(describing: key)); XCTAssertNil(c.lastFallback)
+        }
+        XCTAssertTrue(http.requests.isEmpty); XCTAssertEqual(local.calls, 0)
+    }
+    func testExternalCancelDuringSuspendedUploadIsCanceledWithoutFallback() async {
+        http.suspend = true
+        let c = client(), samples = samples
+        let task = Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }
+        for _ in 0..<1000 where http.requests.isEmpty { try? await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(http.requests.count, 1)
+        task.cancel()
+        let out = await task.value
         XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
     }
     func testEmptyTextIsCompletedNotFallback() async {

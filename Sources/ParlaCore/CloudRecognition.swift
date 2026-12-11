@@ -55,6 +55,7 @@ public final class CloudRecognition: RecognitionClient {
         } catch {
             lastFallback = .unavailable
         }
+        if aborted(shouldAbort) { lastFallback = nil; return .canceled }
         // The local client is built only here, on fallback.
         guard let client = try? local() else { return .failed(.clientUnavailable) }
         return await client.recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort)
@@ -93,6 +94,7 @@ public final class CloudRecognition: RecognitionClient {
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.httpBody = body
 
+        if aborted(shouldAbort) { throw Upload.canceled }
         let result = try? await http.post(req)
         if aborted(shouldAbort) { throw Upload.canceled }
         guard let (data, response) = result, let status = (response as? HTTPURLResponse)?.statusCode else { throw Upload.failed(.unavailable) }
