@@ -34,6 +34,11 @@ public struct RecognitionRequest: Equatable, Sendable {
         }
         language = settings.language; dictionary = settings.dictionary
     }
+    private init(_ base: RecognitionRequest, selection: RecognitionSelection) {
+        self.selection = selection; modelPath = base.modelPath; language = base.language; dictionary = base.dictionary
+    }
+    /// The saved local Whisper request (same model, language, dictionary) for cloud fallback.
+    var whisperFallback: RecognitionRequest { RecognitionRequest(self, selection: .whisper(localPath: modelPath)) }
 }
 public protocol RecognitionClient: AnyObject {
     var capabilities: RecognitionCapabilities { get }

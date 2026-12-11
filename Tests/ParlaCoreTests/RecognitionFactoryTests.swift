@@ -486,4 +486,15 @@ final class RecognitionFactoryTests: XCTestCase {
         XCTAssertEqual(outcome.text, "hi")
         XCTAssertEqual(scopes.map(\.account), ["openai-compatible|https://api.groq.com/openai/v1"])
     }
+    func testCloudFallbackRefusedConsentFailsWithoutLoadingWhisper() async throws {
+        let probe = NativeProbe(); var factory = probe.factory()
+        factory.preparationPermission = { false }
+        factory.native = { _, _ in XCTFail("refused fallback must not load whisper"); throw TranscriberError(description: "x") }
+        factory.guardedNative = { _, _, _ in XCTFail("refused fallback must not load whisper"); throw TranscriberError(description: "x") }
+        factory.cloudKey = { _ in "k" }
+        let http = MockHTTP(); http.status = 500; factory.cloudHTTP = http
+        let handle = try await factory.acquire(request: cloudRequest())
+        let outcome = await handle.client.recognize(audio, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertNil(outcome.text); XCTAssertNotEqual(outcome, .canceled)
+    }
 }

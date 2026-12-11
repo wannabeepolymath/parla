@@ -100,11 +100,11 @@ public struct RecognitionFactory {
             guard policy == .standard else { throw AppleSpeechRefusal.configuration }
             let scope = try CredentialScope.compatible(baseURL)
             // The local Whisper client is built only on fallback, never here.
+            // Fallback goes through the Whisper path below, so Safe Start and consent apply as for any Whisper dictation.
             let client = CloudRecognition(baseURL: baseURL, model: model, apiKey: { [cloudKey] in cloudKey(scope) }, http: cloudHTTP,
-                local: { [admit, native, runtime, languageHints] in
-                    try admit(request.modelPath, .standard)
-                    return try WhisperTranscriber(modelPath: request.modelPath, language: request.language,
-                        native: native(request.modelPath, runtime().compute), hints: languageHints)
+                local: { [self] in
+                    FallbackClient(handle: try await acquire(request: request.whisperFallback, operation: operation,
+                        selectionEpoch: selectionEpoch, preparationEpoch: preparationEpoch))
                 })
             let identity = RecognitionIdentity(engine: .cloud, selection: request.selection, artifact: .remote(baseURL: baseURL, model: model),
                 generation: nil, runtime: nil, unknownRevisionScope: UUID())
@@ -164,6 +164,19 @@ public struct RecognitionFactory {
         let handle = RecognitionHandle(owner: owner, capture: capture, preparation: permit)
         diagnostics?.recognition(identity: identity, capabilities: owner.capabilities)
         return handle
+    }
+}
+
+/// Cloud fallback's local client: decodes through the guarded Whisper handle (first-request recording included).
+private final class FallbackClient: RecognitionClient {
+    let handle: RecognitionHandle
+    init(handle: RecognitionHandle) { self.handle = handle }
+    func recognize(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
+        let result = await handle.recognize(samples, pass: .fullFinal, shouldAbort: shouldAbort) // prompt from the request's dictionary
+        return result.canceled ? .canceled : result.native
+    }
+    func transcribe(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> String? {
+        await recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort).text
     }
 }
 

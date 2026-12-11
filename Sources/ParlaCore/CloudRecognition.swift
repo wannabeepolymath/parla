@@ -35,10 +35,10 @@ public final class CloudRecognition: RecognitionClient {
     let baseURL: String, model: String
     let apiKey: () -> String?
     let http: HTTPPosting
-    let local: () throws -> RecognitionClient
+    let local: () async throws -> RecognitionClient
 
     public init(baseURL: String, model: String, apiKey: @escaping () -> String?, http: HTTPPosting = URLSessionPoster(),
-                local: @escaping () throws -> RecognitionClient) {
+                local: @escaping () async throws -> RecognitionClient) {
         self.baseURL = baseURL; self.model = model; self.apiKey = apiKey; self.http = http; self.local = local
     }
 
@@ -57,7 +57,7 @@ public final class CloudRecognition: RecognitionClient {
         }
         if aborted(shouldAbort) { lastFallback = nil; return .canceled }
         // The local client is built only here, on fallback.
-        guard let client = try? local() else { return .failed(.clientUnavailable) }
+        guard let client = try? await local() else { return .failed(.clientUnavailable) }
         if aborted(shouldAbort) { lastFallback = nil; return .canceled } // building the local model can take a while
         return await client.recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort)
     }
