@@ -27,6 +27,11 @@ public final class CloudRecognition: RecognitionClient {
             case .keyRejected: return "Cloud key rejected — used the local model"
             }
         }
+        /// The pill to show after delivery, or nil to leave it: only a plain success is replaced
+        /// (errors, cleanup warnings and history feedback stay), and never over a password field.
+        public func hudNotice(over shown: HUDState?, secure: Bool) -> HUDState? {
+            !secure && shown == .done ? .notice(message) : nil
+        }
     }
     public private(set) var lastFallback: Fallback?
     public let capabilities = RecognitionCapabilities.cloud

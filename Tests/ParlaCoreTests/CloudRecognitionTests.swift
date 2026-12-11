@@ -216,6 +216,14 @@ final class CloudRecognitionTests: XCTestCase {
         XCTAssertEqual(req.allHTTPHeaderFields?.filter { $0.value.contains(secret) }.map(\.key), ["Authorization"])
         XCTAssertFalse(CloudRecognition.Fallback.unavailable.message.contains(secret))
     }
+    func testFallbackNoticeOnlyReplacesPlainSuccessOutsideSecureFields() {
+        let f = CloudRecognition.Fallback.unavailable
+        XCTAssertEqual(f.hudNotice(over: .done, secure: false), .notice(f.message))
+        XCTAssertNil(f.hudNotice(over: .done, secure: true)) // never over a password field
+        for shown: HUDState? in [nil, .error("x"), .rawFallback("x"), .savedToHistory, .cleanedInHistory, .polishing, .cancelled, .notice("x")] {
+            XCTAssertNil(f.hudNotice(over: shown, secure: false), "\(String(describing: shown))")
+        }
+    }
     func testFallbackMessages() {
         XCTAssertEqual(CloudRecognition.Fallback.unavailable.message, "Cloud unavailable — used the local model")
         XCTAssertEqual(CloudRecognition.Fallback.keyRejected.message, "Cloud key rejected — used the local model")

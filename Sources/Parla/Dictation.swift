@@ -583,8 +583,8 @@ extension AppDelegate {
                 // transcript that was dropped for it.
                 finalization.resolve(transcript: raw,
                                               secure: probe.focus == .secure || s.focus == .secure)
-                if self.pendingPolish == nil, raw != nil, probe.focus != .secure {
-                    self.showCloudFallback(fallback, s)
+                if self.pendingPolish == nil, raw != nil {
+                    self.showCloudFallback(fallback, s, secure: probe.focus == .secure)
                 }
                 defer { self.pendingPolish = nil }
                 return (self.pendingPolish, destination)
@@ -614,17 +614,17 @@ extension AppDelegate {
                 self.send(.cleanReady(outputSession, landed, text: text, failure: failure, focus: focus,
                                       metrics: outputSession.surroundingTextRun.metrics ?? (failoverRun.participated ? failoverRun.metrics
                                         : outputSession.effectiveSettings.usesAppleIntelligence || outputSession.effectiveSettings.outputMode == .selectedPreset ? cleanupUsage.snapshot() : nil)))
-                if focus != .secure { self.showCloudFallback(fallback, s) }
+                self.showCloudFallback(fallback, s, secure: focus == .secure)
             }
         }, drain: { await failoverRun.drain() })
     }
 
     /// After this generation's delivery HUD state; never for a canceled or superseded dictation.
     /// Only replaces a plain success: errors, cleanup warnings and history feedback stay visible.
-    func showCloudFallback(_ fallback: CloudRecognition.Fallback?, _ s: DictationSession.Session) {
-        guard let fallback, !s.operation.shouldAbort, s.gen == session.gen, s.delivery == .keyboard,
-              hud.shown == .done else { return }
-        hud.show(.notice(fallback.message))
+    func showCloudFallback(_ fallback: CloudRecognition.Fallback?, _ s: DictationSession.Session, secure: Bool) {
+        guard !s.operation.shouldAbort, s.gen == session.gen, s.delivery == .keyboard,
+              let notice = fallback?.hudNotice(over: hud.shown, secure: secure) else { return }
+        hud.show(notice)
     }
 
     // MARK: - Command leg
