@@ -242,7 +242,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(s.cloudTranscription.baseURL, "https://api.groq.com/openai/v1")
         XCTAssertEqual(s.cloudTranscription.model, "whisper-large-v3-turbo")
         XCTAssertFalse(s.cloudTranscription.consented)
-        s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
         let back = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s))
         XCTAssertEqual(back.recognitionEngine, .cloud)
         XCTAssertEqual(back.cloudTranscription, s.cloudTranscription)

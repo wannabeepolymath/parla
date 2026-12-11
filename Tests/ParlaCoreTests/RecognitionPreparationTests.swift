@@ -241,7 +241,7 @@ final class RecognitionPreparationTests: XCTestCase {
         XCTAssertEqual(next.snapshot.status, .trackingUnavailable); XCTAssertEqual(f.entries, 0)
     }
     private func cloudFallback(_ f: PreparationFixture, _ owner: RecognitionPreparation) async throws -> RecognitionNativeOutcome {
-        var s = Settings(); s.whisperModelPath = f.request.modelPath; s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        var s = Settings(); s.whisperModelPath = f.request.modelPath; s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
         var factory = f.factory(owner)
         factory.native = { _, _ in XCTFail("cloud fallback must use the guarded constructor"); throw TranscriberError(description: "x") }
         factory.cloudKey = { _ in "k" }

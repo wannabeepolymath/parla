@@ -46,7 +46,12 @@ public struct CleanupSettings: Codable, Equatable, Sendable {
 public struct CloudTranscriptionSettings: Codable, Equatable, Sendable {
     public var baseURL = "https://api.groq.com/openai/v1"
     public var model = "whisper-large-v3-turbo"
-    public var consented = false
+    /// The canonical host the user agreed to upload to. Consent is per host: any other baseURL host is not consented.
+    public var consentedHost: String?
+    public var consented: Bool { consentedHost != nil && consentedHost == Self.host(baseURL) }
+    public static func host(_ baseURL: String) -> String? {
+        (try? CredentialScope.compatible(baseURL)).flatMap { URLComponents(string: $0.baseURL)?.host }
+    }
     public init() {}
     // Tolerant decode: a partial block must not throw and reset all Settings.
     public init(from decoder: Decoder) throws {
@@ -54,7 +59,8 @@ public struct CloudTranscriptionSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? baseURL
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? model
-        consented = try c.decodeIfPresent(Bool.self, forKey: .consented) ?? consented
+        // A legacy `"consented": true` names no host, so it is ignored and the alert asks again.
+        consentedHost = try c.decodeIfPresent(String.self, forKey: .consentedHost)
     }
 }
 

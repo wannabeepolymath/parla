@@ -37,14 +37,14 @@ The owner finds Witty's dictation (the HeyClicky rebuild) much more accurate tha
 
 ## Decided behaviour
 
-- `RecognitionEngine.cloud` with `RecognitionSelection.cloud(baseURL:model:)`. The selection is `.invalid` unless `settings.cloudTranscription.consented == true`.
+- `RecognitionEngine.cloud` with `RecognitionSelection.cloud(baseURL:model:)`. The selection is `.invalid` unless `settings.cloudTranscription.consentedHost` equals the canonical host of `baseURL` (consent is per host; a legacy `consented: true` with no host is not consent).
 - The upload is a 16 kHz mono 16-bit PCM WAV of the final samples. Multipart fields: `file`, `model`, `response_format=json`, `temperature=0`, optional `language` (the effective Whisper language code when not nil), and optional `prompt` (dictionary hints via the existing `VocabularyHints` selection, capped by a 200-token budget).
 - Request timeout is 15 s, matching the cleanup clients.
 - Recordings whose WAV would exceed 24 MB (≈ 12.5 min) skip the upload and go straight to local.
 - The fallback covers a network error, timeout, non-200 response, unparseable body, missing key or oversize recording. It recognizes the same samples with the local Whisper model at `settings.whisperModelPath`. Cancellation never uploads and never falls back.
 - After a fallback the HUD shows a notice at the end of that dictation: `"Cloud unavailable — used the local model"`. With HTTP 401/403 it shows `"Cloud key rejected — used the local model"`.
 - Live preview: when the engine is Cloud and preview is on, the separate preview model (`recognitionPreviewModelID`) is used. If none is set, the Hub defaults it to the installed catalog model.
-- Hub: the engine picker gets **"Cloud (Groq, OpenAI…)"**. Choosing it opens a confirmation: "Parla will send each recording to `<host>` for transcription. Audio is not stored by Parla." The two buttons are **Use Cloud** and **Cancel**. Under the picker are the base URL, the model, and the key field with its status.
+- Hub: the engine picker gets **"Cloud (Groq, OpenAI…)"**. Choosing it opens a confirmation: "Parla will send each recording to `<host>` for transcription. If the cloud is unavailable, Parla uses your local model." The two buttons are **Use Cloud** and **Cancel**. Under the picker are the base URL, the model, and the key field with its status.
 
 ## Left to the builder
 

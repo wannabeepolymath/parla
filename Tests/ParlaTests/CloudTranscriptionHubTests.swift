@@ -14,7 +14,7 @@ import XCTest
         hub.onPreparationSelection = { selections.append($1.selection) }
 
         hub.settings.recognitionEngine = .cloud
-        hub.settings.cloudTranscription.consented = true
+        hub.settings.cloudTranscription.consentedHost = "api.groq.com"
         XCTAssertEqual(selections.last, .cloud(baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"))
         hub.settings.cloudTranscription.model = "whisper-large-v3"
         XCTAssertEqual(selections.last, .cloud(baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3"))
@@ -24,5 +24,7 @@ import XCTest
         hub.settings.cloudTranscription.baseURL = "https://api.openai.com/v1"
         XCTAssertFalse(hub.settings.cloudTranscription.consented)
         XCTAssertEqual(selections.last, .invalid)
+        hub.settings.cloudTranscription.baseURL = "https://api.groq.com/openai/v1"  // back to the accepted host
+        XCTAssertTrue(hub.settings.cloudTranscription.consented)
     }
 }

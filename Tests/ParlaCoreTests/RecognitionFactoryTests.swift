@@ -460,7 +460,7 @@ final class RecognitionFactoryTests: XCTestCase {
     }
 
     private func cloudRequest() -> RecognitionRequest {
-        var settings = Settings(); settings.recognitionEngine = .cloud; settings.cloudTranscription.consented = true
+        var settings = Settings(); settings.recognitionEngine = .cloud; settings.cloudTranscription.consentedHost = "api.groq.com"
         return RecognitionRequest(settings: settings)
     }
     func testCloudAcquireBuildsCloudClientWithoutLoadingWhisper() async throws {

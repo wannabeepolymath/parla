@@ -10,7 +10,7 @@ Defaults: Base URL `https://api.groq.com/openai/v1`, model `whisper-large-v3-tur
 
 ## Consent
 
-Choosing Cloud shows **Send recordings to the cloud?**, naming the server's host. Nothing is uploaded until you click **Use Cloud**; **Cancel** keeps your previous engine. If you later change the Base URL to a different host, Parla asks again: until you click **Allow…** and agree, Cloud is not used and dictation asks you to fix the engine.
+Choosing Cloud shows **Send recordings to the cloud?**, naming the server's host. Nothing is uploaded until you click **Use Cloud**; **Cancel** keeps your previous engine. Consent is per server host: Parla remembers the host you agreed to. If the Base URL later points to a different host (from the Hub or by editing settings.json), Parla asks again: until you click **Allow…** and agree, Cloud is not used and dictation asks you to fix the engine.
 
 ## Fallback
 
@@ -23,7 +23,7 @@ A canceled dictation is never uploaded or sent to the fallback. File import and 
 
 ## Privacy
 
-- Each recording is sent to the Base URL's server for transcription. What the provider keeps is up to its own policy.
+- Each recording is sent to the Base URL's server for transcription. What the provider keeps is up to its own policy. Parla's own local recovery and history settings apply as usual.
 - The API key is stored only in Keychain, for that exact base URL. It is never written to settings.json, logs or diagnostics. If AI Cleanup uses the same base URL, it shares the same key.
 - The Data & Privacy page says whether recognition is on this Mac or in the cloud.
 
@@ -37,4 +37,4 @@ Change **Base URL** and **Model** in General, then save the key for that server.
 | OpenAI | `https://api.openai.com/v1` | `whisper-1` or `gpt-4o-transcribe` |
 | Local server (any OpenAI-compatible `/audio/transcriptions`) | e.g. `http://localhost:8000/v1` | whatever the server serves |
 
-Parla always sends a key: if your local server doesn't check one, save any text as the key. With a local server, audio stays on your machine or network. Settings live under `cloudTranscription` (`baseURL`, `model`, `consented`) in settings.json.
+Parla always sends a key: if your local server doesn't check one, save any text as the key. With a local server, audio stays on your machine or network. Settings live under `cloudTranscription` (`baseURL`, `model`, `consentedHost`) in settings.json.

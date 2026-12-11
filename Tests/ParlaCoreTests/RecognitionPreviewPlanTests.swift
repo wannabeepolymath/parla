@@ -54,7 +54,7 @@ final class RecognitionPreviewPlanTests: XCTestCase {
         XCTAssertEqual(candidate.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .languageUnavailable)
     }
     func testCloudFinalAllowsLocalPreviewModel() throws {
-        var s = settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        var s = settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
         s.whisperModelPath = "/tmp/custom-not-catalog.bin" // cloud must not depend on an owned local final model
         let plan = try XCTUnwrap(RecognitionPreviewPlan(settings: s, final: RecognitionRequest(settings: s),
             generation: 1, operationID: UUID(), ordinaryPhysical: true))
@@ -63,7 +63,7 @@ final class RecognitionPreviewPlanTests: XCTestCase {
         let pinned = try XCTUnwrap(RecognitionPreviewPlan(settings: s, final: RecognitionRequest(settings: s),
             generation: 1, operationID: UUID(), ordinaryPhysical: true))
         XCTAssertEqual(pinned.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .languageUnavailable)
-        s.cloudTranscription.consented = false // .invalid final stays ineligible
+        s.cloudTranscription.consentedHost = nil // .invalid final stays ineligible
         let invalid = try XCTUnwrap(RecognitionPreviewPlan(settings: s, final: RecognitionRequest(settings: s),
             generation: 1, operationID: UUID(), ordinaryPhysical: true))
         XCTAssertEqual(invalid.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .ineligibleFinal)

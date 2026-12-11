@@ -350,17 +350,17 @@ struct EnginePicker: View {
 }
 
 extension View {
-    /// Audio never uploads before this: Use Cloud is the only thing that sets `consented`.
+    /// Audio never uploads before this: Use Cloud is the only thing that sets `consentedHost`.
     func cloudConsent(model: HubModel, isPresented: Binding<Bool>) -> some View {
         let host = HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "the server in Base URL"
         return alert("Send recordings to the cloud?", isPresented: isPresented) {
             Button("Use Cloud") {
-                model.settings.cloudTranscription.consented = true
+                model.settings.cloudTranscription.consentedHost = HubModel.cloudHost(model.settings.cloudTranscription.baseURL)
                 model.settings.recognitionEngine = .cloud
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Parla will send each recording to \(host) for transcription. Audio is not stored by Parla. If the cloud is unavailable, Parla uses your local model.")
+            Text("Parla will send each recording to \(host) for transcription. If the cloud is unavailable, Parla uses your local model.")
         }
     }
 }

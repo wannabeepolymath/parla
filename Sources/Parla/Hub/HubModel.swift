@@ -243,10 +243,6 @@ final class HubModel: ObservableObject {
     private var activityShadowDraftTouched = false
     @Published var settings = Settings() { didSet {
         if !loading, oldValue.cloudTranscription.baseURL != settings.cloudTranscription.baseURL {
-            // Consent names a host; a different host asks again.
-            if Self.cloudHost(oldValue.cloudTranscription.baseURL) != Self.cloudHost(settings.cloudTranscription.baseURL) {
-                settings.cloudTranscription.consented = false
-            }
             cloudKeyDraft = ""; refreshCloudKeyStatus()
         }
         // Cloud is batch-only: live preview needs a local model, not "Same as dictation".
@@ -483,9 +479,7 @@ final class HubModel: ObservableObject {
     @Published var cloudKeyDraft = ""
     @Published private(set) var cloudKeyStatus: CredentialStatus?
     @Published var cloudKeyMessage: String?
-    static func cloudHost(_ baseURL: String) -> String? {
-        (try? CredentialScope.compatible(baseURL)).flatMap { URLComponents(string: $0.baseURL)?.host }
-    }
+    static func cloudHost(_ baseURL: String) -> String? { CloudTranscriptionSettings.host(baseURL) }
     func refreshCloudKeyStatus() {
         cloudKeyStatus = (try? CredentialScope.compatible(settings.cloudTranscription.baseURL)).map { store.credentials.status($0) }
     }

@@ -641,7 +641,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.recorder.setWarm(s.warmMic)
             // The Hub's model picker writes whisperModelPath through this same
             // save, so a changed path is the signal to swap the loaded context.
-            if (s.whisperModelPath ?? WhisperTranscriber.defaultModelPath()) != self.lastGoodModelPath {
+            // A non-Whisper selection (e.g. Cloud with the same path) releases the resident there.
+            if (s.whisperModelPath ?? WhisperTranscriber.defaultModelPath()) != self.lastGoodModelPath
+                || RecognitionRequest(settings: s).selection.engine != .whisper {
                 self.scheduleModelSetup()
             }
         }

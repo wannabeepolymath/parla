@@ -78,19 +78,31 @@ final class RecognitionRequestTests: XCTestCase {
     func testCloudSelectionRequiresConsent() {
         var s = Settings(); s.recognitionEngine = .cloud
         XCTAssertEqual(RecognitionRequest(settings: s).selection, .invalid)
-        s.cloudTranscription.consented = true
+        s.cloudTranscription.consentedHost = "api.groq.com"
         XCTAssertEqual(RecognitionRequest(settings: s).selection, .cloud(baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"))
         XCTAssertEqual(RecognitionRequest(settings: s).metricLabel, "cloud-whisper-large-v3-turbo")
     }
+    func testCloudConsentIsBoundToTheAcceptedHost() throws {
+        func selection(_ json: String) throws -> RecognitionSelection {
+            RecognitionRequest(settings: try JSONDecoder().decode(Settings.self, from: Data(json.utf8))).selection
+        }
+        // Consent for host A, baseURL edited (e.g. by hand in settings.json) to host B.
+        XCTAssertEqual(try selection(#"{"recognitionEngine":"cloud","cloudTranscription":{"baseURL":"https://api.openai.com/v1","consentedHost":"api.groq.com"}}"#), .invalid)
+        // Legacy boolean consent names no host.
+        XCTAssertEqual(try selection(#"{"recognitionEngine":"cloud","cloudTranscription":{"consented":true}}"#), .invalid)
+        // Matching canonical host (case, trailing slash) is consented.
+        XCTAssertEqual(try selection(#"{"recognitionEngine":"cloud","cloudTranscription":{"baseURL":"https://API.groq.com/openai/v1/","consentedHost":"api.groq.com"}}"#),
+                       .cloud(baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"))
+    }
     func testCloudSelectionInvalidForBadBaseURL() {
-        var s = Settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        var s = Settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
         for bad in ["groq", "https://x.com/v1?key=abc", "ftp://x.com", ""] {
             s.cloudTranscription.baseURL = bad
             XCTAssertEqual(RecognitionRequest(settings: s).selection, .invalid, bad)
         }
     }
     func testCloudSelectionInvalidForBlankModel() {
-        var s = Settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        var s = Settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
         for blank in ["", "  \n"] {
             s.cloudTranscription.model = blank
             XCTAssertEqual(RecognitionRequest(settings: s).selection, .invalid, blank)
