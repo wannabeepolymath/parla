@@ -48,6 +48,19 @@ final class ModelCatalogTests: XCTestCase {
         }
     }
 
+    func testEnglishModelsOfferTheirPinnedMultilingualEquivalents() throws {
+        for (english, equivalent) in [("base.en", "base"), ("small.en-q5_1", "small-q5_1")] {
+            let model = try XCTUnwrap(ModelCatalog.all.first { $0.id == english })
+            let other = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: model.filename))
+            XCTAssertEqual(other.id, equivalent)
+            XCTAssertNotEqual(model.sha256, other.sha256)
+            XCTAssertFalse(other.englishOnly)
+            XCTAssertNil(ModelCatalog.multilingualEquivalent(for: other.filename))
+        }
+        XCTAssertTrue(ModelCatalog.isEnglishOnly(path: "/custom/ggml-tiny.en-q5_0.bin"))
+        XCTAssertFalse(ModelCatalog.isEnglishOnly(path: "/folder.en/ggml-base.bin"))
+    }
+
     func testDefaultIsBaseEnSoExistingInstallsKeepWorking() {
         XCTAssertEqual(ModelCatalog.default.id, "base.en")
         XCTAssertEqual(ModelCatalog.path(for: ModelCatalog.default),

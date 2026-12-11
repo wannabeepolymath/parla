@@ -27,6 +27,7 @@ public enum DiagnosticProvider: String, Codable, Sendable { case unknown, anthro
 public enum DiagnosticASRModel: String, Codable, Sendable {
     case unavailable
     case parakeetINT4 = "parakeet-tdt-v3-int4"
+    case base = "base", small = "small-q5_1"
     case baseEnglish = "base.en", smallEnglish = "small.en-q5_1", turbo = "large-v3-turbo-q5_0"
 }
 public enum DiagnosticProviderModel: String, Codable, Sendable {

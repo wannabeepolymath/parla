@@ -352,7 +352,6 @@ extension ModelCatalog.Model {
     var hubName: String {
         displayName.replacingOccurrences(of: ", quantized", with: "").replacingOccurrences(of: " (quantized)", with: "")
     }
-    var englishOnly: Bool { displayName.contains("English") }
     var hubDetail: String {
         (englishOnly ? "English only" : "Multilingual, about 100 languages") + " · " + sizeLabel
             + (displayName.contains("quantized") ? " · compressed" : "")

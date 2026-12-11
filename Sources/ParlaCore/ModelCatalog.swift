@@ -24,6 +24,7 @@ public enum ModelCatalog {
         public let bytes: Int64
         public let sha256: String
 
+        public var englishOnly: Bool { ModelCatalog.isEnglishOnly(path: filename) }
         public var filename: String { "ggml-\(id).bin" }
         /// Same URL shape scripts/download-model.sh already uses.
         public var url: URL {
@@ -34,10 +35,8 @@ public enum ModelCatalog {
         }
     }
 
-    /// Three rungs, not Handy's 67: a floor, a middle, and the best model that
-    /// still fits in a reasonable download. Quantization is nearly free quality
-    /// — large-v3-turbo-q5_0 is 574 MB against 1,620 MB for the same weights
-    /// unquantized (docs/research/04-asr-engines.md §1).
+    /// Keep the English models first and offer their multilingual counterparts
+    /// through the same explicit, verified download flow.
     public static let all: [Model] = [
         Model(id: "base.en",
               displayName: "Base (English)",
@@ -47,6 +46,14 @@ public enum ModelCatalog {
               displayName: "Small (English, quantized)",
               bytes: 190_098_681,
               sha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"),
+        Model(id: "base",
+              displayName: "Base (Multilingual)",
+              bytes: 147_951_465,
+              sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"),
+        Model(id: "small-q5_1",
+              displayName: "Small (Multilingual, quantized)",
+              bytes: 190_085_487,
+              sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"),
         Model(id: "large-v3-turbo-q5_0",
               displayName: "Large v3 Turbo (quantized)",
               bytes: 574_041_195,
@@ -66,6 +73,16 @@ public enum ModelCatalog {
     public static func model(atPath path: String) -> Model? {
         let name = (path as NSString).lastPathComponent
         return all.first { $0.filename == name }
+    }
+
+    public static func isEnglishOnly(path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return name.hasSuffix(".en.bin") || name.hasSuffix(".en") || name.contains(".en-q")
+    }
+
+    public static func multilingualEquivalent(for path: String) -> Model? {
+        guard let model = model(atPath: path), model.englishOnly else { return nil }
+        return all.first { $0.id == model.id.replacingOccurrences(of: ".en", with: "") }
     }
 
     public static var directory: URL {
