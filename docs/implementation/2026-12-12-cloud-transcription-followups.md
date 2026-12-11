@@ -8,7 +8,8 @@ Dictation started by an automation (`Sources/Parla/DictationInvocationHost.swift
 
 ## Small known gaps
 
-1. **Keyless local servers always fall back.** Parla only uploads when a key is saved. A local OpenAI-compatible server that needs no key falls back to the local model on every dictation unless the user saves any text as the key. The docs say so. A real fix is an explicit "no key needed" option for that base URL.
+1. **Done:** a local or private-network Base URL with no saved key now uploads without an Authorization header.
+   ~~**Keyless local servers always fall back.** Parla only uploads when a key is saved. A local OpenAI-compatible server that needs no key falls back to the local model on every dictation unless the user saves any text as the key. The docs say so. A real fix is an explicit "no key needed" option for that base URL.~~
 2. **The fallback notice has no automated test.** `showCloudFallback` (shown only when the HUD is on `.done`, so errors and warnings aren't overwritten) is checked by hand only.
 3. **Editing the server address clears consent per keystroke.** Consent is bound to the host, so typing a new Base URL clears it and the user has to click **Allow…** again. Expected, but it could wait until editing ends.
 4. **One Keychain message names the wrong feature.** `CleanupFactory.swift` says "Your API key needs to move to Keychain. Open AI Cleanup and click Refresh." even when the key is the Cloud transcription key.

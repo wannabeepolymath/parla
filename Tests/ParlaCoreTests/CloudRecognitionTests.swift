@@ -83,6 +83,29 @@ final class CloudRecognitionTests: XCTestCase {
         await assertFallback(client(key: nil), .keyRejected, requests: 0)
         await assertFallback(client(key: "  \n"), .keyRejected, requests: 0)
     }
+    func testKeylessLocalServerUploadsWithoutAuthorization() async {
+        for base in ["http://localhost:8000/v1", "http://127.0.0.1:8000/v1", "http://[::1]:8000/v1", "http://mac-mini.local/v1",
+                     "http://10.0.0.5/v1", "http://172.16.1.2/v1", "http://172.31.255.1/v1", "http://192.168.1.20:9000/v1"] {
+            let http = CloudHTTP()
+            let c = CloudRecognition(baseURL: base, model: "m", apiKey: { nil }, http: http, local: { self.local })
+            let out = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+            XCTAssertEqual(out.text, "hello world", base); XCTAssertNil(c.lastFallback, base)
+            XCTAssertNil(http.requests.first?.value(forHTTPHeaderField: "Authorization"), base)
+        }
+    }
+    func testKeylessRemoteServerStillFallsBack() async {
+        for base in ["https://api.groq.com/openai/v1", "http://172.32.0.1/v1", "http://11.0.0.1/v1", "http://192.169.0.1/v1", "http://localhost.example.com/v1"] {
+            let http = CloudHTTP()
+            let c = CloudRecognition(baseURL: base, model: "m", apiKey: { nil }, http: http, local: { self.local })
+            _ = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+            XCTAssertEqual(c.lastFallback, .keyRejected, base); XCTAssertEqual(http.requests.count, 0, base)
+        }
+    }
+    func testSavedKeyIsSentToLocalServer() async {
+        let c = CloudRecognition(baseURL: "http://localhost:8000/v1", model: "m", apiKey: { "k" }, http: http, local: { self.local })
+        _ = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(http.requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer k")
+    }
     func testOversizeSkipsUpload() async {
         let c = client()
         let out = await c.recognize([Float](repeating: 0, count: (CloudWAV.maxBytes - 44) / 2 + 1), initialPrompt: nil, language: nil, shouldAbort: nil)

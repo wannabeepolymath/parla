@@ -247,7 +247,7 @@ struct GeneralPage: View {
         }
         HubDivider()
         APIKeyRow(saved: model.cloudKeyStatus == .present,
-                  status: model.cloudKeyStatus == .missing ? "No key saved. For a local server, any text works."
+                  status: model.cloudKeyStatus == .missing ? "No key saved. A server on this Mac or your local network doesn’t need one."
                       : model.cloudKeyStatus?.message ?? "Enter a valid http or https base URL.",
                   draft: $model.cloudKeyDraft,
                   save: { model.changeCloudKey(remove: false) }, remove: { model.changeCloudKey(remove: true) }) { EmptyView() }

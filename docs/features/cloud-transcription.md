@@ -37,4 +37,4 @@ Change **Base URL** and **Model** in General, then save the key for that server.
 | OpenAI | `https://api.openai.com/v1` | `whisper-1` or `gpt-4o-transcribe` |
 | Local server (any OpenAI-compatible `/audio/transcriptions`) | e.g. `http://localhost:8000/v1` | whatever the server serves |
 
-Parla always sends a key: if your local server doesn't check one, save any text as the key. With a local server, audio stays on your machine or network. Settings live under `cloudTranscription` (`baseURL`, `model`, `consentedHost`) in settings.json.
+A key is optional for a server on this Mac or your local network (`localhost`, `127.x.x.x`, `::1`, a `.local` name, or a `10.x`, `172.16–31.x` or `192.168.x` address): with no key saved, Parla uploads without one. Any other server needs a saved key, and a saved key is always sent. With a local server, audio stays on your machine or network. Settings live under `cloudTranscription` (`baseURL`, `model`, `consentedHost`) in settings.json.

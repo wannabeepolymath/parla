@@ -70,12 +70,28 @@ public final class CloudRecognition: RecognitionClient {
     /// The user's cancel and Swift Task cancellation both mean: no upload, no fallback.
     private func aborted(_ shouldAbort: (() -> Bool)?) -> Bool { shouldAbort?() == true || Task.isCancelled }
 
+    /// Loopback, `.local`, or a private IPv4 range (10/8, 172.16/12, 192.168/16).
+    /// ponytail: literal host check only; no DNS, so a public name resolving to a private IP still needs a key.
+    static func isLocalHost(_ host: String?) -> Bool {
+        guard let h = host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) else { return false }
+        if h == "localhost" || h == "::1" || h.hasSuffix(".local") { return true }
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = parts.compactMap { UInt8($0) }
+        guard parts.count == 4, octets.count == 4 else { return false }
+        switch (octets[0], octets[1]) {
+        case (127, _), (10, _), (192, 168), (172, 16...31): return true
+        default: return false
+        }
+    }
+
     private func upload(_ samples: [Float], prompt: String?, language: String?, shouldAbort: (() -> Bool)?) async throws -> String {
         if aborted(shouldAbort) { throw Upload.canceled }
         guard 44 + samples.count * 2 <= CloudWAV.maxBytes else { throw Upload.failed(.unavailable) }
-        guard let key = apiKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { throw Upload.failed(.keyRejected) }
         let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         guard let url = URL(string: base + "/audio/transcriptions") else { throw Upload.failed(.unavailable) }
+        let key = apiKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // A server on this Mac or the local network may need no key; anything else does.
+        guard !key.isEmpty || Self.isLocalHost(url.host) else { throw Upload.failed(.keyRejected) }
 
         let boundary = "parla-" + UUID().uuidString
         var body = Data()
@@ -93,7 +109,7 @@ public final class CloudRecognition: RecognitionClient {
         req.httpMethod = "POST"
         req.timeoutInterval = 15
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         req.httpBody = body
 
         if aborted(shouldAbort) { throw Upload.canceled }
