@@ -410,6 +410,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastGoodModelPath: String?
     var lastModelUse = Date()
     var unloadTimer: Timer?
+    // Menu-bar spin while recording: the logo's pills turn round a ball, faster as you speak.
+    var spinTimer: Timer?
+    var spinTarget: Float = 0 // latest mic level, 0–1
+    var spinLevel = 0.0, spinSpeed = 0.12, spinAngle = 0.0
     let unloadPolicy = ModelUnloadPolicy.default
     // Discovery, the menu's update line and the install transaction.
     let experimentalRetryOwner = ExperimentalHistoryRetryOwner()
@@ -915,7 +919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The Hub remains reachable from the menu and Finder reopen.
 
         recorder.onLevel = { [weak self] level in
-            DispatchQueue.main.async { self?.hud.push(level: level) }
+            DispatchQueue.main.async { self?.hud.push(level: level); self?.spinTarget = min(1, level * 8) }
         }
 
         // Capture ended without an fn-up: the 10-minute cap (which is also the
@@ -1234,6 +1238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// store.lastError reflects the most recent load() — refreshed at launch, and on
     /// any dictation or menu open that finds settings.json changed.
     private func showMeetingIndicator() {
+        stopSpin()
         statusItem.button?.image = NSImage(systemSymbolName:"record.circle.fill",accessibilityDescription:"Meeting recording active")
         statusItem.button?.contentTintColor = .systemRed
         statusItem.button?.title = " Recording"
@@ -1242,6 +1247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showIdle() {
         onMainActor { WittyLink.shared.readinessChanged() } // the health reconcile point (model load, menu open, meeting end)
         if meetingRecording { showMeetingIndicator(); return }
+        stopSpin()
         statusItem.button?.contentTintColor = nil
         statusItem.button?.toolTip = nil
         // modelReady, not `transcriber != nil`: an idle unload is not a problem
@@ -1271,15 +1277,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let icon = Self.menuBarIcon {
             statusItem.button?.title = ""
             statusItem.button?.image = icon
+            startSpin()
         } else {
             setStatus("🔴")
         }
+    }
+
+    /// 30 fps while recording. Speed eases up fast when you talk and coasts down
+    /// when you pause. Same numbers as website/assets/parla-sphere.js.
+    func startSpin() {
+        guard spinTimer == nil, let icon = Self.menuBarIcon,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        spinTarget = 0; spinLevel = 0; spinSpeed = 0.12; spinAngle = 0
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let dt = 1.0 / 30, level = Double(self.spinTarget)
+            self.spinLevel += (level - self.spinLevel) * (1 - exp(-dt / (level > self.spinLevel ? 0.05 : 0.2)))
+            let speed = 0.12 + 1.5 * self.spinLevel // rad/s
+            self.spinSpeed += (speed - self.spinSpeed) * (1 - exp(-dt / (speed > self.spinSpeed ? 0.25 : 0.8)))
+            self.spinAngle += dt * self.spinSpeed
+            self.statusItem.button?.image = Self.sphereIcon(angle: self.spinAngle, size: icon.size)
+        }
+        RunLoop.main.add(timer, forMode: .common) // keep turning while the menu is open
+        spinTimer = timer
+    }
+
+    func stopSpin() { spinTimer?.invalidate(); spinTimer = nil }
+
+    /// One frame: the logo's pills on a ball's equator, 30° apart, drawn back to
+    /// front with a cut gap so they never merge. Angle 0 is the logo pose.
+    static func sphereIcon(angle: Double, size: NSSize) -> NSImage? {
+        let w = Int(size.width * 2), h = Int(size.height * 2) // ponytail: fixed 2x, fine on 1x screens too
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let unit = min(Double(w) / 510, Double(h) / 540), cx = Double(w) / 2, cy = Double(h) / 2
+        var pills: [(depth: Double, x: Double, rx: Double, ry: Double)] = []
+        for i in 0..<12 {
+            let l = (angle + Double(i) * .pi / 6 + .pi).truncatingRemainder(dividingBy: 2 * .pi) - .pi
+            guard abs(l) < .pi / 2 else { continue }
+            let scale = 1 - 0.59 * pow(1 - cos(l), 0.62)
+            let rim = max(0, min(1, (.pi / 2 - abs(l)) / 0.42))
+            let rx = 62 * scale * rim
+            guard rx * unit > 0.3 else { continue }
+            pills.append((abs(l), 235 * sin(l), rx, 268 * scale * (0.6 + 0.4 * rim)))
+        }
+        ctx.setFillColor(.black)
+        for p in pills.sorted(by: { $0.depth > $1.depth }) {
+            for (mode, grow) in [(CGBlendMode.clear, 22.0), (.normal, 0)] {
+                ctx.setBlendMode(mode)
+                ctx.fillEllipse(in: CGRect(x: cx + (p.x - p.rx - grow) * unit, y: cy - (p.ry + grow) * unit,
+                                           width: 2 * (p.rx + grow) * unit, height: 2 * (p.ry + grow) * unit))
+            }
+        }
+        guard let cg = ctx.makeImage() else { return nil }
+        let img = NSImage(cgImage: cg, size: size)
+        img.isTemplate = true
+        return img
     }
 
     // Text/emoji states (… transcribing, ⚠️ error) clear any logo image
     // first so they don't render side by side.
     func setStatus(_ s: String) {
         if meetingRecording { showMeetingIndicator(); return }
+        stopSpin()
         statusItem.button?.image = nil
         statusItem.button?.title = s
     }
