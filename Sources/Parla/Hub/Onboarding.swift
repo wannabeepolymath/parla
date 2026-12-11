@@ -457,15 +457,8 @@ extension AppDelegate {
 /// Animated waveform while the test listens (static on macOS 13).
 private struct ListeningIndicator: View {
     var body: some View {
-        Group {
-            if #available(macOS 14.0, *) {
-                Image(systemName: "waveform").symbolEffect(.variableColor.iterative, options: .repeating)
-            } else {
-                Image(systemName: "waveform")
-            }
-        }
-        .font(.system(size: 16, weight: .medium))
-        .foregroundStyle(Theme.accent)
-        .accessibilityLabel("Listening")
+        // No level here; the HUD's sphere shows the live level during the try-out.
+        // The row title already says "Listening…", so the sphere stays hidden from VoiceOver.
+        ParlaSphereView(size: 24, color: Theme.accent)
     }
 }

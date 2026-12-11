@@ -1,5 +1,6 @@
 import AppKit
 import ParlaCore
+import SwiftUI
 
 /// Floating pill shown while dictating. All methods are main-thread only.
 // ponytail: @unchecked Sendable — main-thread-only by contract, lets async
@@ -12,8 +13,12 @@ final class HUD: @unchecked Sendable {
     private let panel: NSPanel
     private let pill = DraggablePill(frame: HUD.activePillFrame)
     private let label = NSTextField(labelWithString: "")
-    private let dot = NSView()
-    private let waveform = WaveformView()
+    private let sphereModel = ParlaSphereModel()
+    private lazy var sphere = ClickThroughHostingView(rootView: ParlaSphereView(external: sphereModel))
+    /// The voice sphere is the recording cue. Detached when hidden, so its timeline stops.
+    private func showSphere(_ on: Bool) {
+        if on, sphere.superview == nil { pill.addSubview(sphere) } else if !on { sphere.removeFromSuperview() }
+    }
     private let appIcon = NSImageView() // shown only inside the drag chip
     private var hideItem: DispatchWorkItem?
     var schedule: (TimeInterval, DispatchWorkItem) -> Void = { delay, item in
@@ -72,7 +77,7 @@ final class HUD: @unchecked Sendable {
         canceledCaptureView = state
         expand()
         isIdle = false; showingToast = true
-        dot.isHidden = true; waveform.isHidden = true
+        showSphere(false)
         let isPreview: Bool
         switch state { case .preview: isPreview = true; default: isPreview = false }
         panel.setContentSize(NSSize(width: 444, height: isPreview ? 244 : 112))
@@ -239,16 +244,10 @@ final class HUD: @unchecked Sendable {
         container.addSubview(pill)
         panel.contentView = container
 
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = NSColor(srgbRed: 0.933, green: 0.416, blue: 0.416, alpha: 1).cgColor // coral (destructive-500)
-        dot.layer?.cornerRadius = 4
-        dot.frame = NSRect(x: 14, y: 18, width: 8, height: 8)
-        pill.addSubview(dot)
+        // 34 pt, the website's dictation size, centred in the pill's rounded left end.
+        sphere.frame = NSRect(x: 5, y: 5, width: 34, height: 34)
 
-        waveform.frame = NSRect(x: 30, y: 8, width: 120, height: 28)
-        pill.addSubview(waveform)
-
-        label.frame = NSRect(x: 158, y: 12, width: 92, height: 20)
+        label.frame = NSRect(x: 48, y: 12, width: 196, height: 20)
         label.textColor = .white
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.backgroundColor = .clear
@@ -304,13 +303,12 @@ final class HUD: @unchecked Sendable {
         panel.orderFrontRegardless()
     }
 
-    /// Collapse to the slim bare idle bar — dot/waveform/label hidden.
+    /// Collapse to the slim bare idle bar — sphere/label hidden.
     /// Moves the panel to the idle auto-position (or a passed target screen),
     /// animating the panel origin alongside the pill morph.
     private func collapse(animated: Bool, to screen: NSScreen? = nil) {
         isIdle = true
-        dot.isHidden = true
-        waveform.isHidden = true
+        showSphere(false)
         label.isHidden = true
         let target = (screen ?? currentScreen()).map { dockOrigin(idle: true, on: $0) }
         let frame = idlePillFrame(for: dockEdge)
@@ -392,6 +390,7 @@ final class HUD: @unchecked Sendable {
             // Re-checked: a failed write drops the link, and then the pill draws.
             if wittyDraws() {
                 panel.orderOut(nil)
+                showSphere(false)
                 if Self.inProgress(state) { wittyHeldState = state }
                 else { scheduleHide() } // settle() then tells Witty "idle", as the pill's toast would
                 return
@@ -409,14 +408,11 @@ final class HUD: @unchecked Sendable {
         default: expand()
         }
         switch state {
-        case .listening, .handsFree:
-            label.frame = NSRect(x: 158, y: 12, width: 92, height: 20)
-        case .preview, .speculativePreview:
-            // Waveform out, dot stays: the moving text is the liveness cue, but
-            // the pill must still read as recording. Room left for the dot.
-            label.frame = NSRect(x: 30, y: 12, width: 214, height: 20)
+        case .listening, .handsFree, .preview, .speculativePreview:
+            // Still recording: the sphere stays left of the label.
+            label.frame = NSRect(x: 48, y: 12, width: 196, height: 20)
         default:
-            // No waveform in these states — let longer labels use the full pill.
+            // No sphere in these states — let longer labels use the full pill.
             label.frame = NSRect(x: 16, y: 12, width: copyText == nil ? 228 : 152, height: 20)
         }
         // Preview text grows to the right, so show its tail — the newest words.
@@ -431,20 +427,17 @@ final class HUD: @unchecked Sendable {
         }
         switch state {
         case .listening(let command):
-            dot.isHidden = false
-            waveform.isHidden = false
-            waveform.clear()
+            showSphere(true)
+            sphereModel.level = 0
             label.stringValue = command ? "Command…" : "Listening…"
             panel.orderFrontRegardless()
         case .handsFree:
-            // Mid-recording relabel: keep the waveform flowing (no clear()).
-            dot.isHidden = false
-            waveform.isHidden = false
+            // Mid-recording relabel: the sphere keeps turning.
+            showSphere(true)
             label.stringValue = "Hands-free…"
             panel.orderFrontRegardless()
         case .speculativePreview(let update):
-            dot.isHidden = false
-            waveform.isHidden = true
+            showSphere(true)
             switch update {
             case .draft(let text, let englishOnly):
                 label.stringValue = text
@@ -453,67 +446,57 @@ final class HUD: @unchecked Sendable {
             }
             panel.orderFrontRegardless()
         case .preview(let text):
-            // Mid-recording, like .handsFree: no waveform clear, no scheduleHide.
-            dot.isHidden = false
-            waveform.isHidden = true
+            // Mid-recording, like .handsFree: no scheduleHide.
+            showSphere(true)
             label.stringValue = text
             panel.orderFrontRegardless()
         case .transcribing:
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "Transcribing…"
             panel.orderFrontRegardless()
         case .polishing:
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "Formatting…"
             panel.orderFrontRegardless() // no scheduleHide — a terminal state follows
         case .done:
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "✓ Pasted"
             panel.orderFrontRegardless()
             scheduleHide()
         case .savedToHistory:
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "✓ Saved to history"
             panel.orderFrontRegardless()
             scheduleHide()
         case .cleanedInHistory:
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "✓ Cleaned up in history"
             panel.orderFrontRegardless()
             scheduleHide()
         case .rawFallback(let reason):
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "⚠️ Pasted raw text: \(reason)"
             panel.orderFrontRegardless()
             scheduleHide()
         case .cancelled:
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "✕ Cancelled"
             panel.orderFrontRegardless()
             scheduleHide()
         case .error(let msg):
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = "⚠️ \(msg)"
             panel.orderFrontRegardless()
             scheduleHide()
         case .notice(let msg):
-            dot.isHidden = true
-            waveform.isHidden = true
+            showSphere(false)
             label.stringValue = msg
             panel.orderFrontRegardless()
             scheduleHide()
         }
     }
 
-    func push(level: Float) { waveform.push(level: level) }
+    func push(level: Float) { sphereModel.level = ParlaSphereMotion.level(rms: level) }
 
     func hide() { settle() }
 
@@ -634,8 +617,8 @@ final class HUD: @unchecked Sendable {
 
 /// The pill view, draggable by the user. Manual drag (not performDrag /
 /// isMovableByWindowBackground) so we get a clean end-of-drag hook and never
-/// confuse a programmatic panel move with a user drag. Subviews (label, dot,
-/// waveform) don't handle mouseDown, so it bubbles up to here.
+/// confuse a programmatic panel move with a user drag. Subviews (label, sphere)
+/// don't handle mouseDown, so it bubbles up to here.
 final class DraggablePill: NSView {
     /// Called once when a real drag begins (first mouseDragged of a press).
     var onDragStart: (() -> Void)?
@@ -667,33 +650,8 @@ final class DraggablePill: NSView {
 
 private func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { min(hi, max(lo, v)) }
 
-/// Draws the last ~30 pushed levels as centered vertical bars. No timers —
-/// motion comes only from real pushed values.
-final class WaveformView: NSView {
-    private var levels: [Float] = []
-    private let capacity = 30
 
-    func push(level: Float) {
-        levels.append(level)
-        if levels.count > capacity { levels.removeFirst(levels.count - capacity) }
-        needsDisplay = true
-    }
-
-    func clear() {
-        levels.removeAll()
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let barW: CGFloat = 3, gap: CGFloat = 1
-        let step = barW + gap
-        NSColor.white.withAlphaComponent(0.85).setFill()
-        for (i, level) in levels.enumerated() {
-            let norm = min(1, CGFloat(level) * 8)
-            let h = max(2, norm * bounds.height) // floor so silence shows a line
-            let x = CGFloat(i) * step
-            let rect = NSRect(x: x, y: (bounds.height - h) / 2, width: barW, height: h)
-            NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1).fill()
-        }
-    }
+/// Hosts the sphere without catching clicks, so a press on it still drags the pill.
+final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
