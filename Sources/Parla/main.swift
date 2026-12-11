@@ -876,6 +876,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
         WittyLink.shared.onNotchReleased = { [weak self] in self?.hud.wittyReleasedNotch() }
         WittyLink.shared.readiness = { [weak self] in self?.wittyReadiness ?? .isReady }
+        WittyLink.shared.onMessage = { WittyKeySync.shared.handle($0) }
+        // A received key takes AI Cleanup's save path; through the Hub when it exists, so its drafts and status follow.
+        WittyKeySync.shared.save = { [weak self] scope, key in
+            guard let self else { return }
+            if let hub = self.hubBootstrap.existingHub { try hub.changeCredential(scope: scope, replacement: key) }
+            else { try self.store.saveCredential(scope: scope, replacement: key) }
+        }
         WittyLink.shared.start() // after `hud` exists; Witty connects as a client
         // No proven intent-specific launch discriminator exists. All launches
         // register passively; setup/model+mic warmup starts at explicit user entry.

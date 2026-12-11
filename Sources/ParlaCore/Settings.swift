@@ -794,6 +794,14 @@ public final class SettingsStore {
         }
     }
 
+    /// The save path every provider-key change shares (AI Cleanup, Keys page, Witty key sync):
+    /// change the key, drop a matching plaintext copy, then retry any pending migration.
+    /// Returns a migration note for the user when other keys still need to move to Keychain.
+    @discardableResult public func saveCredential(scope: CredentialScope, replacement: String?) throws -> String? {
+        try changeCredential(scope: scope, replacement: replacement)
+        return migrateCredentials()
+    }
+
     // B21 authority is independent of ordinary draft persistence and the queue's
     // abort slot. All synchronous checks and initiation share this recursive lock;
     // no await occurs under it. External editors are detected by fresh reads/CAS,

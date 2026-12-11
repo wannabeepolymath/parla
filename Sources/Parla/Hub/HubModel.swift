@@ -479,21 +479,24 @@ final class HubModel: ObservableObject {
         refreshCredentialStatus()
     }
 
-    /// The one way to save (or, with nil, remove) a provider key: AI Cleanup, the Keys page and key
-    /// sync all land here, so a plaintext copy in settings.json is dropped with the change and can't
-    /// block cleanup or come back on the next migration. Throws CredentialFailure; returns a
-    /// migration note for the user when other keys still need to move to Keychain.
+    /// The one way the Hub saves (or, with nil, removes) a provider key: AI Cleanup, the Keys page and
+    /// key sync (while the Hub exists) land here. SettingsStore.saveCredential drops a plaintext copy
+    /// on disk; this also drops it from the Hub's drafts and tells Witty about the new key. Throws
+    /// CredentialFailure; returns a migration note when other keys still need to move to Keychain.
     @discardableResult func changeCredential(scope: CredentialScope, replacement: String?) throws -> String? {
         guard loadError == nil else { throw CredentialFailure("Fix settings.json before changing keys.") }
         if replacement?.isEmpty == true { return nil }
         flushPendingSave()
         guard saveError == nil || store.migrationError != nil else { throw CredentialFailure("Fix the settings error before changing keys.") }
         defer { refreshCredentialStatus() }
-        try store.changeCredential(scope: scope, replacement: replacement)
+        let note = try store.saveCredential(scope: scope, replacement: replacement)
         // Same rule as the store's on-disk strip. Never rehydrate a secret or replace unsaved endpoint/model drafts.
         if scope == .anthropic { settings.anthropicApiKey = nil }
         else if (try? CredentialScope.compatible(settings.cleanup.baseURL)) == scope { settings.cleanup.apiKey = nil }
-        return store.migrateCredentials()
+        if replacement != nil, let provider = LinkProvider.allCases.first(where: { $0.scope == scope }) {
+            MainActor.assumeIsolated { WittyKeySync.shared.localSaved(provider) } // skips keys Witty just sent
+        }
+        return note
     }
 
     @Published var words: [WordRow] = [] { didSet { if !loading { surroundingDraftChanged(); templates.relevantDraftChanged(); onScratchpadDictionaryDraftChanged(); audioImport.invalidate("Dictionary changed. Choose the file again.") }; touch() } }
