@@ -26,7 +26,7 @@ public struct RecognitionRequest: Equatable, Sendable {
                 } else { selection = .invalid }
             case .cloud:
                 let cloud = settings.cloudTranscription
-                if cloud.consented, let scope = try? CredentialScope.compatible(cloud.baseURL) {
+                if cloud.consented, !cloud.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let scope = try? CredentialScope.compatible(cloud.baseURL) {
                     selection = .cloud(baseURL: scope.baseURL, model: cloud.model)
                 } else { selection = .invalid }
             case .invalid: selection = .invalid

@@ -2,6 +2,8 @@ import Foundation
 
 public enum RecognitionEngine: String, Codable, CaseIterable, Sendable {
     case whisper, appleSpeech, parakeet, cloud, invalid
+    /// File import, saved imports and guided templates run only on local engines.
+    public var blocksLocalOnlyWork: Bool { self == .invalid || self == .cloud }
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         self = (try? c.decode(String.self)).flatMap(Self.init(rawValue:)) ?? .invalid

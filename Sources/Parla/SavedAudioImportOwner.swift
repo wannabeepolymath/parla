@@ -16,7 +16,7 @@ final class SavedAudioImportOwner: ObservableObject {
         func revoke() { lock.withLock { revoked = true } }
         func authorize(_ store: SettingsStore) -> Bool {
             guard current, let saved = try? store.savedRetrySnapshot(), !saved.recognitionConfigurationInvalid,
-                  RecognitionRequest(settings: saved).selection.engine != .invalid,
+                  !RecognitionRequest(settings: saved).selection.engine.blocksLocalOnlyWork,
                   AudioImportOwner.Configuration(saved) == configuration else { revoke(); return false }
             return true
         }

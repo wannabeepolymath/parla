@@ -41,7 +41,7 @@ final class AudioImportOwner: ObservableObject {
         func authorize(_ store: SettingsStore) -> Bool {
             guard current, !operation.shouldAbort,
                   let saved = try? store.savedRetrySnapshot(), Configuration(saved) == configuration,
-                  !saved.recognitionConfigurationInvalid, RecognitionRequest(settings: saved).selection.engine != .invalid else { revoke(); return false }
+                  !saved.recognitionConfigurationInvalid, !RecognitionRequest(settings: saved).selection.engine.blocksLocalOnlyWork else { revoke(); return false }
             return true
         }
     }
@@ -83,15 +83,16 @@ final class AudioImportOwner: ObservableObject {
         }
     }
     func observeSaved(_ store: SettingsStore) {
-        guard let saved = try? store.savedRetrySnapshot(), !saved.recognitionConfigurationInvalid, RecognitionRequest(settings: saved).selection.engine != .invalid else {
+        guard let saved = try? store.savedRetrySnapshot(), !saved.recognitionConfigurationInvalid, !RecognitionRequest(settings: saved).selection.engine.blocksLocalOnlyWork else {
             invalidate("Fix settings.json, then try again."); observed = nil; return
         }
         observe(saved)
     }
     func observe(_ settings: Settings) {
         savedImports?.observe(settings)
-        guard !settings.recognitionConfigurationInvalid, RecognitionRequest(settings: settings).selection.engine != .invalid else {
-            invalidate("Choose a speech engine in General, then try again."); observed = nil; return
+        let engine = RecognitionRequest(settings: settings).selection.engine
+        guard !settings.recognitionConfigurationInvalid, !engine.blocksLocalOnlyWork else {
+            invalidate(engine == .cloud ? "File import uses a local speech engine. Choose Whisper, Apple Speech or Parakeet in General." : "Choose a speech engine in General, then try again."); observed = nil; return
         }
         let current = Configuration(settings)
         if let observed, observed != current { invalidate("Speech settings changed. Choose the file again.") }

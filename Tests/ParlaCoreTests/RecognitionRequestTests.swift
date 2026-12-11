@@ -89,4 +89,14 @@ final class RecognitionRequestTests: XCTestCase {
             XCTAssertEqual(RecognitionRequest(settings: s).selection, .invalid, bad)
         }
     }
+    func testCloudSelectionInvalidForBlankModel() {
+        var s = Settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        for blank in ["", "  \n"] {
+            s.cloudTranscription.model = blank
+            XCTAssertEqual(RecognitionRequest(settings: s).selection, .invalid, blank)
+        }
+    }
+    func testOnlyLocalEnginesRunLocalOnlyWork() {
+        XCTAssertEqual(RecognitionEngine.allCases.filter(\.blocksLocalOnlyWork), [.cloud, .invalid])
+    }
 }
