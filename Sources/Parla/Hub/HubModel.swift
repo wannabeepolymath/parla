@@ -434,7 +434,10 @@ final class HubModel: ObservableObject {
             let row = failoverBackups[index]; try row.validate()
             guard row.source == .scopedKeychain else { throw CleanupFailoverFailure.configuration }
             let scope = row.provider == "anthropic" ? CredentialScope.anthropic : try CredentialScope.compatible(row.baseURL)
-            try store.changeCredential(scope: scope, replacement: remove ? nil : failoverKeyDraft(index))
+            // ponytail: not changeCredential, which would flush the owed settings save; same Keychain slots, so Witty still hears of it.
+            let key = remove ? nil : failoverKeyDraft(index)
+            try store.changeCredential(scope: scope, replacement: key)
+            if key != nil { providerKeySaved(scope) }
             failoverKeyDrafts.removeValue(forKey: scope); failoverMessage = "Key updated."
         } catch { failoverMessage = "Couldn't update the key. Check the server and try again." }
     }
@@ -493,10 +496,16 @@ final class HubModel: ObservableObject {
         // Same rule as the store's on-disk strip. Never rehydrate a secret or replace unsaved endpoint/model drafts.
         if scope == .anthropic { settings.anthropicApiKey = nil }
         else if (try? CredentialScope.compatible(settings.cleanup.baseURL)) == scope { settings.cleanup.apiKey = nil }
-        if replacement != nil, let provider = LinkProvider.allCases.first(where: { $0.scope == scope }) {
-            MainActor.assumeIsolated { WittyKeySync.shared.localSaved(provider) } // skips keys Witty just sent
-        }
+        if replacement != nil { providerKeySaved(scope) }
         return note
+    }
+
+    /// A saved key in a slot Witty shares goes to Witty (removals never do). Tests replace it.
+    var onProviderKeySaved: (LinkProvider) -> Void = { p in
+        MainActor.assumeIsolated { WittyKeySync.shared.localSaved(p) } // skips keys Witty just sent
+    }
+    private func providerKeySaved(_ scope: CredentialScope) {
+        if let provider = LinkProvider.allCases.first(where: { $0.scope == scope }) { onProviderKeySaved(provider) }
     }
 
     @Published var words: [WordRow] = [] { didSet { if !loading { surroundingDraftChanged(); templates.relevantDraftChanged(); onScratchpadDictionaryDraftChanged(); audioImport.invalidate("Dictionary changed. Choose the file again.") }; touch() } }

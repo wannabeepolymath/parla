@@ -46,18 +46,18 @@ final class WittyKeySync: ObservableObject {
             guard sharing else { return }
             let theirs = Dictionary(items.compactMap { i in LinkProvider(rawValue: i.p).map { ($0, i.fp) } },
                                     uniquingKeysWith: { a, _ in a })
-            var want: [String] = [], put: [(LinkProvider, String)] = [], clash: [LinkProvider] = []
+            // Keys only Parla has aren't pushed: Witty asks for them with keyWant.
+            var want: [String] = [], clash: [LinkProvider] = []
             for p in LinkProvider.allCases {
-                switch (credentials.read(p.scope, interactive: false), theirs[p]) {
-                case (.missing, _?): want.append(p.rawValue)
-                case let (.value(key), nil): put.append((p, key))
-                case let (.value(key), fp?) where fp != LinkKeyFingerprint.of(key): clash.append(p)
-                default: break // same key, neither has it, or ours needs a prompt
+                guard let fp = theirs[p] else { continue }
+                switch credentials.read(p.scope, interactive: false) {
+                case .missing: want.append(p.rawValue)
+                case let .value(key) where fp != LinkKeyFingerprint.of(key): clash.append(p)
+                default: break // same key, or ours needs a prompt
                 }
             }
             conflicts = clash
             if !want.isEmpty { send(.keyWant(want)) }
-            for (p, key) in put { send(.keyPut(provider: p.rawValue, key: key)) }
         case let .keyWant(ids):
             guard sharing else { return }
             for p in ids.compactMap(LinkProvider.init(rawValue:)) { put(p) }
@@ -98,6 +98,8 @@ final class WittyKeySync: ObservableObject {
         guard sharing, linkReady() else { return }
         if useParla { conflicts.removeAll { $0 == p }; put(p) }
         else { send(.keyWant([p.rawValue])) }
+        // If Witty resolved the other way at the same moment, its next index shows the conflict again.
+        sendIndex()
     }
 
     private func apply(_ on: Bool) {

@@ -58,7 +58,7 @@ final class WittyKeySyncTests: XCTestCase {
         XCTAssertEqual(sent, [.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-ant"))])])
         sent = []
         sync.handle(.keyIndex([LinkKeyFingerprint(p: "openai", fp: fp("sk-o"))]))
-        XCTAssertEqual(sent, [.keyWant(["openai"]), .keyPut(provider: "anthropic", key: "sk-ant")])
+        XCTAssertEqual(sent, [.keyWant(["openai"])], "Parla's own keys wait for Witty's keyWant")
         sent = []
         sync.handle(.keyWant(["anthropic", "deepgram"])) // deepgram isn't held: nothing for it
         XCTAssertEqual(sent, [.keyPut(provider: "anthropic", key: "sk-ant")])
@@ -90,8 +90,12 @@ final class WittyKeySyncTests: XCTestCase {
         sync.handle(.share(on: true))
         sync.handle(.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-witty"))])); sent = []
         sync.resolve(.anthropic, useParla: true)
-        XCTAssertEqual(sent, [.keyPut(provider: "anthropic", key: "sk-parla")])
+        XCTAssertEqual(sent, [.keyPut(provider: "anthropic", key: "sk-parla"),
+                              .keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-parla"))])])
         XCTAssertEqual(sync.conflicts, [])
+        // Witty chose its own key at the same moment: its index still differs, so the card returns.
+        sync.handle(.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-witty"))]))
+        XCTAssertEqual(sync.conflicts, [.anthropic])
     }
 
     func testResolveUseWittyAsksAndStoresItsKey() {
@@ -100,7 +104,7 @@ final class WittyKeySyncTests: XCTestCase {
         sync.handle(.share(on: true))
         sync.handle(.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-witty"))])); sent = []
         sync.resolve(.anthropic, useParla: false)
-        XCTAssertEqual(sent, [.keyWant(["anthropic"])])
+        XCTAssertEqual(sent, [.keyWant(["anthropic"]), .keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-parla"))])])
         sync.handle(.keyPut(provider: "anthropic", key: "sk-witty"))
         XCTAssertEqual(backend.values[.anthropic], "sk-witty")
         XCTAssertEqual(sync.conflicts, [])
