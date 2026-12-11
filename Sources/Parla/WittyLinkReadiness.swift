@@ -32,6 +32,8 @@ extension AppDelegate {
         // Other engines: any cached refusal maps to "model" by design (matches the menu-bar ⚠️).
         case .appleSpeech: model = appleSpeechPreparation.cachedRefusal(for: request) == nil
         case .parakeet: model = parakeetPreparation.cachedRefusal(for: request) == nil
+        // Same as the menu-bar check: a .cloud selection is consented with a valid URL, and failures fall back to local.
+        case .cloud: model = true
         case .invalid: model = false
         }
         return .evaluate(modelInstalled: model, micAllowed: micGranted, accessibilityAllowed: axGranted,
