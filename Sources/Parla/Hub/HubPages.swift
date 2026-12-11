@@ -19,6 +19,9 @@ struct GeneralPage: View {
     @State private var showPermissions = false
     @State private var showAdvanced = false
     @State private var askingCloud = false
+    /// Base URL as typed; it reaches settings (consent, key status, the engine) only when editing ends.
+    @State private var baseURLDraft: String?
+    @FocusState private var baseURLFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
@@ -234,11 +237,22 @@ struct GeneralPage: View {
         return model.settings.recognitionEngine == .whisper || model.recognitionCapabilityDetail.isEmpty ? nil : model.recognitionCapabilityDetail
     }
 
+    private func commitBaseURL() {
+        if let draft = baseURLDraft, draft != model.settings.cloudTranscription.baseURL { model.settings.cloudTranscription.baseURL = draft }
+        baseURLDraft = nil
+    }
+
     @ViewBuilder private var cloudRows: some View {
         HubDivider()
         HubRow("Base URL", detail: "Any OpenAI-compatible server, online or local") {
-            TextField("Base URL", text: $model.settings.cloudTranscription.baseURL, prompt: Text("https://api.groq.com/openai/v1"))
+            TextField("Base URL", text: Binding(get: { baseURLDraft ?? model.settings.cloudTranscription.baseURL },
+                                                set: { baseURLDraft = $0 }),
+                      prompt: Text("https://api.groq.com/openai/v1"))
                 .hubField().hubControl()
+                .focused($baseURLFocused)
+                .onSubmit(commitBaseURL)
+                .onChange(of: baseURLFocused) { if !$0 { commitBaseURL() } }
+                .onDisappear(perform: commitBaseURL)
         }
         HubDivider()
         HubRow("Model", detail: model.settings.cloudTranscription.model.trimmingCharacters(in: .whitespaces).isEmpty ? "Required" : nil) {
@@ -255,7 +269,7 @@ struct GeneralPage: View {
         if !model.settings.cloudTranscription.consented {
             HubDivider()
             HubRow("Not allowed yet", detail: "Parla needs your OK before it sends recordings to this server.", detailColor: Theme.danger) {
-                Button("Allow…") { askingCloud = true }.buttonStyle(HubButtonStyle())
+                Button("Allow…") { commitBaseURL(); askingCloud = true }.buttonStyle(HubButtonStyle())
             }
             .cloudConsent(model: model, isPresented: $askingCloud)
         }
