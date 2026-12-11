@@ -136,7 +136,8 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         let tail = String(repeating: localSource + " ", count: 40) + "MIXED " + localSource
         let checked5 = (await pipeline(settings, bottom).clean(transcript: tail))
         XCTAssertNotNil(checked5.failure)
-        settings.dictionary = ["short-name"]
+        // Short Latin hints are admitted (see the dictionary-hint test); a hint in another script is not.
+        settings.dictionary = ["सिनेड"]
         let checked6 = (await pipeline(settings, bottom).clean(transcript: localSource))
         XCTAssertNotNil(checked6.failure)
         settings.dictionary = []; settings.snippets = ["short": localSource]
@@ -146,6 +147,22 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         settings.snippets = [:]; bottom.output = "MIXED " + localSource
         let checked8 = (await pipeline(settings, bottom).clean(transcript: localSource))
         XCTAssertNotNil(checked8.failure)
+        XCTAssertEqual(bottom.generations, 1)
+    }
+
+    func testDictionaryHintsUseScriptAdmissionInsteadOfSentenceLanguageEvidence() async {
+        var settings = settings(); let bottom = LocalBottom()
+        settings.dictionary = ["Sinead"]
+        let name = await pipeline(settings, bottom).clean(transcript: localSource)
+        XCTAssertNil(name.failure); XCTAssertEqual(bottom.generations, 1)
+        for hint in ["सिनेड", "Sinead {x}", "`rm`", "<tag>", "two\nlines", String(repeating: "a", count: VocabularyHints.maxHintBytes + 1)] {
+            settings.dictionary = [hint]
+            let refused = await pipeline(settings, bottom).clean(transcript: localSource)
+            XCTAssertNotNil(refused.failure, hint)
+        }
+        settings.dictionary = ["Sinead"]; bottom.languages = { $0.contains("namaste") ? ["hi": 0.99] : ["en": 0.99] }
+        let hindi = await pipeline(settings, bottom).clean(transcript: "namaste dosto aap sab kaise hain aaj kal")
+        XCTAssertNotNil(hindi.failure)
         XCTAssertEqual(bottom.generations, 1)
     }
 

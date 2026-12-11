@@ -199,7 +199,7 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
         for (key, value) in context.snippets { try add(key, limit: 12 * 1024); try add(value, limit: 12 * 1024) }
         let inputLanguage = try language(transcript, expected: context.selection == nil ? locale : nil)
         if let selection = context.selection { try language(selection, expected: locale) }
-        for word in context.localDictionary { try language(word, expected: locale) }
+        for word in context.localDictionary { try hint(word, locale: locale) }
         for (key, value) in context.snippets { try language(key, expected: locale); try language(value, expected: locale) }
         var complete = context
         complete.dictionary = context.localDictionary
@@ -209,6 +209,20 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
         let user = PromptBuilder.user(transcript: transcript, context: complete)
         guard system.utf8.count + user.utf8.count <= 16 * 1024 else { throw LocalCleanupReason.inputTooLarge.error }
         return LocalCleanupPrompt(system: system, user: user, locales: [locale, inputLanguage, "en", runtime.appLocale()])
+    }
+
+    /// Dictionary hints are names and terms, too short for sentence-level
+    /// language evidence. Admit them by size, shape and the locale's script.
+    private func hint(_ word: String, locale: String) throws {
+        guard word.utf8.count <= VocabularyHints.maxHintBytes else { throw LocalCleanupReason.inputTooLarge.error }
+        guard word.rangeOfCharacter(from: CharacterSet(charactersIn: "{}[]=<>`\\").union(.newlines)) == nil else { throw LocalCleanupReason.unknownLanguage.error }
+        // Unicode scalar names start with their script ("LATIN SMALL LETTER E").
+        // ponytail: name-prefix match; unknown scripts refuse rather than guess.
+        guard let code = Locale.Language(identifier: locale).script?.identifier,
+              let prefixes = ["Hans": ["CJK"], "Hant": ["CJK"], "Jpan": ["CJK", "HIRAGANA", "KATAKANA"], "Kore": ["HANGUL", "CJK"], "Beng": ["BENGALI"]][code]
+                ?? Locale(identifier: "en").localizedString(forScriptCode: code).map({ [$0.uppercased()] }) else { throw LocalCleanupReason.unknownLanguage.error }
+        let letters = CharacterSet.letters.subtracting(.nonBaseCharacters)
+        guard word.unicodeScalars.filter({ letters.contains($0) }).allSatisfy({ scalar in prefixes.contains { scalar.properties.name?.hasPrefix($0 + " ") == true } }) else { throw LocalCleanupReason.mixedLanguage.error }
     }
 
     @discardableResult private func language(_ text: String, expected: String?) throws -> String {
