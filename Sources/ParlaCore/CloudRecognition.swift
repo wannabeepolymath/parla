@@ -64,8 +64,11 @@ public final class CloudRecognition: RecognitionClient {
         await recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort).text
     }
 
+    /// The user's cancel and Swift Task cancellation both mean: no upload, no fallback.
+    private func aborted(_ shouldAbort: (() -> Bool)?) -> Bool { shouldAbort?() == true || Task.isCancelled }
+
     private func upload(_ samples: [Float], prompt: String?, language: String?, shouldAbort: (() -> Bool)?) async throws -> String {
-        if shouldAbort?() == true { throw Upload.canceled }
+        if aborted(shouldAbort) { throw Upload.canceled }
         guard 44 + samples.count * 2 <= CloudWAV.maxBytes else { throw Upload.failed(.unavailable) }
         guard let key = apiKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { throw Upload.failed(.keyRejected) }
         let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
@@ -91,8 +94,7 @@ public final class CloudRecognition: RecognitionClient {
         req.httpBody = body
 
         let result = try? await http.post(req)
-        // A cancelled Task counts as abort too: never fall back after the user cancelled.
-        if shouldAbort?() == true || Task.isCancelled { throw Upload.canceled }
+        if aborted(shouldAbort) { throw Upload.canceled }
         guard let (data, response) = result, let status = (response as? HTTPURLResponse)?.statusCode else { throw Upload.failed(.unavailable) }
         if status == 401 || status == 403 { throw Upload.failed(.keyRejected) }
         struct Reply: Decodable { let text: String }

@@ -96,14 +96,27 @@ final class CloudRecognitionTests: XCTestCase {
         let out = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { aborted })
         XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
     }
-    func testTaskCancellationDuringUploadIsCanceledWithoutFallback() async {
-        http.error = CancellationError()
-        let c = client(), samples = samples
-        let task = Task { () -> RecognitionNativeOutcome in
+    /// Runs recognize inside a Task that is already cancelled before recognition starts.
+    func preCancelled(_ c: CloudRecognition, _ samples: [Float]) async -> RecognitionNativeOutcome {
+        await Task { () -> RecognitionNativeOutcome in
             withUnsafeCurrentTask { $0?.cancel() }
             return await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false })
+        }.value
+    }
+    func testPreCancelledTaskNeverUploadsOrFallsBack() async {
+        let tooLong = [Float](repeating: 0, count: (CloudWAV.maxBytes - 44) / 2 + 1)
+        for (c, input) in [(client(), samples), (client(key: nil), samples), (client(), tooLong)] {
+            let out = await preCancelled(c, input)
+            XCTAssertEqual(out, .canceled); XCTAssertNil(c.lastFallback)
         }
-        let out = await task.value
+        XCTAssertTrue(http.requests.isEmpty); XCTAssertEqual(local.calls, 0)
+    }
+    func testTaskCancelledWhileUploadingIsCanceledWithoutFallback() async {
+        let c = client(), samples = samples
+        // post runs inside recognize's Task, so this cancels exactly that Task mid-upload.
+        http.onPost = { withUnsafeCurrentTask { $0?.cancel() } }; http.error = URLError(.cancelled)
+        let out = await Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }.value
+        XCTAssertEqual(http.requests.count, 1)
         XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
     }
     func testEmptyTextIsCompletedNotFallback() async {
