@@ -88,6 +88,7 @@ public struct RecognitionFactory {
         guard shouldAbort?() != true else { throw CancellationError() }
         switch request.selection {
         case .invalid: throw AppleSpeechRefusal.configuration
+        case .cloud: throw AppleSpeechRefusal.configuration // Task 3: real cloud acquisition
         case .appleSpeech(let locale):
             guard policy == .standard else { throw AppleSpeechRefusal.configuration }
             try appleBottom.available()

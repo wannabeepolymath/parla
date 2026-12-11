@@ -273,6 +273,7 @@ public final class DiagnosticOperation: @unchecked Sendable {
             case .parakeet: value.evidence = .provisionalMixedMetadata; $0.resolvedASR = .parakeetINT4
             case .systemAssetsRevisionUnknown: value.evidence = .systemUnknown; $0.resolvedASR = .unavailable
             case .customRevisionUnknown: value.evidence = .customUnknown; $0.resolvedASR = .unavailable
+            case .remote: value.evidence = nil; $0.resolvedASR = .unavailable // no local artifact evidence
             }
             $0.recognition = value
         }

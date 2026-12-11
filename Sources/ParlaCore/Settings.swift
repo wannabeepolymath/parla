@@ -42,6 +42,22 @@ public struct CleanupSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// Optional upload engine. The key lives in Keychain under `CredentialScope.compatible(baseURL)`, never here.
+public struct CloudTranscriptionSettings: Codable, Equatable, Sendable {
+    public var baseURL = "https://api.groq.com/openai/v1"
+    public var model = "whisper-large-v3-turbo"
+    public var consented = false
+    public init() {}
+    // Tolerant decode: a partial block must not throw and reset all Settings.
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? baseURL
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? model
+        consented = try c.decodeIfPresent(Bool.self, forKey: .consented) ?? consented
+    }
+}
+
 public struct Settings: Codable, Equatable, Sendable {
     /// One-shot physical event metadata; excluded from Codable and stripped by Session.
     public var physicalSurroundingTextGrant: SurroundingTextGrant? = nil
@@ -65,6 +81,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var parakeetModelID: String = ParakeetWire.model
     /// nil is unfiltered multilingual; this is a script filter, never language ID.
     public var parakeetLanguageFilter: String? = nil
+    public var cloudTranscription = CloudTranscriptionSettings()
     /// Frozen composition refusal, never persisted as a fallback engine.
     public var recognitionConfigurationInvalid = false
     public var whisperModelPath: String? = nil
@@ -135,7 +152,7 @@ public struct Settings: Codable, Equatable, Sendable {
     // Tolerant decode: missing keys fall back to defaults so adding fields
     // never resets a user's settings.json. Encoding explicitly excludes credentials.
     private enum CodingKeys: String, CodingKey {
-        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted
+        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, cloudTranscription, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -147,6 +164,7 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encode(recognitionEngine, forKey: .recognitionEngine)
         try c.encode(parakeetModelID, forKey: .parakeetModelID)
         try c.encodeIfPresent(parakeetLanguageFilter, forKey: .parakeetLanguageFilter)
+        try c.encode(cloudTranscription, forKey: .cloudTranscription)
         try c.encodeIfPresent(appleSpeechLocale, forKey: .appleSpeechLocale)
         try c.encode(scratchpadDictionaryAlternativesEnabled, forKey: .scratchpadDictionaryAlternativesEnabled)
         try c.encode(nativePreparationSafeStartEnabled, forKey: .nativePreparationSafeStartEnabled)
@@ -205,6 +223,7 @@ public struct Settings: Codable, Equatable, Sendable {
             if let value = try? c.decode(String.self, forKey: .parakeetLanguageFilter), ParakeetWire.filters.contains(value) { parakeetLanguageFilter = value }
             else { recognitionEngine = .invalid }
         }
+        cloudTranscription = try c.decodeIfPresent(CloudTranscriptionSettings.self, forKey: .cloudTranscription) ?? cloudTranscription
         scratchpadDictionaryAlternativesEnabled = try c.decodeIfPresent(Bool.self, forKey: .scratchpadDictionaryAlternativesEnabled) ?? false
         nativePreparationSafeStartEnabled = try c.decodeIfPresent(Bool.self, forKey: .nativePreparationSafeStartEnabled) ?? false
         nativePreparationConsent = try c.decodeIfPresent(UUID.self, forKey: .nativePreparationConsent)

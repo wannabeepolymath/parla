@@ -237,6 +237,16 @@ final class SettingsTests: XCTestCase {
         try store.save(s)
         XCTAssertEqual(store.load().dictionary, ["later"])
     }
+    func testCloudTranscriptionDefaultsAndRoundTrip() throws {
+        var s = Settings()
+        XCTAssertEqual(s.cloudTranscription.baseURL, "https://api.groq.com/openai/v1")
+        XCTAssertEqual(s.cloudTranscription.model, "whisper-large-v3-turbo")
+        XCTAssertFalse(s.cloudTranscription.consented)
+        s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        let back = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back.recognitionEngine, .cloud)
+        XCTAssertEqual(back.cloudTranscription, s.cloudTranscription)
+    }
 }
 
 extension SettingsTests {

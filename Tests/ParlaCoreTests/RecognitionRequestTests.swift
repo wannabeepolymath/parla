@@ -75,4 +75,18 @@ final class RecognitionRequestTests: XCTestCase {
         client.result = nil
         recognitionAssertEqual(await handle.finalTranscript(samples: audio, window: handle.window(confirmedText: "confirmed", cutSample: 0)), "confirmed")
     }
+    func testCloudSelectionRequiresConsent() {
+        var s = Settings(); s.recognitionEngine = .cloud
+        XCTAssertEqual(RecognitionRequest(settings: s).selection, .invalid)
+        s.cloudTranscription.consented = true
+        XCTAssertEqual(RecognitionRequest(settings: s).selection, .cloud(baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"))
+        XCTAssertEqual(RecognitionRequest(settings: s).metricLabel, "cloud-whisper-large-v3-turbo")
+    }
+    func testCloudSelectionInvalidForBadBaseURL() {
+        var s = Settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consented = true
+        for bad in ["groq", "https://x.com/v1?key=abc", "ftp://x.com", ""] {
+            s.cloudTranscription.baseURL = bad
+            XCTAssertEqual(RecognitionRequest(settings: s).selection, .invalid, bad)
+        }
+    }
 }

@@ -1209,7 +1209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .whisper: ready = modelReady
         case .appleSpeech: ready = MainActor.assumeIsolated { appleSpeechPreparation.cachedRefusal(for: request) == nil }
         case .parakeet: ready = MainActor.assumeIsolated { parakeetPreparation.cachedRefusal(for: request) == nil }
-        case .invalid: ready = false
+        case .cloud, .invalid: ready = false // Task 3: cloud readiness once acquire supports it
         }
         let healthy = ready && store.lastError == nil && !history.needsAttention && micGranted && axGranted
         if healthy, let icon = Self.menuBarIcon {

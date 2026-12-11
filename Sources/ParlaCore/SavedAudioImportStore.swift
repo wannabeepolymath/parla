@@ -103,6 +103,7 @@ public final class SavedAudioImportStore: @unchecked Sendable {
                 artifact = .parakeet; helperDigest = identity.helperBuild; releaseDigest = identity.manifest; systemScope = identity.osScope
                 model = identity.model; sdkRevision = identity.sdk; modelRevision = identity.modelRevision
                 verification = identity.verification; computeScope = identity.compute
+            case .remote: throw Failure.unknown // imports never use Cloud
             }
             if case .appleSpeech(let locale) = observed.selection { language = locale }
             if let runtime = observed.runtime {

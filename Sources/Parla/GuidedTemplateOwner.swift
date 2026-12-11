@@ -73,7 +73,7 @@ final class GuidedTemplateOwner: ObservableObject {
         case .whisper: return "Whisper · " + (request.language ?? "Auto-detect")
         case .appleSpeech(let locale): return "Apple Speech · " + locale
         case .parakeet(_, let filter): return "Parakeet · " + (filter ?? "Auto-detect")
-        case .invalid: return "Speech recognition unavailable"
+        case .cloud, .invalid: return "Speech recognition unavailable"
         }
     }
     var ownsSession: Bool { lifetime != nil }

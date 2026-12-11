@@ -6,7 +6,8 @@ public struct RecognitionRequest: Equatable, Sendable {
     /// Saved Whisper configuration, retained across engine changes. Never an Apple asset path.
     public let modelPath: String
     public var metricLabel: String {
-        selection.engine == .parakeet ? "parakeet-int4" : selection.engine == .appleSpeech ? "apple-speech" : selection.engine == .invalid ? "unavailable" : URL(fileURLWithPath: modelPath).deletingPathExtension().lastPathComponent
+        if case .cloud(_, let model) = selection { return "cloud-" + model }
+        return selection.engine == .parakeet ? "parakeet-int4" : selection.engine == .appleSpeech ? "apple-speech" : selection.engine == .invalid ? "unavailable" : URL(fileURLWithPath: modelPath).deletingPathExtension().lastPathComponent
     }
     public let language: String?
     public let dictionary: [String]
@@ -22,6 +23,11 @@ public struct RecognitionRequest: Equatable, Sendable {
             case .parakeet:
                 if settings.parakeetModelID == ParakeetWire.model, settings.parakeetLanguageFilter.map({ ParakeetWire.filters.contains($0) }) ?? true {
                     selection = .parakeet(model: settings.parakeetModelID, filter: settings.parakeetLanguageFilter)
+                } else { selection = .invalid }
+            case .cloud:
+                let cloud = settings.cloudTranscription
+                if cloud.consented, let scope = try? CredentialScope.compatible(cloud.baseURL) {
+                    selection = .cloud(baseURL: scope.baseURL, model: cloud.model)
                 } else { selection = .invalid }
             case .invalid: selection = .invalid
             }
