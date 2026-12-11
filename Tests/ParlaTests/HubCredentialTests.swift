@@ -186,4 +186,14 @@ final class HubCredentialTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: store.url, encoding: .utf8).contains("apiKey"))
         XCTAssertNil(store.migrateCredentials()); XCTAssertNil(backend.values[scope])
     }
+    func testPastedKeyIsTrimmedOnEverySavePath() throws {
+        let scope = LinkProvider.openai.scope
+        XCTAssertNil(try hub.changeCredential(scope: scope, replacement: "  sk-hub \n"))
+        XCTAssertEqual(backend.values[scope], "sk-hub")
+        try store.saveCredential(scope: .anthropic, replacement: "sk-store\t ") // key sync without a Hub
+        XCTAssertEqual(backend.values[.anthropic], "sk-store")
+        let before = backend.values
+        XCTAssertNil(try hub.changeCredential(scope: scope, replacement: " \n"))
+        XCTAssertEqual(backend.values, before, "whitespace alone changes nothing")
+    }
 }

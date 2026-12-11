@@ -766,6 +766,8 @@ public final class SettingsStore {
     /// Explicit user mutation also resolves a matching legacy source. Other scopes
     /// and newer external bytes are retained. Failed disk writes remain retryable.
     public func changeCredential(scope: CredentialScope, replacement: String?) throws {
+        // A pasted trailing space or newline would otherwise be a different key (and fingerprint) forever.
+        let replacement = replacement?.trimmingCharacters(in: .whitespacesAndNewlines)
         try lock.withLock {
             let (_, error) = readFromDisk()
             guard error == nil else { throw CredentialFailure("Fix settings.json before changing keys.") }

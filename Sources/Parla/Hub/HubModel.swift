@@ -488,6 +488,7 @@ final class HubModel: ObservableObject {
     /// CredentialFailure; returns a migration note when other keys still need to move to Keychain.
     @discardableResult func changeCredential(scope: CredentialScope, replacement: String?) throws -> String? {
         guard loadError == nil else { throw CredentialFailure("Fix settings.json before changing keys.") }
+        let replacement = replacement?.trimmingCharacters(in: .whitespacesAndNewlines) // the store trims too
         if replacement?.isEmpty == true { return nil }
         flushPendingSave()
         guard saveError == nil || store.migrationError != nil else { throw CredentialFailure("Fix the settings error before changing keys.") }
