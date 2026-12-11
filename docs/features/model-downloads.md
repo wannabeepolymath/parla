@@ -1,6 +1,8 @@
 # Catalog model downloads
 
-The Hub and status menu share one app-owned download/install owner for the three existing catalog models. Download starts an explicit action. Pause keeps completed chunks; Resume and Retry create a fresh action. Discard removes only proven-owned staging state after the writer exits. Paused downloads appear after relaunch without network activity, installation or model selection.
+**Base (English)** remains the default. For **Auto-detect** or a language other than English, open **General → Whisper model**. Choose **Download** for **Base (Multilingual)**, **Small (Multilingual)** or **Large v3 Turbo**. Choose **Use** if the model is already installed. Changing **Dictation language** never starts a download.
+
+The Hub and status menu share one download and installation process for the five catalog models. Download starts an explicit action. Pause keeps completed chunks; Resume and Retry create a fresh action. Discard removes only proven-owned staging state after the writer exits. Paused downloads appear after relaunch without network activity, installation or model selection.
 
 Staging lives in the private `models/downloads` directory, separate from installed filenames. Each bounded version-1 journal pins the catalog ID, canonical URL, expected size and full SHA revision, random staging name, generation, committed offset and a bounded validator. Unknown, linked, escaping, malformed or oversized state is refused and preserved. Directory enumeration stops at 16 entries; journals are at most 4 KiB. No directory sweeps delete orphan or unknown files.
 

@@ -31,8 +31,14 @@ does not pretend the Hub is the dictation destination.
   snippets, local literal replacements and original history.
 - Style: inherit / standard / conversational / formal, using fixed prompt text.
   Terminal/chat and single-line constraints come afterwards and still win.
-- Spoken language: inherit / explicit auto / a supported whisper language code.
-  English-only models still ignore the language choice.
+- **Dictation language** defaults to **Same as global**. Set the default in
+  **General → Speech recognition**. New installations and older settings with
+  no language start in English. Choose a language to override it for this app
+  or site, or choose **Auto-detect** even if General has a fixed language.
+  Parla also uses this choice when Witty starts a dictation.
+- The picker lists languages for the active engine. Changing engines can leave
+  a saved choice unavailable. Check the message under the picker before
+  recording. Changing the language never downloads a model.
 - Local ASR model: inherit or an existing local model file. No downloads and no
   changes to the global model preference. Missing/damaged models fail visibly;
   a different global model is never silently substituted.
@@ -42,6 +48,11 @@ does not pretend the Hub is the dictation destination.
   dedupe and UTF-8 limits still apply: 256 bytes per hint, 2,048 ASR dictionary
   bytes, 8,192 cleanup dictionary bytes. Streaming adds at most 800 bytes of
   confirmed context. Selection limits never delete saved words.
+
+Whisper needs a multilingual model for **Auto-detect** or any language other
+than English. In **General → Whisper model**, choose **Download** or **Use** for
+**Base (Multilingual)** or **Small (Multilingual)**. If the profile selects
+its own model, select the installed multilingual model there too.
 
 Recognition resolves at capture start. Its immutable request retains language,
 model and dictionary through stream head/tail, windowed/full final and command

@@ -4,7 +4,9 @@ Optional. Speech recognition stays on this Mac unless you pick **Cloud (Groq, Op
 
 ## How it works
 
-When you finish a dictation, Parla sends the recording (16 kHz mono WAV) to `POST {Base URL}/audio/transcriptions` on an OpenAI-compatible server and types the text it returns. Your local Whisper model still shows the live preview while you talk.
+When you finish a dictation, Parla sends the recording (16 kHz mono WAV) to `POST {Base URL}/audio/transcriptions` on an OpenAI-compatible server and types the text it returns. A compatible local Whisper model can show a live preview while you talk.
+
+**Dictation language** in General or the active profile controls each request. A fixed language sends its two-letter ISO 639-1 code in the `language` field. **Auto-detect** omits the field. Your server determines which languages and detection modes it supports. Ordinary cleanup asks the model to keep the speaker’s language.
 
 Defaults: Base URL `https://api.groq.com/openai/v1`, model `whisper-large-v3-turbo`. Groq needs an API key.
 
@@ -14,7 +16,9 @@ Choosing Cloud shows **Send recordings to the cloud?**, naming the server's host
 
 ## Fallback
 
-If the cloud can't answer (network error, timeout after 15 seconds, a server error, or a recording over about 12 minutes), Parla transcribes the same audio with your local Whisper model and the pill says:
+Cloud can work without a compatible local model. For **Auto-detect** or languages other than English, download and select a multilingual Whisper model in General to enable local fallback. Parla warns when the current model and language are incompatible.
+
+With a compatible local model, if the cloud can’t answer (network error, timeout after 15 seconds, a server error, or a recording over about 12 minutes), Parla transcribes the same audio with your local Whisper model and the pill says:
 
 - **Cloud unavailable — used the local model**
 - **Cloud key rejected — used the local model** (no key saved, or the server answered 401 or 403)

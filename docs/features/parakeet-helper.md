@@ -63,15 +63,9 @@ or changed trees, wrong sizes/digests and hash-kind confusion. G1 leases in test
 replace installed/model IO; no model payload has been acquired or qualified.
 Uniform reviewed release SHA256, terms and installation policy remain G2 gates.
 
-Global parakeetLanguageFilter:nil is unfiltered multilingual, not autodetect.
-Profiles use nil inheritance and explicit "none" to clear. Only the25 declared
-model language codes are accepted; the SDK's extra bs/be/sr values are excluded.
-The filter is script top-K behavior, not a Whisper language pin or language ID.
-Legacy Whisper overrides under inherited Parakeet refuse until explicitly resolved.
-Inactive Whisper/Apple fields remain saved. Dictionary words apply to cleanup
-only. Required prompts, preview/windows, B57 offers, Hindi/translation, timing,
-confidence, acoustic enrollment and detected-language outputs are unsupported.
-Diagnostics export only finite engine/model/evidence/outcome enums.
+**Dictation language** offers the 25 languages supported by Parakeet v3. A fixed choice filters by writing system. Languages that share a script can still appear in the result. **Auto-detect** allows all 25 languages without a filter. The model does not report a detected language. Parla refuses an unsupported saved or inherited language before recording. Choose another language or engine in General or the profile. Saved filters from older versions remain readable.
+
+A legacy Whisper model override under inherited Parakeet requires an explicit engine choice. Dictionary words apply to cleanup only. Required prompts, preview windows, B57 offers, Hindi, translation, timing, confidence and acoustic enrollment are unsupported. Diagnostics export only finite engine, model, evidence and outcome values.
 
 SDK Apache2.0 does not settle model terms. The CoreML card's CC-BY4.0 frontmatter
 and Apache2.0 prose conflict; NVIDIA's pinned model card says CC-BY4.0. Attribution,

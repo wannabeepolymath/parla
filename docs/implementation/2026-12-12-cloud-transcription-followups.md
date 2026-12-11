@@ -20,7 +20,7 @@ By design, not a gap: the local fallback ignores the cloud prompt budget and use
 
 ## Bigger follow-ups
 
-1. **Multi-language support.** Not designed yet. Needs a spec before code: language choice per profile, auto-detect versus fixed language for Cloud (`language` field) and local Whisper (multilingual models instead of `.en`), and how cleanup handles non-English text.
+1. **Multi-language support.** ✅ Done 2026-12-12. General and profiles share a Dictation language picker. Cloud and multilingual Whisper support fixed languages and Auto-detect. Apple Speech and Parakeet explain their limits. Cleanup preserves the source language.
 2. **Tier 1 items from `docs/research/clicky-dictation-improvements-2026-12-11.md`:**
    1. Dictionary words switch off Apple Intelligence cleanup. ✅ Done 2026-12-12: hints are admitted by size, shape and the locale's script; the full language check still covers transcript, selection, snippets and output.
    2. ✅ Done 2026-12-12. With History on or off, the HUD offers **Copy** for the latest undelivered dictation for up to 60 seconds. Secure and insertion-only runs are excluded.

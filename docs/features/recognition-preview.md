@@ -10,11 +10,11 @@ prepare, hash or download models. Failed saves cannot enable the experiment.
 
 The experiment applies to ordinary physical keyboard/mouse/hands-free dictation
 with live typing off and capture-time output mode other than selected preset.
-Both roles must be owned installed catalog Whisper choices. Custom, invalid,
-Apple Speech and Parakeet final requests keep their actual final engine and get a
-nonfatal preview refusal. Missing, damaged, incompatible or refused previews do
-not select another model. English-only previews refuse pinned non-English;
-auto-language previews using those choices remain explicitly English-only.
+A Cloud or catalog Whisper dictation can use an installed catalog Whisper
+model for previews. The preview uses the language chosen at recording start.
+**Auto-detect** and languages other than English require a multilingual preview
+model. An incompatible or missing preview leaves final recognition unchanged.
+Apple Speech, Parakeet and custom Whisper models do not use this preview.
 
 Preview uses the same recorder: an operation-checked copied suffix under its
 lock, latest 15 seconds / 240,000 Float32 samples, at least 16,000 new samples and
