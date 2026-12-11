@@ -24,7 +24,7 @@ Clickable design: `docs/superpowers/specs/witty-parla-link-design/index.html` (o
 | Witty + old Parla (no link) | Parla dictates with its own pill | "Update Parla" · Update | — |
 | Both, Witty not running | Parla dictates with its own pill | — | "Witty is installed but not open" · Open Witty |
 | Only Witty | Notch: "Dictation needs Parla" + Get Parla | "Dictation needs Parla" · Download Parla | — |
-| Only Parla | Parla as today | — | "Show your dictation in the notch" · Download Witty… (macOS 14.2+ only) |
+| Only Parla | Parla as today | — | "Show your dictation in the notch" · Download Witty… (macOS 15+ only) |
 
 Download URLs: Parla `https://github.com/wannabeepolymath/parla/releases/latest`; Witty `https://github.com/wannabeepolymath/myApps/releases/tag/witty`.
 
@@ -89,7 +89,7 @@ Parla hides its pill while a verified Witty is connected **and** last said `notc
 | `google` | existing row | `compatible("https://generativelanguage.googleapis.com/v1beta/openai")` |
 | `deepgram` | existing row | new `CredentialScope(account: "deepgram", baseURL: "https://api.deepgram.com")` |
 
-- **Consent:** off until the owner agrees. Witty asks once, the first time the apps link: "Use the same keys in Witty and Parla?" (Share keys / Not now). Each app has a "Share keys with …" switch; flipping either sends `share {on}` and the other mirrors it.
+- **Consent:** off until the owner agrees. Witty asks once, the first time the apps link: "Use the same keys in Witty and Parla?" (Share keys / Not now). Each app has a "Share keys with …" switch; flipping either sends `share {on}` and the other mirrors it. Witty sends `share {on}` after every `hello`; until it arrives Parla treats sharing as off for that connection.
 - **Exchange:** values never travel until needed.
   1. With sharing on, each side sends `keyIndex {items: [{p, fp}]}`: provider id and the first 16 hex chars of SHA-256 of the key.
   2. Each side sends `keyWant {p: [ids]}` for providers the peer has and it lacks; the peer answers one `keyPut {p, key}` per id.
