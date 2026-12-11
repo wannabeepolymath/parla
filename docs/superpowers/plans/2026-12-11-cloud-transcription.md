@@ -14,7 +14,7 @@
 
 - Defaults: `baseURL = "https://api.groq.com/openai/v1"`, `model = "whisper-large-v3-turbo"`, `consented = false`.
 - Endpoint: `POST {baseURL}/audio/transcriptions`, multipart fields `file` (`audio.wav`, `audio/wav`), `model`, `response_format=json`, `temperature=0`, optional `language`, optional `prompt`. Response JSON `{"text": String}`.
-- WAV: 16 kHz, mono, 16-bit little-endian PCM, 44-byte header. Upload limit `24 * 1024 * 1024` bytes. Above it, skip the upload and use local.
+- WAV: 16 kHz, mono, 16-bit little-endian PCM, 44-byte header. Upload limit `24_000_000` bytes (Groq caps attachments at 25 MB; 24,000,000 B ≈ 12.5 min matches the spec). Above it, skip the upload and use local.
 - Request timeout 15 s.
 - Prompt budget: `PromptBudget(capacity: 200, count: { ($0.utf8.count + 2) / 3 })`.
 - Key: `CredentialStore.shared.read(CredentialScope.compatible(baseURL), interactive: false)`. Never written to settings, logs, diagnostics or errors.
@@ -99,7 +99,7 @@ func testCloudSelectionInvalidForBadBaseURL() {
 **Interfaces:**
 - Consumes: `RecognitionCapabilities.cloud` (Task 1), `HTTPPosting` (`Cleanup.swift`), `PromptBudget`, `RecognitionNativeOutcome`, `RecognitionClient`
 - Produces:
-  - `enum CloudWAV { static let maxBytes = 24 * 1024 * 1024; static func encode(_ samples: [Float]) -> Data }`: clamps to [-1, 1] and scales by 32767
+  - `enum CloudWAV { static let maxBytes = 24_000_000; static func encode(_ samples: [Float]) -> Data }`: clamps to [-1, 1] and scales by 32767
   - `public final class CloudRecognition: RecognitionClient`
     - `public enum Fallback: Equatable { case unavailable, keyRejected; public var message: String }` (copy from Global Constraints)
     - `public private(set) var lastFallback: Fallback?`, reset to nil at the start of every `recognize`
