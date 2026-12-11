@@ -23,6 +23,18 @@ final class WittyPresenceTests: XCTestCase {
         XCTAssertEqual(WittyPresence.card(installed: false, running: false, linked: false, notch: false), .notInstalled)
     }
 
+    func testRunningDMGCopyIsStillNotInstalled() {
+        XCTAssertEqual(WittyPresence.card(installed: false, running: true, linked: false, notch: false), .notInstalled)
+    }
+
+    func testOpenPicksTheUsableCopy() {
+        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash/Witty.app")
+        let dmg = URL(fileURLWithPath: "/Volumes/Witty/Witty.app")
+        let apps = URL(fileURLWithPath: "/Applications/Witty.app")
+        XCTAssertEqual(WittyPresence.usableCopy([trash, dmg, apps], isReadOnly: { $0 == dmg }), apps)
+        XCTAssertNil(WittyPresence.usableCopy([trash, dmg], isReadOnly: { $0 == dmg }))
+    }
+
     func testInstalledNotRunningCard() {
         XCTAssertEqual(WittyPresence.card(installed: true, running: false, linked: false, notch: false), .installedNotRunning)
     }
