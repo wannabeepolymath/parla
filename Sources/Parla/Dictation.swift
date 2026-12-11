@@ -194,7 +194,8 @@ extension AppDelegate {
             }
             lastModelUse = Date()
             let selectionEpoch = preparationSelectionEpoch
-            let preparationEpoch: UUID? = s.recognition.selection.engine == .whisper ? nativePreparation.core.admissionEpoch : nil
+            // Cloud's local preview and fallback are Whisper acquisitions too.
+            let preparationEpoch: UUID? = [.whisper, .cloud].contains(s.recognition.selection.engine) ? nativePreparation.core.admissionEpoch : nil
             let factory = recognitionFactory(for: s.recognition)
             if let plan = s.previewPlan {
                 if let refusal = plan.refusal(directory: factory.directory, catalog: factory.catalog) {
@@ -527,6 +528,8 @@ extension AppDelegate {
             return handle
         }, recognized: { handle, raw in
             stamp(.finalPassDone)
+            let fallback = (handle.client as? CloudRecognition)?.lastFallback
+            if let fallback { NSLog("Parla cloud: fell back to local (%@)", "\(fallback)") }
             // Whatever whisper actually ran against, which is not necessarily the
             // catalog default — the metric is worthless if it names the wrong model.
             if s.settings.usesAppleIntelligence {
@@ -583,6 +586,9 @@ extension AppDelegate {
                 // transcript that was dropped for it.
                 finalization.resolve(transcript: raw,
                                               secure: probe.focus == .secure || s.focus == .secure)
+                if self.pendingPolish == nil, raw != nil, probe.focus != .secure {
+                    self.showCloudFallback(fallback, s)
+                }
                 defer { self.pendingPolish = nil }
                 return (self.pendingPolish, destination)
             }
@@ -596,6 +602,7 @@ extension AppDelegate {
                 run: failoverRun, usage: cleanupUsage.record)
         }, completed: { context, text, failure in
             let (outputSession, landed, destination) = context
+            let fallback = (self.recognitionHandles[s.gen]?.client as? CloudRecognition)?.lastFallback
             await MainActor.run {
                 guard !s.operation.shouldAbort else { return }
                 // Only the swap paths that can type consult this, so only they pay
@@ -611,8 +618,15 @@ extension AppDelegate {
                 self.send(.cleanReady(outputSession, landed, text: text, failure: failure, focus: focus,
                                       metrics: outputSession.surroundingTextRun.metrics ?? (failoverRun.participated ? failoverRun.metrics
                                         : outputSession.effectiveSettings.usesAppleIntelligence || outputSession.effectiveSettings.outputMode == .selectedPreset ? cleanupUsage.snapshot() : nil)))
+                if focus != .secure { self.showCloudFallback(fallback, s) }
             }
         }, drain: { await failoverRun.drain() })
+    }
+
+    /// After this generation's delivery HUD state; never for a canceled or superseded dictation.
+    func showCloudFallback(_ fallback: CloudRecognition.Fallback?, _ s: DictationSession.Session) {
+        guard let fallback, !s.operation.shouldAbort, s.gen == session.gen, s.delivery == .keyboard else { return }
+        hud.show(.notice(fallback.message))
     }
 
     // MARK: - Command leg
