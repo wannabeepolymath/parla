@@ -96,8 +96,9 @@ final class WittyKeySync: ObservableObject {
     /// The conflict card: send Parla's key, or ask for Witty's (its `keyPut` clears the card).
     func resolve(_ p: LinkProvider, useParla: Bool) {
         guard sharing, linkReady() else { return }
-        // Re-index once Parla holds the chosen key, so a crossed resolution (Witty chose the other
-        // way at the same moment) shows the conflict again instead of silently swapping keys.
+        // Re-index once Parla holds the chosen key so Witty's card clears. ponytail: a crossed
+        // resolution (Witty chose the other way at the same moment) ends with the keys swapped;
+        // accepted for one owner on one Mac.
         if useParla { conflicts.removeAll { $0 == p }; put(p); sendIndex() }
         else { awaitingWitty.insert(p); send(.keyWant([p.rawValue])) }
     }
