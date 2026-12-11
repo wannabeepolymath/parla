@@ -71,6 +71,9 @@ final class WittyLink {
     }
     /// A v1 Witty is connected and drawing the notch, so it receives Parla's states.
     var drawsParlaStates: Bool { isConnected && wittyShowsNotch && peerVersion == ParlaLinkOutgoing.version }
+    /// Parla's current readiness; read on connect and by `readinessChanged()`.
+    var readiness: @MainActor () -> WittyLinkReadiness = { .isReady }
+    private var sentReadiness: WittyLinkReadiness?
     var onMessage: (WittyLinkMessage) -> Void = { _ in }
     /// Witty stopped drawing Parla's states (quit, dropped, or `notch: false`).
     var onNotchReleased: () -> Void = {}
@@ -166,8 +169,20 @@ final class WittyLink {
             connectionFD = fd
             framer = LinkLineFramer()
             isConnected = true
-            send(.hello(ready: true, reason: nil)) // Task 3 supplies the real readiness
+            sendHello(readiness())
         }
+    }
+
+    /// Re-reads readiness and sends a new `hello` only when it differs from the last one sent.
+    func readinessChanged() {
+        guard isConnected else { return }
+        let now = readiness()
+        if now != sentReadiness { sendHello(now) }
+    }
+
+    private func sendHello(_ r: WittyLinkReadiness) {
+        sentReadiness = r
+        send(.hello(ready: r.ready, reason: r.reason))
     }
 
     private func readPending(_ fd: Int32) {
@@ -193,6 +208,7 @@ final class WittyLink {
         connection = nil
         connectionFD = -1
         isConnected = false
+        sentReadiness = nil
         wittyShowsNotch = false
         peerVersion = nil
     }

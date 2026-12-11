@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let active = model.stoppingAvailable
             guard active != self.meetingRecording else { return }
             self.meetingRecording = active
+            DispatchQueue.main.async { MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } } // $model sinks run before the new value lands
             if active { self.showMeetingIndicator() } else { self.showIdle() }
         }
         meetingHub.maintainSavedMeeting()
@@ -279,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.templates.preparationChanged()
             MainActor.assumeIsolated { self?.meetingHub.whisperPreparationChanged(owner?.core.admissionEpoch) }
             MainActor.assumeIsolated { self?.activePreviewCapture?.preparationChanged(owner?.core.admissionEpoch) }
+            MainActor.assumeIsolated { WittyLink.shared.readinessChanged() }
         }
         owner.factory = { [weak self] in self?.recognitionFactory ?? RecognitionFactory() }
         owner.resident = { [weak self] in
@@ -305,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { operation.revoke(); return }
             self.processTask = PendingOperationQueue.enqueue(previous: self.processTask, operation: operation, completes: true, work: work, finished: finished)
         }
-        meetingAppleObserver = owner.$snapshot.sink { [weak self] emitted in self?.meetingHub.applePreparationChanged(emitted) }
+        meetingAppleObserver = owner.$snapshot.sink { [weak self] emitted in self?.meetingHub.applePreparationChanged(emitted); DispatchQueue.main.async { MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } } }
         return owner
     }
     lazy var parakeetPreparation = MainActor.assumeIsolated { () -> ParakeetPreparation in
@@ -317,7 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         owner.retireHandles = { [weak self] in
             await self?.retireRecognitionHandles(engine: .parakeet)
         }
-        meetingParakeetObserver = owner.$snapshot.sink { [weak self] emitted in self?.meetingHub.parakeetPreparationChanged(emitted) }
+        meetingParakeetObserver = owner.$snapshot.sink { [weak self] emitted in self?.meetingHub.parakeetPreparationChanged(emitted); DispatchQueue.main.async { MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } } }
         return owner
     }
     lazy var recognitionFactory: RecognitionFactory = {
@@ -873,6 +875,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
         buildMenu()
         WittyLink.shared.onNotchReleased = { [weak self] in self?.hud.wittyReleasedNotch() }
+        WittyLink.shared.readiness = { [weak self] in self?.wittyReadiness ?? .isReady }
         WittyLink.shared.start() // after `hud` exists; Witty connects as a client
         // No proven intent-specific launch discriminator exists. All launches
         // register passively; setup/model+mic warmup starts at explicit user entry.
@@ -1080,6 +1083,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Explicit setup and warmup remain one owned child of the existing native-exit barrier.
     func scheduleModelSetup() {
+        MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } // a model was installed or selected
         let selectedSettings = store.load()
         let selectedRequest = RecognitionRequest(settings: selectedSettings)
         if selectedRequest.selection.engine != .whisper {
@@ -1200,6 +1204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = "Parla is recording a meeting. Open Meetings to stop."
     }
     func showIdle() {
+        MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } // the health reconcile point (model load, menu open, meeting end)
         if meetingRecording { showMeetingIndicator(); return }
         statusItem.button?.contentTintColor = nil
         statusItem.button?.toolTip = nil

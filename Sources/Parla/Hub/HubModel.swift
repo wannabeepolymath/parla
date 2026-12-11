@@ -736,6 +736,7 @@ final class HubModel: ObservableObject {
     func refreshPermissions() {
         micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         axGranted = AXIsProcessTrusted()
+        MainActor.assumeIsolated { WittyLink.shared.readinessChanged() }
     }
 
     /// The system prompt only ever appears once, so anything past `notDetermined`
@@ -751,7 +752,7 @@ final class HubModel: ObservableObject {
             return
         }
         microphoneRequest { [weak self] ok in
-            DispatchQueue.main.async { self?.micGranted = ok }
+            DispatchQueue.main.async { self?.micGranted = ok; MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } }
         }
     }
 
