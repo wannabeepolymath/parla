@@ -647,12 +647,13 @@ extension GuidedTemplateLifecycleTests {
         let preparation = NativePreparation(core: core, catalogSelection: { _ in true })
         var saved = try r.store.savedRetrySnapshot()
         let directory = r.root.appendingPathComponent("synthetic-models")
-        saved.whisperModelPath = directory.appendingPathComponent(ModelCatalog.default.filename).path
+        let model = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))
+        saved.whisperModelPath = directory.appendingPathComponent(model.filename).path
         saved.nativePreparationSafeStartEnabled = true; saved.nativePreparationConsent = consent
         r.memory.settings = try JSONEncoder().encode(saved)
         r.hub.loading = true; r.hub.settings = saved; r.hub.settingsBase = saved; r.hub.loading = false
         try core.prepareConsent(consent); preparation.configure(saved, epoch: r.selection)
-        r.native.generation = .init(bytes: ModelCatalog.default.bytes, modified: 7)
+        r.native.generation = .init(bytes: model.bytes, modified: 7)
         r.owner.preparationEpoch = { core.admissionEpoch }
         r.owner.preparationRefusal = { preparation.cachedRefusal(for: $0)?.description }
         r.owner.operationPreparationRefusal = { request, operation, selection, epoch in
@@ -662,7 +663,7 @@ extension GuidedTemplateLifecycleTests {
         let store = r.store
         r.factoryProvider = {
             var factory = r.makeFactory(); let bottom = factory.native
-            factory.directory = directory; factory.catalog = [ModelCatalog.default]; factory.preparation = core
+            factory.directory = directory; factory.catalog = [model]; factory.preparation = core
             factory.preparationPermission = {
                 guard let value = try? store.savedRetrySnapshot() else { return false }
                 return core.matchesSavedPermission(value)
@@ -714,14 +715,15 @@ extension GuidedTemplateLifecycleTests {
         r = rig; core = health; preparation = wrapper
         var saved = try rig.store.savedRetrySnapshot(); let consent = UUID()
         let directory = rig.root.appendingPathComponent("synthetic-models")
-        saved.whisperModelPath = directory.appendingPathComponent(ModelCatalog.default.filename).path
+        let model = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))
+        saved.whisperModelPath = directory.appendingPathComponent(model.filename).path
         saved.nativePreparationSafeStartEnabled = enabled; saved.nativePreparationConsent = enabled ? consent : nil
         request = RecognitionRequest(settings: saved)
         rig.memory.settings = try JSONEncoder().encode(saved)
         rig.hub.loading = true; rig.hub.settings = saved; rig.hub.settingsBase = saved; rig.hub.loading = false
         if enabled { try health.prepareConsent(consent) }
         wrapper.configure(saved, epoch: rig.selection)
-        rig.native.generation = .init(bytes: ModelCatalog.default.bytes, modified: 7)
+        rig.native.generation = .init(bytes: model.bytes, modified: 7)
         rig.owner.preparationEpoch = { health.admissionEpoch }
         rig.owner.preparationRefusal = { wrapper.cachedRefusal(for: $0)?.description }
         rig.owner.operationPreparationRefusal = { request, operation, selection, epoch in
@@ -739,7 +741,7 @@ extension GuidedTemplateLifecycleTests {
         let store = rig.store
         rig.factoryProvider = {
             var factory = rig.makeFactory(); let bottom = factory.native
-            factory.directory = directory; factory.catalog = [ModelCatalog.default]; factory.preparation = health
+            factory.directory = directory; factory.catalog = [model]; factory.preparation = health
             factory.preparationPermission = {
                 guard let saved = try? store.savedRetrySnapshot() else { return false }
                 return health.matchesSavedPermission(saved)

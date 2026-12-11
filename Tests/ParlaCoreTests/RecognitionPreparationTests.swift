@@ -684,7 +684,9 @@ extension RecognitionPreparationTests {
         api.count = { 1 }; api.text = { _ in UnsafePointer(text) }
         var factory = f.factory(owner)
         factory.guardedNative = { _, _, permit in try permit.nativeEntry { WhisperCContext(api: api) } }
-        var settings = Settings(); settings.whisperModelPath = "/owned/ggml-base.bin"; settings.language = nil
+        let model = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))
+        f.generation = .init(bytes: model.bytes, modified: 42, fileNumber: 7)
+        var settings = Settings(); settings.whisperModelPath = "/owned/" + model.filename; settings.language = nil
         let handle = try await factory.acquire(request: RecognitionRequest(settings: settings))
         var attempts: [UUID] = []
         p.hold = { attempts.append(try! self.first(f)!.pending!.attempt) }

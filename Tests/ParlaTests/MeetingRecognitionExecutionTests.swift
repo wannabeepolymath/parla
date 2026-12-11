@@ -31,11 +31,12 @@ final class MeetingRecognitionExecutionTests: XCTestCase {
     @MainActor func testThirtyTwoRowsRefuseNovelTupleWithoutEviction() throws {
         let execution = MeetingRecognitionExecution(); var settings = Settings(); settings.whisperModelPath = "/virtual/model"
         var rows: [MeetingSession.Provenance] = []
-        for i in 0..<32 { settings.language = "literal-\(i)"; rows.append(try MeetingRecognitionExecution.requestedProvenance(request:.init(settings:settings),id:UUID(),generation:1)) }
-        try execution.prime(rows); settings.language = "new-literal"
+        let languages = WhisperTranscriber.languages
+        for i in 0..<32 { settings.language = languages[i].code; rows.append(try MeetingRecognitionExecution.requestedProvenance(request:.init(settings:settings),id:UUID(),generation:1)) }
+        try execution.prime(rows); settings.language = languages[32].code
         let context = MeetingRecognitionExecution.Context(session:UUID(),chunk:UUID(),generation:1,intent:UUID(),configuration:.init(settings),selectionEpoch:UUID(),preparationEpoch:nil,authority:.init(),authorize:{true})
         XCTAssertThrowsError(try execution.prepare(context)); try execution.prime(rows)
-        settings.language = "literal-0"
+        settings.language = languages[0].code
         let reused = MeetingRecognitionExecution.Context(session:UUID(),chunk:UUID(),generation:1,intent:UUID(),configuration:.init(settings),selectionEpoch:UUID(),preparationEpoch:nil,authority:.init(),authorize:{true})
         XCTAssertEqual(try execution.prepare(reused),rows[0])
     }
@@ -93,8 +94,9 @@ extension MeetingRecognitionExecutionTests {
         guard await hubComplete({do {try await r.seed(2);try await r.transcribe(0)} catch {XCTFail("prefix failed")}}) else {return}
         let prefix = try XCTUnwrap(r.owner.metadata?.chunks[0].accepted),originalSettings = r.settings.current
         // Fill only the bounded registry, with failed requested attempts; no capacity/chunk campaign.
+        let languages = WhisperTranscriber.languages.filter { $0.code != originalSettings.language }
         for i in 0..<30 {
-            var settings = r.settings.current;settings.language = "novel-\(i)"
+            var settings = r.settings.current;settings.language = languages[i].code
             let row = try MeetingRecognitionExecution.requestedProvenance(request:.init(settings:settings),id:UUID(),generation:1)
             let token = try r.owner.store.beginAttempt(chunk:r.ids[1],requested:row,authorized:{true})
             _ = try r.owner.store.finishAttempt(token,canceled:false,authorized:{true})
@@ -102,7 +104,7 @@ extension MeetingRecognitionExecutionTests {
         guard await hubComplete({do {try await r.owner.openMetadata()} catch {XCTFail("registry refresh failed")}}) else {return}
         let full = try XCTUnwrap(r.owner.metadata);XCTAssertEqual(full.provenance.count,32)
         let jobs = r.jobs.count,revision = full.revision,events = r.bottom.events.count
-        var novel = r.settings.current;novel.language = "thirty-third";r.settings.current = novel
+        var novel = r.settings.current;novel.language = languages[30].code;r.settings.current = novel
         guard await hubComplete({do {try await r.transcribe(1);XCTFail("requested novelty must refuse before attempt")} catch {}}) else {return}
         XCTAssertEqual(r.jobs.count,jobs);XCTAssertEqual(try r.owner.store.metadata()?.revision,revision);XCTAssertEqual(r.bottom.events.count,events)
         r.settings.current = originalSettings

@@ -25,7 +25,7 @@ final class ActivityShadowIntegrationTests: XCTestCase {
             ordinary: { s, pcm, _ in await self.finalize(s, pcm) })
         init(enabled: Bool = true, recovery: Bool = false, historyEnabled: Bool = true,
              mode: DictationOutputMode = .raw, snippet: Bool = false, failSave: Bool = false) throws {
-            root = URL(fileURLWithPath: "/tmp/parla-implementation-2026-10-28/wave4i1-fixture-\(UUID())")
+            root = FileManager.default.temporaryDirectory.appendingPathComponent("wave4i1-fixture-\(UUID())")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             try recordWave4BFixture(root, "created")
             let attrs = try FileManager.default.attributesOfItem(atPath: root.path)

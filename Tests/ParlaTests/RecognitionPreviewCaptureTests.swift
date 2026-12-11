@@ -43,7 +43,7 @@ final class RecognitionPreviewCaptureTests: XCTestCase {
             return f
         }
         init(preview: String = "base.en", final: String = "base.en") throws {
-            root = URL(fileURLWithPath: "/tmp/parla-implementation-2026-10-28").appendingPathComponent("wave4h1-fixture-\(UUID())")
+            root = FileManager.default.temporaryDirectory.appendingPathComponent("wave4h1-fixture-\(UUID())")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             try recordWave4BFixture(root, "created")
             let attrs = try FileManager.default.attributesOfItem(atPath: root.path)

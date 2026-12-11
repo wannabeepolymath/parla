@@ -443,7 +443,7 @@ final class RecognitionFactoryTests: XCTestCase {
         factory.admit = { path, policy in
             try RecognitionFactory.admitInstalled(path, policy, directory: root, catalog: [model], cache: cache)
         }
-        let req = request(file.path)
+        let req = request(file.path, language: "en")
         let handle = try await factory.acquire(request: req, policy: .readOnlyCatalog)
         let borrowed = try await factory.acquire(request: req, resident: handle.resident, policy: .readOnlyCatalog)
         XCTAssertTrue(borrowed.client === handle.client); XCTAssertEqual(probe.constructions.count, 1)
