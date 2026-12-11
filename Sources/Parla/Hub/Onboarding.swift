@@ -62,7 +62,7 @@ struct OnboardingView: View {
         }
         .background(Theme.bg)
         .tint(Theme.accent)
-        .onReceive(tick) { _ in model.refreshPermissions() }
+        .onReceive(tick) { _ in model.refreshPermissions(); model.refreshWitty() }
         .onDisappear(perform: endTryout)
         // onDisappear cannot cover a window close: HubWindowController keeps the
         // window (isReleasedWhenClosed = false), so the view is never torn down

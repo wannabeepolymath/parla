@@ -197,7 +197,8 @@ struct GeneralPage: View {
 
             if WittyPresence.supported { wittySection }
         }
-        .onReceive(permissionTick) { _ in model.refreshPermissions() }
+        .onReceive(permissionTick) { _ in model.refreshPermissions(); model.refreshWitty() }
+        .onAppear { model.refreshWitty() }
     }
 
     private var wittySection: some View {

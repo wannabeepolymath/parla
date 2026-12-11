@@ -137,9 +137,9 @@ final class HUD: @unchecked Sendable {
     /// Whether Witty draws dictation states in the notch instead of this pill.
     /// Tests replace both hooks.
     var wittyDraws: () -> Bool = {
-        MainActor.assumeIsolated { WittyLink.shared.drawsParlaStates }
+        Thread.isMainThread && MainActor.assumeIsolated { WittyLink.shared.drawsParlaStates }
     }
-    var sendToWitty: (ParlaLinkOutgoing) -> Void = { m in MainActor.assumeIsolated { WittyLink.shared.send(m) } }
+    var sendToWitty: (ParlaLinkOutgoing) -> Void = { m in onMainActor { WittyLink.shared.send(m) } }
     /// An in-progress state Witty drew in place of the pill; it comes back here
     /// at once if Witty stops drawing mid-dictation.
     private var wittyHeldState: State?

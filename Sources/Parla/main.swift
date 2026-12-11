@@ -280,7 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.templates.preparationChanged()
             MainActor.assumeIsolated { self?.meetingHub.whisperPreparationChanged(owner?.core.admissionEpoch) }
             MainActor.assumeIsolated { self?.activePreviewCapture?.preparationChanged(owner?.core.admissionEpoch) }
-            MainActor.assumeIsolated { WittyLink.shared.readinessChanged() }
+            onMainActor { WittyLink.shared.readinessChanged() }
         }
         owner.factory = { [weak self] in self?.recognitionFactory ?? RecognitionFactory() }
         owner.resident = { [weak self] in
@@ -1090,7 +1090,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Explicit setup and warmup remain one owned child of the existing native-exit barrier.
     func scheduleModelSetup() {
-        MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } // a model was installed or selected
+        onMainActor { WittyLink.shared.readinessChanged() } // a model was installed or selected
         let selectedSettings = store.load()
         let selectedRequest = RecognitionRequest(settings: selectedSettings)
         if selectedRequest.selection.engine != .whisper {
@@ -1211,7 +1211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = "Parla is recording a meeting. Open Meetings to stop."
     }
     func showIdle() {
-        MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } // the health reconcile point (model load, menu open, meeting end)
+        onMainActor { WittyLink.shared.readinessChanged() } // the health reconcile point (model load, menu open, meeting end)
         if meetingRecording { showMeetingIndicator(); return }
         statusItem.button?.contentTintColor = nil
         statusItem.button?.toolTip = nil

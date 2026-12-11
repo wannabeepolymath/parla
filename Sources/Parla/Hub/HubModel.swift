@@ -502,7 +502,7 @@ final class HubModel: ObservableObject {
 
     /// A saved key in a slot Witty shares goes to Witty (removals never do). Tests replace it.
     var onProviderKeySaved: (LinkProvider) -> Void = { p in
-        MainActor.assumeIsolated { WittyKeySync.shared.localSaved(p) } // skips keys Witty just sent
+        onMainActor { WittyKeySync.shared.localSaved(p) } // skips keys Witty just sent
     }
     private func providerKeySaved(_ scope: CredentialScope) {
         if let provider = LinkProvider.allCases.first(where: { $0.scope == scope }) { onProviderKeySaved(provider) }
@@ -756,11 +756,14 @@ final class HubModel: ObservableObject {
     func refreshPermissions() {
         micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         axGranted = AXIsProcessTrusted()
-        // ponytail: macOS has no permission-change signal; System Settings grants reach Witty only at this Hub tick or the next showIdle().
-        MainActor.assumeIsolated {
-            WittyLink.shared.readinessChanged()
-            wittyCard = WittyPresence.current() // ponytail: rides the same 2 s tick; WittyLink has no change signal
-        }
+    }
+
+    /// Called by the Hub pages' permission tick and onAppear (main), never from refresh(),
+    /// which tests reach off the main thread.
+    // ponytail: macOS has no permission-change signal; System Settings grants reach Witty only at this Hub tick or the next showIdle().
+    @MainActor func refreshWitty() {
+        WittyLink.shared.readinessChanged()
+        wittyCard = WittyPresence.current() // ponytail: rides the same 2 s tick; WittyLink has no change signal
     }
 
     /// The system prompt only ever appears once, so anything past `notDetermined`

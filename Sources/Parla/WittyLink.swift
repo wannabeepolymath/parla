@@ -39,6 +39,13 @@ struct SignedPeerVerifier: LinkPeerVerifying {
     }
 }
 
+/// Runs `body` on the main actor from any thread: inline on main, queued otherwise
+/// (a bare `MainActor.assumeIsolated` traps off main).
+func onMainActor(_ body: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread { MainActor.assumeIsolated(body) }
+    else { DispatchQueue.main.async { MainActor.assumeIsolated(body) } }
+}
+
 #if DEBUG
 private struct UnsignedPeerAllowed: LinkPeerVerifying { func verify(socket: Int32) -> Bool { true } }
 #endif
