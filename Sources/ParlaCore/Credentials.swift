@@ -7,6 +7,8 @@ public struct CredentialScope: Hashable, Sendable {
     public let account: String
     public let baseURL: String
     public static let anthropic = CredentialScope(account: "anthropic", baseURL: "https://api.anthropic.com")
+    /// Kept for Witty; Parla's own transcription stays on this Mac.
+    public static let deepgram = CredentialScope(account: "deepgram", baseURL: "https://api.deepgram.com")
 
     public static func compatible(_ raw: String?) throws -> CredentialScope {
         guard let raw, var c = URLComponents(string: raw),
@@ -28,6 +30,23 @@ public struct CredentialScope: Hashable, Sendable {
         case "", "anthropic": return .anthropic
         case "openai-compatible": return try compatible(settings.cleanup.baseURL)
         default: throw CredentialFailure("Unknown cleanup provider in settings.json. Use \"anthropic\" or \"openai-compatible\".")
+        }
+    }
+}
+
+/// The API-key providers Witty uses. OpenAI-style ones share AI Cleanup's slot for the same base URL.
+public enum LinkProvider: String, CaseIterable, Sendable {
+    case anthropic, openai, openrouter, deepinfra, google, deepgram
+    public var scope: CredentialScope {
+        // ponytail: constant, known-valid URLs; LinkProviderScopeTests runs every one through compatible().
+        func compatible(_ url: String) -> CredentialScope { try! CredentialScope.compatible(url) }
+        switch self {
+        case .anthropic: return .anthropic
+        case .openai: return compatible("https://api.openai.com/v1")
+        case .openrouter: return compatible("https://openrouter.ai/api/v1")
+        case .deepinfra: return compatible("https://api.deepinfra.com/v1/openai")
+        case .google: return compatible("https://generativelanguage.googleapis.com/v1beta/openai")
+        case .deepgram: return .deepgram
         }
     }
 }

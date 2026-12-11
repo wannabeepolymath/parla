@@ -8,6 +8,7 @@ enum HubPage: String, CaseIterable, Identifiable {
     case meetings = "Meetings"
     case microphone = "Microphone Test"
     case cleanup = "AI Cleanup"
+    case keys = "Keys"
     case transforms = "Rewrite Presets"
     case profiles = "App & Site Profiles"
     case dictionary = "Dictionary"
@@ -26,6 +27,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .meetings: return "person.2"
         case .microphone: return "mic"
         case .cleanup: return "wand.and.stars"
+        case .keys: return "key"
         case .transforms: return "pencil.line"
         case .profiles: return "macwindow"
         case .dictionary: return "character.book.closed"
@@ -52,6 +54,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .meetings: return "Record your microphone and one app, then transcribe"
         case .microphone: return "Check your microphone, recover from crashes and review diagnostics"
         case .cleanup: return "Fix punctuation and wording after you dictate"
+        case .keys: return "API keys for cleanup, shared with Witty when linked"
         case .transforms: return "Rewrite highlighted text with a preset"
         case .profiles: return "Different settings for specific apps and websites"
         case .dictionary: return "Names and terms Parla should spell your way"
@@ -65,7 +68,7 @@ enum HubPage: String, CaseIterable, Identifiable {
     /// Sidebar grouping: everyday settings, tools, then data and troubleshooting.
     static let groups: [(title: String, pages: [HubPage])] = [
         ("", [.general]), // app-wide, so it sits above the groups
-        ("Dictation", [.cleanup, .transforms, .dictionary, .snippets, .profiles]),
+        ("Dictation", [.cleanup, .keys, .transforms, .dictionary, .snippets, .profiles]),
         ("Tools", [.templates, .meetings, .audioImport, .history]),
         ("Privacy & Help", [.privacy, .safeStart]),
     ]
@@ -389,6 +392,7 @@ struct HubRootView: View {
         case .meetings: EmptyView() // dedicated content owns its persistent action rail
         case .microphone, .safeStart: TroubleshootingPage(model: model)
         case .cleanup: CleanupPage(model: model)
+        case .keys: HubKeysView(model: model)
         case .transforms: HubTransformsView(model: model)
         case .profiles: HubProfilesView(model: model)
         case .dictionary: DictionaryPage(model: model)

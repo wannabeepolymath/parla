@@ -244,6 +244,7 @@ final class UISnapshotTests: XCTestCase {
         case .meetings: return "meetings"
         case .microphone: return "microphone"
         case .cleanup: return "cleanup"
+        case .keys: return "keys"
         case .transforms: return "transforms"
         case .profiles: return "profiles"
         case .dictionary: return "dictionary"
