@@ -21,6 +21,9 @@ public struct RecognitionFactory {
     public var catalog: [ModelCatalog.Model]
     public var admit: (String, RecognitionAdmission) throws -> Void
     public var languageHints: WhisperLanguageHints?
+    /// Non-interactive key read at upload time; the key is never stored, logged or put in errors.
+    public var cloudKey: (CredentialScope) -> String?
+    public var cloudHTTP: HTTPPosting
 
     public init(parakeetPreparedUse: @escaping (RecognitionSelection, PendingOperation?) async throws -> ParakeetInstallationLease = { _, _ in throw ParakeetRefusal.needsPreparation },
                 parakeetTrust: ParakeetTrustBottom = .system,
@@ -37,7 +40,11 @@ public struct RecognitionFactory {
                 metadata: @escaping (String) -> RecognitionFileGeneration? = RecognitionFileGeneration.observe,
                 directory: URL = ModelCatalog.directory, catalog: [ModelCatalog.Model] = ModelCatalog.all,
                 admit: @escaping (String, RecognitionAdmission) throws -> Void = { try RecognitionFactory.admitInstalled($0, $1) },
-                languageHints: WhisperLanguageHints? = nil) {
+                languageHints: WhisperLanguageHints? = nil,
+                cloudKey: @escaping (CredentialScope) -> String? = {
+                    if case .value(let key) = CredentialStore.shared.read($0, interactive: false) { return key }; return nil
+                },
+                cloudHTTP: HTTPPosting = URLSessionPoster()) {
         self.parakeetPreparedUse = parakeetPreparedUse; self.parakeetTrust = parakeetTrust
         self.parakeetApp = parakeetApp; self.parakeetWorker = parakeetWorker
         self.appleBottom = appleBottom; self.appleClock = appleClock; self.appleInstalledUse = appleInstalledUse
@@ -46,6 +53,7 @@ public struct RecognitionFactory {
         self.preparationPermission = preparationPermission
         self.directory = directory; self.catalog = catalog; self.admit = admit
         self.languageHints = languageHints
+        self.cloudKey = cloudKey; self.cloudHTTP = cloudHTTP
     }
     public static func ownedModel(path: String, directory: URL = ModelCatalog.directory,
                                   catalog: [ModelCatalog.Model] = ModelCatalog.all) -> ModelCatalog.Model? {
@@ -88,7 +96,21 @@ public struct RecognitionFactory {
         guard shouldAbort?() != true else { throw CancellationError() }
         switch request.selection {
         case .invalid: throw AppleSpeechRefusal.configuration
-        case .cloud: throw AppleSpeechRefusal.configuration // Task 3: real cloud acquisition
+        case .cloud(let baseURL, let model):
+            guard policy == .standard else { throw AppleSpeechRefusal.configuration }
+            let scope = try CredentialScope.compatible(baseURL)
+            // The local Whisper client is built only on fallback, never here.
+            let client = CloudRecognition(baseURL: baseURL, model: model, apiKey: { [cloudKey] in cloudKey(scope) }, http: cloudHTTP,
+                local: { [admit, native, runtime, languageHints] in
+                    try admit(request.modelPath, .standard)
+                    return try WhisperTranscriber(modelPath: request.modelPath, language: request.language,
+                        native: native(request.modelPath, runtime().compute), hints: languageHints)
+                })
+            let identity = RecognitionIdentity(engine: .cloud, selection: request.selection, artifact: .remote(baseURL: baseURL, model: model),
+                generation: nil, runtime: nil, unknownRevisionScope: UUID())
+            let owner = RecognitionResident(request: request, identity: identity, instance: UUID(), client: client)
+            diagnostics?.recognition(identity: identity, capabilities: client.capabilities)
+            return RecognitionHandle(owner: owner, capture: capture)
         case .appleSpeech(let locale):
             guard policy == .standard else { throw AppleSpeechRefusal.configuration }
             try appleBottom.available()

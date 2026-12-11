@@ -458,4 +458,32 @@ final class RecognitionFactoryTests: XCTestCase {
         _ = await handle.finalResult(samples: audio, window: handle.window(confirmedText: "PRIVATE_PREFIX", cutSample: 1000), diagnostics: operation)
         XCTAssertEqual(store.snapshot().records.first?.recognition?.assembly, .failedTail)
     }
+
+    private func cloudRequest() -> RecognitionRequest {
+        var settings = Settings(); settings.recognitionEngine = .cloud; settings.cloudTranscription.consented = true
+        return RecognitionRequest(settings: settings)
+    }
+    func testCloudAcquireBuildsCloudClientWithoutLoadingWhisper() async throws {
+        let probe = NativeProbe(); var factory = probe.factory()
+        factory.native = { _, _ in XCTFail("whisper must load lazily"); throw TranscriberError(description: "lazy") }
+        factory.cloudKey = { _ in "k" }
+        let handle = try await factory.acquire(request: cloudRequest())
+        XCTAssertTrue(handle.client is CloudRecognition)
+        XCTAssertEqual(handle.identity?.engine, .cloud)
+        XCTAssertEqual(handle.identity?.artifact, .remote(baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"))
+        XCTAssertEqual(probe.admissions, 0); XCTAssertTrue(probe.constructions.isEmpty)
+    }
+    func testCloudAcquireRefusesReadOnlyCatalogPolicy() async {
+        do { _ = try await NativeProbe().factory().acquire(request: cloudRequest(), policy: .readOnlyCatalog); XCTFail("must refuse") }
+        catch {}
+    }
+    func testCloudKeyLookupUsesCompatibleScope() async throws {
+        var factory = NativeProbe().factory(), scopes: [CredentialScope] = []
+        factory.cloudKey = { scopes.append($0); return "k" }
+        let http = MockHTTP(); http.body = Data(#"{"text":"hi"}"#.utf8); factory.cloudHTTP = http
+        let handle = try await factory.acquire(request: cloudRequest())
+        let outcome = await handle.client.recognize(audio, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(outcome.text, "hi")
+        XCTAssertEqual(scopes.map(\.account), ["openai-compatible|https://api.groq.com/openai/v1"])
+    }
 }
