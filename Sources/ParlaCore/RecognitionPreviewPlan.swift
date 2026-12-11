@@ -27,8 +27,9 @@ public struct RecognitionPreviewPlan: Equatable, Sendable {
     }
 
     public func refusal(directory: URL, catalog: [ModelCatalog.Model]) -> RecognitionPreviewStatus? {
-        guard final.selection.engine == .whisper,
-              RecognitionFactory.ownedModel(path: final.modelPath, directory: directory, catalog: catalog) != nil else { return .ineligibleFinal }
+        // Cloud is batch-only, so the local preview model shows text while the user talks.
+        guard final.selection.engine == .cloud || final.selection.engine == .whisper
+                && RecognitionFactory.ownedModel(path: final.modelPath, directory: directory, catalog: catalog) != nil else { return .ineligibleFinal }
         guard let preview, RecognitionFactory.ownedModel(path: preview.modelPath, directory: directory, catalog: catalog) != nil else { return .unavailable }
         if englishOnly, let language = final.language, language != "en" { return .languageUnavailable }
         return nil

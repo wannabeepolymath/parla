@@ -240,6 +240,30 @@ final class RecognitionPreparationTests: XCTestCase {
         let next = try f.owner(clean: false)
         XCTAssertEqual(next.snapshot.status, .trackingUnavailable); XCTAssertEqual(f.entries, 0)
     }
+    private func cloudFallback(_ f: PreparationFixture, _ owner: RecognitionPreparation) async throws -> RecognitionNativeOutcome {
+        var s = Settings(); s.whisperModelPath = f.request.modelPath; s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
+        var factory = f.factory(owner)
+        factory.native = { _, _ in XCTFail("cloud fallback must use the guarded constructor"); throw TranscriberError(description: "x") }
+        factory.cloudKey = { _ in "k" }
+        let http = MockHTTP(); http.status = 500; factory.cloudHTTP = http
+        let handle = try await factory.acquire(request: RecognitionRequest(settings: s))
+        XCTAssertEqual(f.entries, 0, "local model loads only on fallback")
+        return await handle.client.recognize([Float](repeating: 0.2, count: 8000), initialPrompt: nil, language: nil, shouldAbort: nil)
+    }
+    func testCloudFallbackLoadsThroughGuardedConstructorAndRecordsFirstRequest() async throws {
+        let f = try fixture(), owner = try f.owner()
+        f.output = WhisperNativeDecode(status: 0, segments: [" local "])
+        let outcome = try await cloudFallback(f, owner)
+        XCTAssertEqual(outcome.text, "local"); XCTAssertEqual(f.entries, 1)
+        XCTAssertTrue(try f.ledger().entries.contains { $0.key.p == .firstRealAudioRequest && $0.outcome == .completed })
+    }
+    func testCloudFallbackRefusedByPausedModelNeverEntersNative() async throws {
+        let f = try fixture(); try f.held()
+        let owner = try f.owner(clean: false)
+        let outcome = try await cloudFallback(f, owner)
+        XCTAssertNil(outcome.text); XCTAssertNotEqual(outcome, .canceled)
+        XCTAssertEqual(owner.snapshot.status, .paused); XCTAssertEqual(f.entries, 0)
+    }
     func testBothPhaseHoldsCannotBeClearedByConstructionOrUnpreparedBorrow() async throws {
         for phase in [PreparationPhase.nativeConstruction, .explicitSyntheticWarmup] {
             let f = try fixture(); try f.held(phase)

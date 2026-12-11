@@ -1,8 +1,10 @@
 # Parla
 
 Parla is a macOS menu-bar dictation app: hold a hotkey, speak, release — your
-speech is transcribed on-device with whisper.cpp, cleaned up by an LLM (Claude
-by default), and typed into whatever app you're using. Hold **⇧+fn** instead
+speech is transcribed on-device with whisper.cpp (unless you turn on
+[Cloud transcription](docs/features/cloud-transcription.md), which sends each
+recording to the server you configure), cleaned up by an LLM (Claude by
+default), and typed into whatever app you're using. Hold **⇧+fn** instead
 with text selected to speak an edit instruction and transform the selection in
 place (see [Command mode](#command-mode)).
 
@@ -288,7 +290,9 @@ whenever you open the Hub's **Data & Privacy** page — which also shows the
 folder, its size, and a button to empty it now. (Setting
 `PARLA_KEEP_RECORDINGS=1` keeps successful dictations too, to build an eval
 corpus; the Hub shows a banner for as long as it is on.) Transcription itself
-runs on this Mac. The cleanup provider is sent text and only text — the
+runs on this Mac, unless you choose the Cloud engine: then each recording is
+sent to its configured endpoint (see
+[Cloud transcription](docs/features/cloud-transcription.md)). The cleanup provider is sent text and only text — the
 transcript, the selection for a voice command, your dictionary and snippets.
 Never audio, and never the identity of the app you are typing into: the
 frontmost bundle ID is mapped locally to one of a few fixed tone sentences, and

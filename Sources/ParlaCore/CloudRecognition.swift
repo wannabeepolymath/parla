@@ -1,0 +1,108 @@
+import Foundation
+
+/// 16 kHz mono 16-bit little-endian PCM WAV for the cloud upload.
+enum CloudWAV {
+    /// Groq caps attachments at 25 MB; 24,000,000 B ≈ 12.5 min of audio.
+    static let maxBytes = 24_000_000
+    static func encode(_ samples: [Float]) -> Data {
+        var d = Data(capacity: 44 + samples.count * 2)
+        func le<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        let pcm = UInt32(samples.count * 2)
+        d.append(contentsOf: Array("RIFF".utf8)); le(36 + pcm); d.append(contentsOf: Array("WAVEfmt ".utf8))
+        le(UInt32(16)); le(UInt16(1)); le(UInt16(1)); le(UInt32(16_000)); le(UInt32(32_000)); le(UInt16(2)); le(UInt16(16))
+        d.append(contentsOf: Array("data".utf8)); le(pcm)
+        for s in samples { le(Int16(max(-1, min(1, s)) * 32767)) }
+        return d
+    }
+}
+
+/// Batch-only engine: uploads the finished recording to an OpenAI-compatible
+/// `/audio/transcriptions` endpoint and falls back to the local client on any failure except abort.
+public final class CloudRecognition: RecognitionClient {
+    public enum Fallback: Equatable {
+        case unavailable, keyRejected
+        public var message: String {
+            switch self {
+            case .unavailable: return "Cloud unavailable — used the local model"
+            case .keyRejected: return "Cloud key rejected — used the local model"
+            }
+        }
+    }
+    public private(set) var lastFallback: Fallback?
+    public let capabilities = RecognitionCapabilities.cloud
+    public let promptBudget: PromptBudget? = PromptBudget(capacity: 200, count: { ($0.utf8.count + 2) / 3 })
+
+    let baseURL: String, model: String
+    let apiKey: () -> String?
+    let http: HTTPPosting
+    let local: () async throws -> RecognitionClient
+
+    public init(baseURL: String, model: String, apiKey: @escaping () -> String?, http: HTTPPosting = URLSessionPoster(),
+                local: @escaping () async throws -> RecognitionClient) {
+        self.baseURL = baseURL; self.model = model; self.apiKey = apiKey; self.http = http; self.local = local
+    }
+
+    private enum Upload: Error { case canceled, failed(Fallback) }
+
+    public func recognize(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
+        lastFallback = nil
+        do {
+            return .completed(.init(text: try await upload(samples, prompt: initialPrompt, language: language, shouldAbort: shouldAbort)))
+        } catch Upload.canceled {
+            return .canceled
+        } catch Upload.failed(let fallback) {
+            lastFallback = fallback
+        } catch {
+            lastFallback = .unavailable
+        }
+        if aborted(shouldAbort) { lastFallback = nil; return .canceled }
+        // The local client is built only here, on fallback.
+        let client = try? await local()
+        if aborted(shouldAbort) { lastFallback = nil; return .canceled } // building the local model can take a while
+        guard let client else { return .failed(.clientUnavailable) }
+        return await client.recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort)
+    }
+
+    public func transcribe(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> String? {
+        await recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort).text
+    }
+
+    /// The user's cancel and Swift Task cancellation both mean: no upload, no fallback.
+    private func aborted(_ shouldAbort: (() -> Bool)?) -> Bool { shouldAbort?() == true || Task.isCancelled }
+
+    private func upload(_ samples: [Float], prompt: String?, language: String?, shouldAbort: (() -> Bool)?) async throws -> String {
+        if aborted(shouldAbort) { throw Upload.canceled }
+        guard 44 + samples.count * 2 <= CloudWAV.maxBytes else { throw Upload.failed(.unavailable) }
+        guard let key = apiKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { throw Upload.failed(.keyRejected) }
+        let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        guard let url = URL(string: base + "/audio/transcriptions") else { throw Upload.failed(.unavailable) }
+
+        let boundary = "parla-" + UUID().uuidString
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        field("model", model); field("response_format", "json"); field("temperature", "0")
+        if let language { field("language", language) }
+        if let prompt, !prompt.isEmpty { field("prompt", prompt) }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+        body.append(CloudWAV.encode(samples))
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.httpBody = body
+
+        if aborted(shouldAbort) { throw Upload.canceled }
+        let result = try? await http.post(req)
+        if aborted(shouldAbort) { throw Upload.canceled }
+        guard let (data, response) = result, let status = (response as? HTTPURLResponse)?.statusCode else { throw Upload.failed(.unavailable) }
+        if status == 401 || status == 403 { throw Upload.failed(.keyRejected) }
+        struct Reply: Decodable { let text: String }
+        guard status == 200, let reply = try? JSONDecoder().decode(Reply.self, from: data) else { throw Upload.failed(.unavailable) }
+        return reply.text
+    }
+}

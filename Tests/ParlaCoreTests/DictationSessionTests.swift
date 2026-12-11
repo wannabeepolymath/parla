@@ -1063,3 +1063,16 @@ final class DictationSessionTests: XCTestCase {
         ])
     }
 }
+
+extension DictationSessionTests {
+    func testOnlyOrdinaryDictationSelectsCloud() {
+        var s = Settings(); s.whisperModelPath = "/fake/local.bin"
+        s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
+        let preset = TransformPreset(name: "P", instruction: "x")
+        XCTAssertEqual(Session(gen: 1, mode: .dictation, settings: s, cleanupConfigured: true).recognition.selection.engine, .cloud)
+        for mode: DictationSession.Mode in [.command(selection: "text"), .savedPreset(selection: "text", preset: preset)] {
+            let r = Session(gen: 1, mode: mode, settings: s, cleanupConfigured: true).recognition
+            XCTAssertEqual(r.selection, RecognitionSelection.whisper(localPath: "/fake/local.bin"), "\(mode)")
+        }
+    }
+}

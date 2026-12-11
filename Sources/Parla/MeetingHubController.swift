@@ -540,7 +540,7 @@ import ParlaCore
         if old.request.selection.engine != current.request.selection.engine { revokePreparation(current.request.selection.engine) }
     }
     func revokePreparation(_ engine: RecognitionEngine) {
-        switch engine { case .appleSpeech: appleReady = false; appleRevision = UUID(); case .parakeet: parakeetReady = false; parakeetRevision = UUID(); case .whisper: whisperRevision = nil; case .invalid: break }
+        switch engine { case .appleSpeech: appleReady = false; appleRevision = UUID(); case .parakeet: parakeetReady = false; parakeetRevision = UUID(); case .whisper: whisperRevision = nil; case .cloud, .invalid: break }
         if frozenConfiguration?.request.selection.engine == engine { cancelTranscription() }
     }
     func applePreparationChanged(_ emitted: AppleSpeechSnapshot) {
@@ -561,7 +561,7 @@ import ParlaCore
         case .whisper: return whisperRevision
         case .appleSpeech(let locale): guard appleReady,appleLocale == locale,appleRefusal == nil else { throw MeetingSession.Failure.unavailable }; return appleRevision
         case .parakeet: guard parakeetReady,parakeetRefusal == nil else { throw MeetingSession.Failure.unavailable }; return parakeetRevision
-        case .invalid: throw MeetingSession.Failure.unavailable
+        case .cloud, .invalid: throw MeetingSession.Failure.unavailable
         }
     }
     func openSavedText() { readText(copy:false) }

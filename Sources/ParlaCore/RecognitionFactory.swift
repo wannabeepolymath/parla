@@ -21,6 +21,9 @@ public struct RecognitionFactory {
     public var catalog: [ModelCatalog.Model]
     public var admit: (String, RecognitionAdmission) throws -> Void
     public var languageHints: WhisperLanguageHints?
+    /// Non-interactive key read at upload time; the key is never stored, logged or put in errors.
+    public var cloudKey: (CredentialScope) -> String?
+    public var cloudHTTP: HTTPPosting
 
     public init(parakeetPreparedUse: @escaping (RecognitionSelection, PendingOperation?) async throws -> ParakeetInstallationLease = { _, _ in throw ParakeetRefusal.needsPreparation },
                 parakeetTrust: ParakeetTrustBottom = .system,
@@ -37,7 +40,11 @@ public struct RecognitionFactory {
                 metadata: @escaping (String) -> RecognitionFileGeneration? = RecognitionFileGeneration.observe,
                 directory: URL = ModelCatalog.directory, catalog: [ModelCatalog.Model] = ModelCatalog.all,
                 admit: @escaping (String, RecognitionAdmission) throws -> Void = { try RecognitionFactory.admitInstalled($0, $1) },
-                languageHints: WhisperLanguageHints? = nil) {
+                languageHints: WhisperLanguageHints? = nil,
+                cloudKey: @escaping (CredentialScope) -> String? = {
+                    if case .value(let key) = CredentialStore.shared.read($0, interactive: false) { return key }; return nil
+                },
+                cloudHTTP: HTTPPosting = URLSessionPoster()) {
         self.parakeetPreparedUse = parakeetPreparedUse; self.parakeetTrust = parakeetTrust
         self.parakeetApp = parakeetApp; self.parakeetWorker = parakeetWorker
         self.appleBottom = appleBottom; self.appleClock = appleClock; self.appleInstalledUse = appleInstalledUse
@@ -46,6 +53,7 @@ public struct RecognitionFactory {
         self.preparationPermission = preparationPermission
         self.directory = directory; self.catalog = catalog; self.admit = admit
         self.languageHints = languageHints
+        self.cloudKey = cloudKey; self.cloudHTTP = cloudHTTP
     }
     public static func ownedModel(path: String, directory: URL = ModelCatalog.directory,
                                   catalog: [ModelCatalog.Model] = ModelCatalog.all) -> ModelCatalog.Model? {
@@ -88,6 +96,21 @@ public struct RecognitionFactory {
         guard shouldAbort?() != true else { throw CancellationError() }
         switch request.selection {
         case .invalid: throw AppleSpeechRefusal.configuration
+        case .cloud(let baseURL, let model):
+            guard policy == .standard else { throw AppleSpeechRefusal.configuration }
+            let scope = try CredentialScope.compatible(baseURL)
+            // The local Whisper client is built only on fallback, never here.
+            // Fallback goes through the Whisper path below, so Safe Start and consent apply as for any Whisper dictation.
+            let client = CloudRecognition(baseURL: baseURL, model: model, apiKey: { [cloudKey] in cloudKey(scope) }, http: cloudHTTP,
+                local: { [self] in
+                    FallbackClient(handle: try await acquire(request: request.whisperFallback, operation: operation,
+                        selectionEpoch: selectionEpoch, preparationEpoch: preparationEpoch))
+                })
+            let identity = RecognitionIdentity(engine: .cloud, selection: request.selection, artifact: .remote(baseURL: baseURL, model: model),
+                generation: nil, runtime: nil, unknownRevisionScope: UUID())
+            let owner = RecognitionResident(request: request, identity: identity, instance: UUID(), client: client)
+            diagnostics?.recognition(identity: identity, capabilities: client.capabilities)
+            return RecognitionHandle(owner: owner, capture: capture)
         case .appleSpeech(let locale):
             guard policy == .standard else { throw AppleSpeechRefusal.configuration }
             try appleBottom.available()
@@ -141,6 +164,19 @@ public struct RecognitionFactory {
         let handle = RecognitionHandle(owner: owner, capture: capture, preparation: permit)
         diagnostics?.recognition(identity: identity, capabilities: owner.capabilities)
         return handle
+    }
+}
+
+/// Cloud fallback's local client: decodes through the guarded Whisper handle (first-request recording included).
+private final class FallbackClient: RecognitionClient {
+    let handle: RecognitionHandle
+    init(handle: RecognitionHandle) { self.handle = handle }
+    func recognize(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
+        let result = await handle.recognize(samples, pass: .fullFinal, shouldAbort: shouldAbort) // prompt from the request's dictionary
+        return result.canceled ? .canceled : result.native
+    }
+    func transcribe(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> String? {
+        await recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort).text
     }
 }
 

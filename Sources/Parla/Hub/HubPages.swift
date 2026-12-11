@@ -18,6 +18,7 @@ struct GeneralPage: View {
     @State private var moreShortcuts = false
     @State private var showPermissions = false
     @State private var showAdvanced = false
+    @State private var askingCloud = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
@@ -96,13 +97,13 @@ struct GeneralPage: View {
             if let problem = model.downloadError {
                 HubBanner(text: problem)
             }
-            HubSection("Speech recognition", footer: model.settings.recognitionEngine == .whisper || model.recognitionCapabilityDetail.isEmpty ? nil : model.recognitionCapabilityDetail) {
+            HubSection("Speech recognition", footer: speechFooter) {
                 HubRow("Engine") { EnginePicker(model: model) }
                 HubDivider()
                 HubRow("Microphone", detail: MicrophonePicker.detail(for: model.settings.inputDeviceUID)) {
                     MicrophonePicker(selection: $model.settings.inputDeviceUID)
                 }
-                if model.settings.recognitionEngine == .whisper {
+                if [.whisper, .cloud].contains(model.settings.recognitionEngine) {
                     HubDivider()
                     HubRow("Language", detail: englishOnlyModel ? "This model understands English only" : nil) {
                         Picker("Language", selection: optBinding($model.settings.language)) {
@@ -123,6 +124,7 @@ struct GeneralPage: View {
                     ParakeetGlobalControls(model: model)
                     if let reason = model.parakeetChoiceRefusal { HubNote(reason.message, warning: true).hubInset() }
                 }
+                if model.settings.recognitionEngine == .cloud { cloudRows }
                 if model.settings.recognitionEngine != .parakeet, !model.parakeetUnavailable {
                     HubDivider()
                     DisclosureGroup("Parakeet model") { ParakeetControls(model: model) }.hubInset()
@@ -133,7 +135,7 @@ struct GeneralPage: View {
                 HubDivider()
                     HubRow("Preview model", detail: "A smaller downloaded model gives faster drafts") {
                         Picker("Preview model", selection: optBinding($model.settings.recognitionPreviewModelID)) {
-                            Text("Same as dictation").tag("")
+                            if model.settings.recognitionEngine != .cloud { Text("Same as dictation").tag("") }
                             ForEach(model.recognitionPreviewChoices) { entry in Text(entry.hubName).tag(entry.id) }
                             if let id = model.recognitionPreviewUnavailableID { Text("Not downloaded · \(id)").tag(id) }
                         }
@@ -141,7 +143,7 @@ struct GeneralPage: View {
                     }
             }
 
-            if model.settings.recognitionEngine == .whisper {
+            if [.whisper, .cloud].contains(model.settings.recognitionEngine) {
                 HubSection("Whisper model", footer: "Larger models are more accurate but slower. Only one download runs at a time.") {
                     ForEach(ModelCatalog.all) { m in
                         if m.id != ModelCatalog.all.first?.id { HubDivider() }
@@ -221,6 +223,41 @@ struct GeneralPage: View {
                         .buttonStyle(HubButtonStyle())
                 }
             }
+        }
+    }
+
+    private var speechFooter: String? {
+        if model.settings.recognitionEngine == .cloud {
+            return "Your Whisper model still shows the live preview and takes over if the cloud is unavailable. "
+                + "The key is saved in Keychain for this base URL, so AI Cleanup on the same server uses the same key."
+        }
+        return model.settings.recognitionEngine == .whisper || model.recognitionCapabilityDetail.isEmpty ? nil : model.recognitionCapabilityDetail
+    }
+
+    @ViewBuilder private var cloudRows: some View {
+        HubDivider()
+        HubRow("Base URL", detail: "Any OpenAI-compatible server, online or local") {
+            TextField("Base URL", text: $model.settings.cloudTranscription.baseURL, prompt: Text("https://api.groq.com/openai/v1"))
+                .hubField().hubControl()
+        }
+        HubDivider()
+        HubRow("Model", detail: model.settings.cloudTranscription.model.trimmingCharacters(in: .whitespaces).isEmpty ? "Required" : nil) {
+            TextField("Model", text: $model.settings.cloudTranscription.model, prompt: Text("whisper-large-v3-turbo"))
+                .hubField().hubControl()
+        }
+        HubDivider()
+        APIKeyRow(saved: model.cloudKeyStatus == .present,
+                  status: model.cloudKeyStatus == .missing ? "No key saved. For a local server, any text works."
+                      : model.cloudKeyStatus?.message ?? "Enter a valid http or https base URL.",
+                  draft: $model.cloudKeyDraft,
+                  save: { model.changeCloudKey(remove: false) }, remove: { model.changeCloudKey(remove: true) }) { EmptyView() }
+        if let message = model.cloudKeyMessage { HubNote(message, warning: true).hubInset() }
+        if !model.settings.cloudTranscription.consented {
+            HubDivider()
+            HubRow("Not allowed yet", detail: "Parla needs your OK before it sends recordings to this server.", detailColor: Theme.danger) {
+                Button("Allow…") { askingCloud = true }.buttonStyle(HubButtonStyle())
+            }
+            .cloudConsent(model: model, isPresented: $askingCloud)
         }
     }
 
@@ -316,16 +353,81 @@ extension ModelCatalog.Model {
 /// One engine popup shared by General and Safe Start.
 struct EnginePicker: View {
     @ObservedObject var model: HubModel
+    @State private var askingCloud = false
     var body: some View {
-        Picker("Speech engine", selection: $model.settings.recognitionEngine) {
+        // Cloud is only selected once the user agrees; Cancel leaves the engine as it was.
+        Picker("Speech engine", selection: Binding(
+            get: { model.settings.recognitionEngine },
+            set: { engine in
+                if engine == .cloud, !model.settings.cloudTranscription.consented { askingCloud = true }
+                else { model.settings.recognitionEngine = engine }
+            })) {
             Text("Whisper").tag(RecognitionEngine.whisper)
             Text("Apple Speech").tag(RecognitionEngine.appleSpeech)
             if model.settings.recognitionEngine == .parakeet || (!model.parakeetUnavailable && model.parakeetChoiceRefusal == nil) {
                 Text("Parakeet").tag(RecognitionEngine.parakeet)
             }
+            Text("Cloud (Groq, OpenAI…)").tag(RecognitionEngine.cloud)
             if model.settings.recognitionEngine == .invalid { Text("Choose an engine").tag(RecognitionEngine.invalid) }
         }
         .hubControl()
+        .cloudConsent(model: model, isPresented: $askingCloud)
+    }
+}
+
+extension View {
+    /// Audio never uploads before this: Use Cloud is the only thing that sets `consentedHost`.
+    func cloudConsent(model: HubModel, isPresented: Binding<Bool>) -> some View {
+        let host = HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "the server in Base URL"
+        return alert("Send recordings to the cloud?", isPresented: isPresented) {
+            Button("Use Cloud") {
+                model.settings.cloudTranscription.consentedHost = HubModel.cloudHost(model.settings.cloudTranscription.baseURL)
+                model.settings.recognitionEngine = .cloud
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Parla will send each recording to \(host) for transcription. If the cloud is unavailable, Parla uses your local model.")
+        }
+    }
+}
+
+/// A Keychain-backed key: masked once saved, a field otherwise.
+struct APIKeyRow<Actions: View>: View {
+    let saved: Bool
+    let status: String
+    @Binding var draft: String
+    let save: () -> Void
+    let remove: () -> Void
+    @ViewBuilder var actions: Actions
+    @State private var replacingKey = false
+    var body: some View {
+        HubRow("API key", detail: saved && !replacingKey ? "Saved in Keychain" : status) {
+            HStack(spacing: 8) {
+                if saved && !replacingKey {
+                    // A saved key reads as saved: masked, never an empty field.
+                    Text("•••••••••••")
+                        .font(.system(size: 9)).tracking(1).foregroundStyle(Theme.muted)
+                        .accessibilityLabel("Key saved")
+                    Button("Replace…") { replacingKey = true }.buttonStyle(HubButtonStyle())
+                } else {
+                    SecureField("API key", text: $draft,
+                                prompt: Text(saved ? "Paste a replacement key" : "Paste your key"))
+                        .hubField().hubControl(160)
+                        .onSubmit { save(); replacingKey = false }
+                    if replacingKey {
+                        Button("Cancel") { replacingKey = false; draft = "" }.buttonStyle(HubButtonStyle())
+                    }
+                    Button("Save") { save(); replacingKey = false }
+                        .buttonStyle(HubButtonStyle())
+                        .disabled(draft.isEmpty)
+                }
+                HubMoreMenu(label: "Key actions") {
+                    Button("Remove Saved Key", role: .destructive, action: remove)
+                        .disabled(!saved)
+                    actions
+                }
+            }
+        }
     }
 }
 
@@ -455,8 +557,6 @@ struct CleanupPage: View {
     @ObservedObject var model: HubModel
     @State private var editingBackups = false
     @State private var customModel = false
-    @State private var replacingKey = false
-
     private var outputDetail: String {
         switch model.settings.outputMode {
         case .raw: return "Types exactly what you said"
@@ -551,33 +651,9 @@ struct CleanupPage: View {
                 }
                 if !isLocal {
                     HubDivider()
-                    let saved = model.credentialStatus == CredentialStatus.present.message
-                    HubRow("API key", detail: saved && !replacingKey ? "Saved in Keychain" : keyStatus) {
-                        HStack(spacing: 8) {
-                            if saved && !replacingKey {
-                                // A saved key reads as saved: masked, never an empty field.
-                                Text("•••••••••••")
-                                    .font(.system(size: 9)).tracking(1).foregroundStyle(Theme.muted)
-                                    .accessibilityLabel("Key saved")
-                                Button("Replace…") { replacingKey = true }.buttonStyle(HubButtonStyle())
-                            } else {
-                                SecureField("API key", text: $model.credentialDraft,
-                                            prompt: Text(saved ? "Paste a replacement key" : "Paste your key"))
-                                    .hubField().hubControl(160)
-                                    .onSubmit { model.saveCredential(); replacingKey = false }
-                                if replacingKey {
-                                    Button("Cancel") { replacingKey = false; model.credentialDraft = "" }.buttonStyle(HubButtonStyle())
-                                }
-                                Button("Save") { model.saveCredential(); replacingKey = false }
-                                    .buttonStyle(HubButtonStyle())
-                                    .disabled(model.credentialDraft.isEmpty)
-                            }
-                            HubMoreMenu(label: "Key actions") {
-                                Button("Remove Saved Key", role: .destructive, action: model.removeCredential)
-                                    .disabled(!saved)
-                                Button("Move Keys from settings.json to Keychain", action: model.retryCredentialMigration)
-                            }
-                        }
+                    APIKeyRow(saved: model.credentialStatus == CredentialStatus.present.message, status: keyStatus,
+                              draft: $model.credentialDraft, save: model.saveCredential, remove: model.removeCredential) {
+                        Button("Move Keys from settings.json to Keychain", action: model.retryCredentialMigration)
                     }
                 }
                 HubDivider()
@@ -1086,7 +1162,11 @@ struct PrivacyPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
             HubSection(nil) {
-                HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
+                if model.settings.recognitionEngine == .cloud, model.settings.cloudTranscription.consented {
+                    HubRow("Speech recognition uses the cloud", detail: "Each recording goes to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription. Online cleanup, if you use it, gets text only.")
+                } else {
+                    HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
+                }
                 HubDivider()
                 HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text", isExpanded: $showDetails)
                 if showDetails {

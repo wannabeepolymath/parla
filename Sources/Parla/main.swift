@@ -643,7 +643,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.recorder.setWarm(s.warmMic)
             // The Hub's model picker writes whisperModelPath through this same
             // save, so a changed path is the signal to swap the loaded context.
-            if (s.whisperModelPath ?? WhisperTranscriber.defaultModelPath()) != self.lastGoodModelPath {
+            // A non-Whisper selection (e.g. Cloud with the same path) releases the resident there.
+            if (s.whisperModelPath ?? WhisperTranscriber.defaultModelPath()) != self.lastGoodModelPath
+                || RecognitionRequest(settings: s).selection.engine != .whisper {
                 self.scheduleModelSetup()
             }
         }
@@ -1224,6 +1226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .whisper: ready = modelReady
         case .appleSpeech: ready = MainActor.assumeIsolated { appleSpeechPreparation.cachedRefusal(for: request) == nil }
         case .parakeet: ready = MainActor.assumeIsolated { parakeetPreparation.cachedRefusal(for: request) == nil }
+        case .cloud: ready = true // a .cloud selection is already consented with a valid URL; failures fall back to local
         case .invalid: ready = false
         }
         let healthy = ready && store.lastError == nil && !history.needsAttention && micGranted && axGranted

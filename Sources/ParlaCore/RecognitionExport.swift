@@ -70,6 +70,7 @@ public enum RecognitionExport {
         case .customRevisionUnknown: return ["kind": "custom", "id": NSNull(), "expectedSHA256": NSNull()]
         case .systemAssetsRevisionUnknown: return ["kind": "system", "id": NSNull(), "expectedSHA256": NSNull()]
         case .parakeet: return ["kind": "parakeet", "id": NSNull(), "expectedSHA256": NSNull()]
+        case .remote(_, let model): return ["kind": "remote", "id": model, "expectedSHA256": NSNull()]
         }
     }
 

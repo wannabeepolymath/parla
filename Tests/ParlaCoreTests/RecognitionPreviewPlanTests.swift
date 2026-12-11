@@ -53,6 +53,21 @@ final class RecognitionPreviewPlanTests: XCTestCase {
             generation: 1, operationID: UUID(), ordinaryPhysical: true))
         XCTAssertEqual(candidate.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .languageUnavailable)
     }
+    func testCloudFinalAllowsLocalPreviewModel() throws {
+        var s = settings(); s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
+        s.whisperModelPath = "/tmp/custom-not-catalog.bin" // cloud must not depend on an owned local final model
+        let plan = try XCTUnwrap(RecognitionPreviewPlan(settings: s, final: RecognitionRequest(settings: s),
+            generation: 1, operationID: UUID(), ordinaryPhysical: true))
+        XCTAssertNil(plan.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all))
+        s.language = "hi"
+        let pinned = try XCTUnwrap(RecognitionPreviewPlan(settings: s, final: RecognitionRequest(settings: s),
+            generation: 1, operationID: UUID(), ordinaryPhysical: true))
+        XCTAssertEqual(pinned.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .languageUnavailable)
+        s.cloudTranscription.consentedHost = nil // .invalid final stays ineligible
+        let invalid = try XCTUnwrap(RecognitionPreviewPlan(settings: s, final: RecognitionRequest(settings: s),
+            generation: 1, operationID: UUID(), ordinaryPhysical: true))
+        XCTAssertEqual(invalid.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .ineligibleFinal)
+    }
     func testReducerRequiresOperationGenerationPhaseAndRecordingAndRevokesOnStopAndSuccessor() throws {
         let machine = DictationSession(diagnostics: nil)
         _ = machine.handle(.startDictation(settings: settings(), cleanupConfigured: false, live: false))

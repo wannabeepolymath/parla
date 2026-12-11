@@ -242,6 +242,14 @@ final class HubModel: ObservableObject {
     var settingsBase = Settings()
     private var activityShadowDraftTouched = false
     @Published var settings = Settings() { didSet {
+        if !loading, oldValue.cloudTranscription.baseURL != settings.cloudTranscription.baseURL {
+            cloudKeyDraft = ""; refreshCloudKeyStatus()
+        }
+        // Cloud is batch-only: live preview needs a local model, not "Same as dictation".
+        if !loading, settings.recognitionEngine == .cloud, settings.streamPreviewEnabled, settings.recognitionPreviewModelID == nil {
+            let installed = recognitionPreviewChoices, own = RecognitionFactory.ownedModel(path: RecognitionRequest(settings: settings).modelPath)
+            settings.recognitionPreviewModelID = (installed.first { $0.id == own?.id } ?? installed.first)?.id
+        }
         if !loading {
             store.observeCleanupFailoverDraft(from: oldValue, to: settings); failoverReview = nil; failoverMessage = nil
             store.observeSurroundingTextDraft(from: oldValue, to: settings); surroundingReview = nil; surroundingMessage = nil
@@ -258,7 +266,7 @@ final class HubModel: ObservableObject {
         if !loading, oldValue.recognitionEngine != settings.recognitionEngine || oldValue.appleSpeechLocale != settings.appleSpeechLocale || oldValue.parakeetModelID != settings.parakeetModelID || oldValue.parakeetLanguageFilter != settings.parakeetLanguageFilter || oldValue.profiles != settings.profiles {
             onAppleSpeechDraftChanged()
         }
-        if !loading, oldValue.whisperModelPath != settings.whisperModelPath || oldValue.recognitionEngine != settings.recognitionEngine || oldValue.appleSpeechLocale != settings.appleSpeechLocale || oldValue.parakeetModelID != settings.parakeetModelID || oldValue.parakeetLanguageFilter != settings.parakeetLanguageFilter {
+        if !loading, oldValue.whisperModelPath != settings.whisperModelPath || oldValue.recognitionEngine != settings.recognitionEngine || oldValue.appleSpeechLocale != settings.appleSpeechLocale || oldValue.parakeetModelID != settings.parakeetModelID || oldValue.parakeetLanguageFilter != settings.parakeetLanguageFilter || oldValue.cloudTranscription != settings.cloudTranscription {
             modelSelectionEpoch = UUID()
             onPreparationSelection(modelSelectionEpoch, RecognitionRequest(settings: settings))
         }
@@ -470,6 +478,27 @@ final class HubModel: ObservableObject {
         refreshCredentialStatus()
     }
 
+    /// Cloud transcription's key: Keychain only, scoped to the canonical base URL.
+    @Published var cloudKeyDraft = ""
+    @Published private(set) var cloudKeyStatus: CredentialStatus?
+    @Published var cloudKeyMessage: String?
+    static func cloudHost(_ baseURL: String) -> String? { CloudTranscriptionSettings.host(baseURL) }
+    func refreshCloudKeyStatus() {
+        cloudKeyStatus = (try? CredentialScope.compatible(settings.cloudTranscription.baseURL)).map { store.credentials.status($0) }
+    }
+    func changeCloudKey(remove: Bool) {
+        guard loadError == nil else { cloudKeyMessage = "Fix settings.json before changing keys."; return }
+        guard remove || !cloudKeyDraft.isEmpty else { return }
+        flushPendingSave()
+        guard saveError == nil else { cloudKeyMessage = "Fix the settings error before changing keys."; return }
+        do {
+            let scope = try CredentialScope.compatible(settings.cloudTranscription.baseURL)
+            try store.changeCredential(scope: scope, replacement: remove ? nil : cloudKeyDraft)
+            cloudKeyDraft = ""; cloudKeyMessage = nil
+        } catch { cloudKeyMessage = (error as? CredentialFailure)?.description ?? "Couldn't update the key. Try again." }
+        refreshCloudKeyStatus(); refreshCredentialStatus() // the cleanup key may share this entry
+    }
+
     func saveCredential() { changeCredential(remove: false) }
     func removeCredential() { changeCredential(remove: true) }
     private func changeCredential(remove: Bool) {
@@ -479,7 +508,7 @@ final class HubModel: ObservableObject {
             credentialMessage = try changeCredential(scope: CredentialScope.selected(settings), replacement: remove ? nil : credentialDraft)
             credentialDraft = ""
         } catch { credentialMessage = (error as? CredentialFailure)?.description ?? "Couldn't update the key. Try again." }
-        refreshCredentialStatus()
+        refreshCredentialStatus(); refreshCloudKeyStatus()
     }
 
     /// The one way the Hub saves (or, with nil, removes) a provider key: AI Cleanup, the Keys page and
@@ -708,8 +737,8 @@ final class HubModel: ObservableObject {
         failoverBackups = settings.cleanupFailover?.backups ?? []; failoverReview = nil
         if store.lastError == nil { onPreparationSaved(settings) }
         else { onPreparationSaveFailed() }
-        credentialDraft = ""
-        refreshCredentialStatus()
+        credentialDraft = ""; cloudKeyDraft = ""; cloudKeyMessage = nil
+        refreshCredentialStatus(); refreshCloudKeyStatus()
         loadError = store.lastError
         onCanceledCaptureConfigurationChanged(loadError == nil)
         // Valid disk state replaces the failed edit; there is no pending save to retry.

@@ -111,7 +111,7 @@ import ParlaCore
         case .whisper: engine = .whisper; hints = !request.dictionary.isEmpty
         case .appleSpeech(let locale): engine = .appleSpeech; language = locale
         case .parakeet(let selected,let selectedFilter): engine = .parakeet; model = selected; filter = selectedFilter ?? ""
-        case .invalid: throw MeetingSession.Failure.schema
+        case .cloud, .invalid: throw MeetingSession.Failure.schema
         }
         return try row(id:id,generation:generation,role:.requested,engine:engine,language:language,model:model,filter:filter,hints:hints)
     }

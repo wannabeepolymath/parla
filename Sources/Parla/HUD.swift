@@ -328,6 +328,7 @@ final class HUD: @unchecked Sendable {
 
     /// Settle after a dictation: collapse to idle when always-on, else order out.
     private func settle() {
+        shown = nil
         clearCanceledCaptureUI(notify: true)
         hideItem?.cancel()
         hideItem = nil
@@ -336,7 +337,10 @@ final class HUD: @unchecked Sendable {
         if wittyDraws() { panel.orderOut(nil) } else if showAlways { collapse(animated: true) } else { panel.orderOut(nil) }
     }
 
+    /// The last state shown since the HUD settled; nil once idle.
+    private(set) var shown: State?
     func show(_ state: State) {
+        shown = state
         clearCanceledCaptureUI(notify: true)
         hideItem?.cancel()
         hideItem = nil

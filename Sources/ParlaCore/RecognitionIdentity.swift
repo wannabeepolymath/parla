@@ -1,7 +1,9 @@
 import Foundation
 
 public enum RecognitionEngine: String, Codable, CaseIterable, Sendable {
-    case whisper, appleSpeech, parakeet, invalid
+    case whisper, appleSpeech, parakeet, cloud, invalid
+    /// File import, saved imports and guided templates run only on local engines.
+    public var blocksLocalOnlyWork: Bool { self == .invalid || self == .cloud }
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         self = (try? c.decode(String.self)).flatMap(Self.init(rawValue:)) ?? .invalid
@@ -11,10 +13,12 @@ public enum RecognitionSelection: Equatable, Sendable {
     case whisper(localPath: String)
     case appleSpeech(locale: String)
     case parakeet(model: String, filter: String?)
+    /// `baseURL` is canonical `CredentialScope.compatible(_:).baseURL`.
+    case cloud(baseURL: String, model: String)
     case invalid
     public var modelPath: String? { if case .whisper(let path) = self { return path }; return nil }
     public var engine: RecognitionEngine {
-        switch self { case .whisper: return .whisper; case .appleSpeech: return .appleSpeech; case .parakeet: return .parakeet; case .invalid: return .invalid }
+        switch self { case .whisper: return .whisper; case .appleSpeech: return .appleSpeech; case .parakeet: return .parakeet; case .cloud: return .cloud; case .invalid: return .invalid }
     }
 }
 
@@ -40,6 +44,7 @@ public enum RecognitionArtifact: Equatable, Sendable {
     case customRevisionUnknown
     case systemAssetsRevisionUnknown
     case parakeet(ParakeetWire.Identity)
+    case remote(baseURL: String, model: String)
 }
 public struct RecognitionRuntime: Equatable, Sendable {
     public let nativeVersion: String
@@ -94,6 +99,7 @@ public struct RecognitionCapabilities: Equatable, Sendable {
     }
     public static let parakeet = Self(modelLanguages: .multilingual, manualTextPrompt: false, shadowWindows: false, automaticLanguage: false)
     public static let appleSpeech = Self(modelLanguages: .fixedLocale, manualTextPrompt: false, shadowWindows: false, automaticLanguage: false)
+    public static let cloud = Self(modelLanguages: .multilingual, manualTextPrompt: true, shadowWindows: false, automaticLanguage: true)
 }
 
 public enum RecognitionFailure: String, Codable, Sendable { case nativeDecode, clientUnavailable, preparationUnavailable, unsupportedCapability, appleSpeech, parakeet, deadline }

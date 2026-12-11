@@ -78,7 +78,7 @@ final class RecognitionPreviewCapture {
             let span = operation.diagnostics?.begin(.previewAcquisition)
             defer { span?.end() }
             // Validate both installed owned choices before evicting the old resident.
-            _ = try factory.resolve(plan.final)
+            if plan.final.selection.engine == .whisper { _ = try factory.resolve(plan.final) } // a cloud final has no local model
             _ = try factory.resolve(request)
             guard !aborted else { return }
             await releaseAliases()
