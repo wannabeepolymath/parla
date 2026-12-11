@@ -282,7 +282,7 @@ struct SegmentedOriginalReview {
         default: provider = "Unsupported provider"; origin = "Unavailable"; model = "Unknown"
         }
         configuration = HistoryRetryConfiguration(provider: provider, endpointOrigin: origin, model: model,
-            style: settings.cleanupStyle.rawValue, language: settings.usesAppleIntelligence ? (LocalCleanupConfiguration(settings: settings).validatedLocale ?? "Unknown declared local locale") : "Preserve source; no ASR",
+            style: settings.cleanupStyle.rawValue, language: settings.usesAppleIntelligence ? (LocalCleanupConfiguration(settings: settings).validatedLocale ?? "Auto-detect") : "Preserve source; no ASR",
             kind: .cleanup, presetName: nil, vocabularySummary: "\(VocabularyHints.select(settings.dictionary, byteLimit: VocabularyHints.cleanupBytes).count) cleanup hints (8192-byte budget), \(settings.snippets.count) snippets, \(settings.replacements.count) literal rules" + (locked != nil ? "; exact snippet locked" : ""),
             rulesDigest: try HistoryRetryRequest.segmentedRulesDigest(settings),
             execution: deterministic ? .deterministic : settings.usesAppleIntelligence ? .onDevice : .network,

@@ -118,13 +118,13 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
 
     func testDeclaredDetectedInstructionHintSnippetOutputAndTailLanguageRefuseWholeRequest() async {
         var settings = settings(); let bottom = LocalBottom()
-        settings.cleanup.localSourceLocale = nil
+        settings.language = "invalid!"
         let checked1 = (await pipeline(settings, bottom).clean(transcript: localSource))
         XCTAssertNotNil(checked1.failure)
-        settings.cleanup.localSourceLocale = "hi"
+        settings.language = "hi"
         let checked2 = (await pipeline(settings, bottom).clean(transcript: localSource))
         XCTAssertNotNil(checked2.failure)
-        settings.cleanup.localSourceLocale = "en"
+        settings.language = "en"
         for source in ["Hi", "John Smith", "let foo = bar", "namaste dosto", localSource + ". Hi"] {
             let checked3 = (await pipeline(settings, bottom).clean(transcript: source))
             XCTAssertNotNil(checked3.failure)
@@ -166,10 +166,49 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         XCTAssertEqual(bottom.generations, 1)
     }
 
+    func testFixedAndDetectedHindiUseTheSameScriptAndOutputChecksDespiteLegacyLocale() async {
+        let hindi = "कृपया कल की बैठक से पहले इस पूरे प्रस्ताव की समीक्षा करें"
+        for code in ["hi", nil] as [String?] {
+            var settings = settings()
+            settings.language = code
+            settings.dictionary = ["भारत"]
+            let bottom = LocalBottom()
+            bottom.languages = { $0 == localOutput ? ["en": 0.99] : ["hi": 0.99] }
+            bottom.output = hindi
+            XCTAssertNil(cleanupConfigurationIssue(settings: settings, env: forbiddenEnv(), credentials: forbiddenCredentials()))
+            let accepted = await pipeline(settings, bottom).clean(transcript: hindi)
+            XCTAssertNil(accepted.failure)
+            XCTAssertTrue(bottom.prompts.first?.system.contains("locale is hi. Never translate.") == true)
+            settings.dictionary = ["London"]
+            let refused = await pipeline(settings, bottom).clean(transcript: hindi)
+            XCTAssertEqual(refused.failure, LocalCleanupReason.mixedLanguage.message)
+            XCTAssertEqual(bottom.generations, 1)
+            settings.dictionary = []
+            bottom.output = localOutput
+            let translated = await pipeline(settings, bottom).clean(transcript: hindi)
+            XCTAssertEqual(translated.failure, LocalCleanupReason.mixedLanguage.message)
+            XCTAssertEqual(translated.text, hindi)
+        }
+    }
+
+    func testAutoRefusesUncertainTextAndAppleSpeechUsesItsActualLocale() async {
+        var settings = settings()
+        settings.language = nil
+        let bottom = LocalBottom()
+        bottom.languages = { _ in ["en": 0.6, "fr": 0.4] }
+        let result = await pipeline(settings, bottom).clean(transcript: localSource)
+        XCTAssertEqual(result.failure, LocalCleanupReason.unknownLanguage.message)
+        XCTAssertEqual(bottom.generations, 0)
+        settings.recognitionEngine = .appleSpeech
+        XCTAssertEqual(LocalCleanupConfiguration(settings: settings).validatedLocale, "en_US")
+        settings.language = "fr"; settings.appleSpeechLocale = "fr_CA"
+        XCTAssertEqual(LocalCleanupConfiguration(settings: settings).validatedLocale, "fr_CA")
+    }
+
     func testDictionaryHintsAcceptJapaneseLongVowelsAndIdeographicIteration() async {
         for (locale, word) in [("ja", "サーバー"), ("ja", "佐々木"), ("zh-Hans", "人々"), ("zh-Hant", "人々")] {
             var settings = settings(); let bottom = LocalBottom()
-            settings.cleanup.localSourceLocale = locale
+            settings.language = locale
             settings.dictionary = [word]
             bottom.languages = { _ in [locale: 0.99] }
             let result = await pipeline(settings, bottom).clean(transcript: localSource)
@@ -270,7 +309,7 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         let long = String(repeating: localSource + " ", count: 10)
         let refused = await pipeline(settings, bottom).clean(transcript: long)
         XCTAssertEqual(refused.failure, LocalCleanupReason.mixedLanguage.message); XCTAssertEqual(bottom.generations, 0)
-        settings.cleanup.localSourceLocale = "hi"
+        settings.language = "hi"
         bottom.languages = { _ in ["hi": 0.99, "en": 0.01] }
         let hindi = "कृपया कल की बैठक से पहले इस पूरे प्रस्ताव की समीक्षा करें"
         bottom.output = hindi

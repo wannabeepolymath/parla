@@ -89,7 +89,10 @@ public func cleanupIsConfigured(settings: Settings, env: @autoclosure () -> [Str
 }
 
 public func cleanupConfigurationIssue(settings: Settings, env: @autoclosure () -> [String: String], credentials: @autoclosure () -> CredentialStore) -> String? {
-    if settings.usesAppleIntelligence { return LocalCleanupConfiguration(settings: settings).validatedLocale == nil ? LocalCleanupReason.unknownLanguage.message : nil }
+    if settings.usesAppleIntelligence {
+        let config = LocalCleanupConfiguration(settings: settings)
+        return config.sourceLocale != nil && config.validatedLocale == nil ? LocalCleanupReason.unknownLanguage.message : nil
+    }
     do {
         let scope = try CredentialScope.selected(settings)
         if environmentKey(settings: settings, env: env()) != nil { return nil }

@@ -20,7 +20,7 @@ public enum LocalCleanupReason: String, Codable, Error, Sendable, CaseIterable {
         case .notReady: return "Apple Intelligence is still getting ready."
         case .unknown: return "Apple Intelligence hasn’t been checked yet."
         case .unsupportedLanguage: return "Apple Intelligence doesn’t support this language."
-        case .unknownLanguage: return "Couldn’t confirm the language. Check the language in AI Cleanup."
+        case .unknownLanguage: return "Couldn’t confirm the language. Check Dictation language in General."
         case .mixedLanguage: return "The text mixes languages, so it wasn’t cleaned up."
         case .unsupportedAction: return "Apple Intelligence can only clean up text or run same-language presets."
         case .inputTooLarge: return "Too much text for Apple Intelligence."
@@ -45,7 +45,11 @@ public enum LocalCleanupReason: String, Codable, Error, Sendable, CaseIterable {
 
 public struct LocalCleanupConfiguration: Equatable, Sendable {
     public let sourceLocale: String?
-    public init(settings: Settings) { sourceLocale = settings.cleanup.localSourceLocale }
+    public init(settings: Settings) {
+        sourceLocale = settings.recognitionEngine == .appleSpeech
+            ? DictationLanguage.appleLocale(language: settings.language, preferred: settings.appleSpeechLocale)
+            : settings.language
+    }
     public var validatedLocale: String? {
         guard let sourceLocale, !sourceLocale.isEmpty, sourceLocale.utf8.count <= 64,
               sourceLocale.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").contains($0) }),
@@ -78,6 +82,8 @@ public struct LocalCleanupRuntime {
         self.now = now; self.sleep = sleep; self.appLocale = appLocale
     }
     public func recheck(_ configuration: LocalCleanupConfiguration) -> LocalCleanupReason? {
+        // Auto-detect can check device eligibility now. The source is checked on each request.
+        if configuration.sourceLocale == nil { return availability(["en", appLocale()]) }
         guard let locale = configuration.validatedLocale else { return .unknownLanguage }
         return availability([locale, "en", appLocale()])
     }
@@ -122,10 +128,9 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
         do {
             try check()
             guard context.selection == nil ? context.localIntent == .ordinary : context.localIntent == .savedSameLanguageRewrite else { throw LocalCleanupReason.unsupportedAction.error }
-            guard let locale = configuration.validatedLocale else { throw LocalCleanupReason.unknownLanguage.error }
             if let reason = runtime.recheck(configuration) { throw reason.error }
             try check()
-            let prompt = try prepare(transcript: transcript, context: context, locale: locale)
+            let (prompt, locale) = try prepare(transcript: transcript, context: context)
             try check()
             if let reason = runtime.availability(prompt.locales) { throw reason.error }
             try check()
@@ -178,14 +183,13 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
     func preflight(transcript: String, context: CleanupContext) throws {
         try executionPolicy?.check()
         guard context.selection == nil ? context.localIntent == .ordinary : context.localIntent == .savedSameLanguageRewrite else { throw LocalCleanupReason.unsupportedAction.error }
-        guard let locale = configuration.validatedLocale else { throw LocalCleanupReason.unknownLanguage.error }
         if let reason = runtime.recheck(configuration) { throw reason.error }
-        let prompt = try prepare(transcript: transcript, context: context, locale: locale)
+        let (prompt, _) = try prepare(transcript: transcript, context: context)
         if let reason = runtime.availability(prompt.locales) { throw reason.error }
         try executionPolicy?.check()
     }
 
-    private func prepare(transcript: String, context: CleanupContext, locale: String) throws -> LocalCleanupPrompt {
+    private func prepare(transcript: String, context: CleanupContext) throws -> (LocalCleanupPrompt, String) {
         var bytes = 0
         func add(_ text: String, limit: Int) throws {
             // Bounded traversal before interpolation/joining a second large prompt.
@@ -197,8 +201,11 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
         // All configured rules must fit; do not silently use the network hint prefix.
         for word in context.localDictionary { try add(word, limit: 12 * 1024) }
         for (key, value) in context.snippets { try add(key, limit: 12 * 1024); try add(value, limit: 12 * 1024) }
-        let inputLanguage = try language(transcript, expected: context.selection == nil ? locale : nil)
-        if let selection = context.selection { try language(selection, expected: locale) }
+        let fixed = configuration.validatedLocale
+        let inputLanguage = try language(transcript, expected: context.selection == nil ? fixed : nil)
+        // For a rewrite the selection is the source. The instruction can be in a different language.
+        let source = try context.selection.map { try language($0, expected: fixed) } ?? inputLanguage
+        let locale = fixed ?? source
         for word in context.localDictionary { try hint(word, locale: locale) }
         for (key, value) in context.snippets { try language(key, expected: locale); try language(value, expected: locale) }
         var complete = context
@@ -208,7 +215,7 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
         let system = PromptBuilder.system(context: complete) + "\n\nPreserve the source language. The explicitly declared source and output locale is \(locale). Never translate."
         let user = PromptBuilder.user(transcript: transcript, context: complete)
         guard system.utf8.count + user.utf8.count <= 16 * 1024 else { throw LocalCleanupReason.inputTooLarge.error }
-        return LocalCleanupPrompt(system: system, user: user, locales: [locale, inputLanguage, "en", runtime.appLocale()])
+        return (LocalCleanupPrompt(system: system, user: user, locales: [locale, inputLanguage, "en", runtime.appLocale()]), locale)
     }
 
     /// Dictionary hints are names and terms, too short for sentence-level

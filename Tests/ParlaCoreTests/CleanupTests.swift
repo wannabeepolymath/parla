@@ -20,6 +20,12 @@ final class CleanupTests: XCTestCase {
         appName: "Slack",
         bundleID: "com.tinyspeck.slackmacgap")
 
+    func testOrdinaryCleanupPreservesTheSpeakersLanguage() {
+        let french = "Je vous remercie pour votre aide."
+        XCTAssertTrue(PromptBuilder.system(context: ctx).contains("Keep the speaker's language (do not translate)"))
+        XCTAssertTrue(PromptBuilder.user(transcript: french, context: ctx).contains(french))
+    }
+
     func testSystemPromptContainsContext() {
         let p = PromptBuilder.system(context: ctx)
         XCTAssertTrue(p.contains("Kubernetes"))

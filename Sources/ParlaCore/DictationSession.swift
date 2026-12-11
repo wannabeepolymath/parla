@@ -153,7 +153,16 @@ public final class DictationSession {
         public let activityShadowPermission: ActivityShadowPermission?
         public let recognitionProfileName: String
         public private(set) var output: ProfileResolution?
-        public var effectiveSettings: Settings { output?.settings ?? settings }
+        public var effectiveSettings: Settings {
+            var effective = output?.settings ?? settings
+            // The destination supplies style and words, but it cannot change what was spoken.
+            if effective.usesAppleIntelligence, mode == .dictation {
+                effective.language = recognition.language
+                effective.recognitionEngine = recognition.selection.engine
+                if case .appleSpeech(let locale) = recognition.selection { effective.appleSpeechLocale = locale }
+            }
+            return effective
+        }
         public let cleanupConfigured: Bool   // cleanupIsConfigured(settings:env:), computed in the shell
         public var focus: Inserter.FocusTarget   // sampled post-start (dictation) / pre-start (command)
         public var live: Bool                    // live in-field typing; hard-false in the app today

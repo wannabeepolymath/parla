@@ -148,7 +148,7 @@ public struct HistoryRetryRequest {
         let data = try encoder.encode(Rules(words: settings.dictionary, snippets: settings.snippets,
                                             replacements: settings.replacements, intent: preset?.intent))
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let language = settings.language.flatMap { code in WhisperTranscriber.languages.first { $0.code == code }?.code } ?? "auto / preserve source"
+        let language = settings.language.flatMap { DictationLanguage.isKnown($0) ? $0 : nil } ?? "auto / preserve source"
         configuration = .init(provider: provider, endpointOrigin: origin, model: model,
                               style: settings.cleanupStyle.rawValue, language: language,
                               kind: applyPreset ? .preset : .cleanup, presetName: preset.map { safe($0.name) },

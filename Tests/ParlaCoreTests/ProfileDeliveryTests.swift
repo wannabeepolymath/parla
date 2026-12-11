@@ -44,7 +44,7 @@ final class ProfileDeliveryTests: XCTestCase {
         XCTAssertEqual(s.recognitionProfileName, "Capture"); XCTAssertEqual(s.output?.name, "Output")
         XCTAssertEqual(s.recognition.language, "hi"); XCTAssertEqual(s.recognition.modelPath, "/capture.bin")
         XCTAssertEqual(s.effectiveSettings.dictionary, ["OutputWord", "Global"])
-        XCTAssertNil(s.effectiveSettings.language) // never composes capture language
+        XCTAssertEqual(s.effectiveSettings.language, "en") // destination inherits the global default
         XCTAssertNil(s.effectiveSettings.whisperModelPath)
         XCTAssertFalse(fx.contains { if case .insertText = $0 { return true }; return false })
         globals.profiles[1].cleanupModel = "later-model"; globals.profiles[1].style = .conversational
@@ -62,6 +62,17 @@ final class ProfileDeliveryTests: XCTestCase {
         let done = m.handle(.cleanReady(s, landed, text: result.text, failure: result.failure, focus: .editable))
         XCTAssertTrue(done.contains(.insertText("dog next", original: OriginalDictationContext(raw: landed.raw, generation: s.gen, operationID: s.operation.id))))
         XCTAssertTrue(done.contains(.appendHistory(raw: "cat", cleaned: "dog\nnext", appName: nil)))
+    }
+
+    func testLocalCleanupUsesCaptureLanguageAndDestinationStyleEvenWhenTheAppChanges() {
+        var globals = settings()
+        globals.cleanup.provider = "apple-intelligence"
+        globals.profiles[1].language = "fr"
+        let captured = start(DictationSession(), settings: globals)
+        let output = captured.resolvingOutput(at: .init(bundleID: "output"))
+        XCTAssertEqual(LocalCleanupConfiguration(settings: output.effectiveSettings).validatedLocale, "hi")
+        XCTAssertEqual(output.effectiveSettings.cleanupStyle, .formal)
+        XCTAssertEqual(output.effectiveSettings.dictionary, ["OutputWord", "Global"])
     }
 
     func testOffSkipsFactoryAndWarmDespiteCredentialsAndKeepsLockedLocalRules() async {

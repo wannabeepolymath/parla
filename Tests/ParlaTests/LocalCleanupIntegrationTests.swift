@@ -142,7 +142,7 @@ final class LocalCleanupIntegrationTests: XCTestCase {
         let prepared = try XCTUnwrap(r.hub.historyRetries[row.id])
         XCTAssertEqual(prepared.request.configuration.executionKind, .onDevice)
         // A later locale changes the new request only; the frozen request keeps en.
-        r.hub.settings.cleanup.localSourceLocale = "hi"; r.hub.flushPendingSave()
+        r.hub.settings.language = "hi"; r.hub.flushPendingSave()
         await r.hub.startHistoryRetry(row.id)
         XCTAssertEqual(r.hub.historyRetries[row.id]?.proposed, admittedOutput)
         XCTAssertTrue(r.hub.historyRetries[row.id]!.status.contains("from Apple Intelligence"))
