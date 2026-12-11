@@ -1,6 +1,6 @@
 import Foundation
 
-/// Frozen at recognition entry; Settings/Profile serialization stays unchanged.
+/// Frozen at recognition entry, including any profile language override.
 public struct RecognitionRequest: Equatable, Sendable {
     public let selection: RecognitionSelection
     /// Saved Whisper configuration, retained across engine changes. Never an Apple asset path.
@@ -11,18 +11,23 @@ public struct RecognitionRequest: Equatable, Sendable {
     }
     public let language: String?
     public let dictionary: [String]
+    public let languageRefusal: DictationLanguageRefusal?
+
     public init(settings: Settings) {
         modelPath = settings.whisperModelPath ?? WhisperTranscriber.defaultModelPath()
-        if settings.recognitionConfigurationInvalid { selection = .invalid }
+        dictionary = settings.dictionary
+        language = settings.language == "auto" ? nil : settings.language
+        languageRefusal = DictationLanguageRefusal.check(settings.recognitionEngine, language: language, path: modelPath)
+        if settings.recognitionConfigurationInvalid || languageRefusal != nil { selection = .invalid }
         else {
             switch settings.recognitionEngine {
             case .whisper: selection = .whisper(localPath: modelPath)
             case .appleSpeech:
-                if let locale = settings.appleSpeechLocale, AppleSpeechLocale.isValid(locale) { selection = .appleSpeech(locale: locale) }
-                else { selection = .invalid }
+                let locale = DictationLanguage.appleLocale(language: language, preferred: settings.appleSpeechLocale)
+                selection = AppleSpeechLocale.isValid(locale) ? .appleSpeech(locale: locale) : .invalid
             case .parakeet:
                 if settings.parakeetModelID == ParakeetWire.model, settings.parakeetLanguageFilter.map({ ParakeetWire.filters.contains($0) }) ?? true {
-                    selection = .parakeet(model: settings.parakeetModelID, filter: settings.parakeetLanguageFilter)
+                    selection = .parakeet(model: settings.parakeetModelID, filter: language)
                 } else { selection = .invalid }
             case .cloud:
                 let cloud = settings.cloudTranscription
@@ -32,13 +37,15 @@ public struct RecognitionRequest: Equatable, Sendable {
             case .invalid: selection = .invalid
             }
         }
-        language = settings.language; dictionary = settings.dictionary
     }
-    private init(_ base: RecognitionRequest, selection: RecognitionSelection) {
-        self.selection = selection; modelPath = base.modelPath; language = base.language; dictionary = base.dictionary
+    /// Check local compatibility only when using the fallback. Cloud can work without a local model.
+    public var whisperFallback: RecognitionRequest {
+        var local = Settings()
+        local.whisperModelPath = modelPath
+        local.language = language
+        local.dictionary = dictionary
+        return RecognitionRequest(settings: local)
     }
-    /// The saved local Whisper request (same model, language, dictionary) for cloud fallback.
-    public var whisperFallback: RecognitionRequest { RecognitionRequest(self, selection: .whisper(localPath: modelPath)) }
     /// Only ordinary dictation may upload; every other origin keeps the local engine in place of Cloud.
     public var onDevice: RecognitionRequest { selection.engine == .cloud ? whisperFallback : self }
 }

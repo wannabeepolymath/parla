@@ -93,10 +93,8 @@ public struct Settings: Codable, Equatable, Sendable {
     /// Frozen composition refusal, never persisted as a fallback engine.
     public var recognitionConfigurationInvalid = false
     public var whisperModelPath: String? = nil
-    // Spoken language for a multilingual whisper model: nil ⇒ follow whatever
-    // is spoken, a code ("en", "hi") ⇒ always that language. English-only
-    // models ignore it.
-    public var language: String? = nil
+    /// A missing key means English. Auto-detect is explicit on disk and nil in a request.
+    public var language: String? = "en"
     public var cleanup: CleanupSettings = CleanupSettings()
     // Local-only dictation history (menu paste-last / Recent). Never leaves the
     // machine; secure-field dictations are never recorded regardless.
@@ -193,7 +191,7 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(replacements, forKey: .replacements)
         try c.encodeIfPresent(cleanupModel, forKey: .cleanupModel)
         try c.encodeIfPresent(whisperModelPath, forKey: .whisperModelPath)
-        try c.encodeIfPresent(language, forKey: .language)
+        try c.encode(language ?? "auto", forKey: .language)
         try c.encodeIfPresent(cleanup, forKey: .cleanup)
         try c.encodeIfPresent(historyEnabled, forKey: .historyEnabled)
         try c.encodeIfPresent(historyTextCount, forKey: .historyTextCount)
@@ -252,7 +250,13 @@ public struct Settings: Codable, Equatable, Sendable {
         cleanupModel = try c.decodeIfPresent(String.self, forKey: .cleanupModel) ?? cleanupModel
         anthropicApiKey = try c.decodeIfPresent(String.self, forKey: .anthropicApiKey) ?? anthropicApiKey
         whisperModelPath = try c.decodeIfPresent(String.self, forKey: .whisperModelPath) ?? whisperModelPath
-        language = try c.decodeIfPresent(String.self, forKey: .language) ?? language
+        if let saved = try c.decodeIfPresent(String.self, forKey: .language) {
+            language = saved == "auto" ? nil : saved
+        } else if recognitionEngine == .appleSpeech, let appleSpeechLocale {
+            language = DictationLanguage.code(forLocale: appleSpeechLocale) ?? "en"
+        } else if recognitionEngine == .parakeet, let parakeetLanguageFilter {
+            language = parakeetLanguageFilter
+        }
         cleanup = try c.decodeIfPresent(CleanupSettings.self, forKey: .cleanup) ?? cleanup
         historyEnabled = try c.decodeIfPresent(Bool.self, forKey: .historyEnabled) ?? historyEnabled
         historyTextCount = HistoryStore.boundedCount(try c.decodeIfPresent(Int.self, forKey: .historyTextCount) ?? HistoryStore.cap)

@@ -31,7 +31,7 @@ public struct RecognitionPreviewPlan: Equatable, Sendable {
         guard final.selection.engine == .cloud || final.selection.engine == .whisper
                 && RecognitionFactory.ownedModel(path: final.modelPath, directory: directory, catalog: catalog) != nil else { return .ineligibleFinal }
         guard let preview, RecognitionFactory.ownedModel(path: preview.modelPath, directory: directory, catalog: catalog) != nil else { return .unavailable }
-        if englishOnly, let language = final.language, language != "en" { return .languageUnavailable }
+        if preview.languageRefusal != nil { return .languageUnavailable }
         return nil
     }
     public var englishOnly: Bool { modelID.contains(".en") }

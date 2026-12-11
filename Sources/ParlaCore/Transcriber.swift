@@ -120,7 +120,13 @@ public final class WhisperLanguageHints {
 public final class WhisperTranscriber: RecognitionClient {
     private let native: WhisperNativeContext
     public var capabilities: RecognitionCapabilities {
-        RecognitionCapabilities(modelLanguages: native.multilingual ? .multilingual : .englishOnly)
+        RecognitionCapabilities(modelLanguages: native.multilingual ? .multilingual : .englishOnly,
+                                automaticLanguage: native.multilingual)
+    }
+    func languageRefusal(for language: String?) -> DictationLanguageRefusal? {
+        guard native.multilingual else { return language == "en" ? nil : .englishOnly }
+        if let language, language != "en", !native.knowsLanguage(language) { return .whisper }
+        return nil
     }
     private let spoken: OSAllocatedUnfairLock<(pinned: String?, last: String)>
     private let hints: WhisperLanguageHints?

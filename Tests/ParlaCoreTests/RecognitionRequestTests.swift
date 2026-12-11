@@ -82,6 +82,75 @@ final class RecognitionRequestTests: XCTestCase {
         XCTAssertEqual(RecognitionRequest(settings: s).selection, .cloud(baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"))
         XCTAssertEqual(RecognitionRequest(settings: s).metricLabel, "cloud-whisper-large-v3-turbo")
     }
+    func testProfileLanguageAppliesAcrossEnginesAndAutoIsExplicit() {
+        var s = Settings()
+        var p = DictationProfile()
+        p.name = "App"; p.target = "app"; p.language = "fr"
+        func request() -> RecognitionRequest {
+            s.profiles = [p]
+            return RecognitionRequest(settings: ProfileResolver.resolve(s, at: .init(bundleID: "app")).settings)
+        }
+        s.recognitionEngine = .appleSpeech
+        XCTAssertEqual(request().selection, .appleSpeech(locale: "fr_FR"))
+        p.appleSpeechLocale = "fr-CA"
+        XCTAssertEqual(request().selection, .appleSpeech(locale: "fr-CA"))
+        p.language = "auto"
+        XCTAssertEqual(request().selection, .appleSpeech(locale: "en_US"))
+        s.recognitionEngine = .parakeet
+        XCTAssertEqual(request().selection, .parakeet(model: ParakeetWire.model, filter: nil))
+        p.language = "fr"
+        XCTAssertEqual(request().selection, .parakeet(model: ParakeetWire.model, filter: "fr"))
+        p.language = "hi"
+        XCTAssertEqual(request().selection, .invalid)
+        s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
+        XCTAssertEqual(request().language, "hi")
+        p.language = nil
+        XCTAssertEqual(request().language, "en")
+    }
+
+    func testIncompatibleLanguageRefusesRecognitionWithoutChangingTheModelOrBlockingCloud() throws {
+        for language in ["hi", nil] as [String?] {
+            var s = Settings()
+            s.language = language
+            let request = RecognitionRequest(settings: s)
+            XCTAssertEqual(request.languageRefusal, .englishOnly)
+            XCTAssertEqual(request.selection, .invalid)
+            XCTAssertEqual(request.modelPath, WhisperTranscriber.defaultModelPath())
+            s.recognitionEngine = .cloud
+            s.cloudTranscription.consentedHost = "api.groq.com"
+            let cloud = RecognitionRequest(settings: s)
+            XCTAssertNil(cloud.languageRefusal)
+            XCTAssertEqual(cloud.selection.engine, .cloud)
+            XCTAssertEqual(cloud.whisperFallback, request)
+            s.recognitionEngine = .whisper
+            s.whisperModelPath = "/models/ggml-small.en-q5_1.bin"
+            XCTAssertEqual(RecognitionRequest(settings: s).languageRefusal, .smallEnglishOnly)
+            s.whisperModelPath = "/models/ggml-small-q5_1.bin"
+            let multilingual = RecognitionRequest(settings: s)
+            XCTAssertEqual(multilingual.language, language)
+            XCTAssertEqual(multilingual.selection.engine, .whisper)
+        }
+    }
+
+    func testOnlySupportedLanguageCodesReachEngines() {
+        var s = Settings()
+        s.language = "yue"
+        s.recognitionEngine = .cloud
+        s.cloudTranscription.consentedHost = "api.groq.com"
+        XCTAssertEqual(RecognitionRequest(settings: s).languageRefusal, .cloud)
+        s.recognitionEngine = .whisper
+        s.whisperModelPath = "/models/ggml-base.bin"
+        XCTAssertEqual(RecognitionRequest(settings: s).languageRefusal, .whisper)
+        s.whisperModelPath = "/models/ggml-large-v3-turbo-q5_0.bin"
+        XCTAssertNil(RecognitionRequest(settings: s).languageRefusal)
+        s.recognitionEngine = .parakeet
+        XCTAssertEqual(RecognitionRequest(settings: s).languageRefusal, .parakeet)
+        for code in ParakeetWire.filters {
+            s.language = code
+            XCTAssertEqual(RecognitionRequest(settings: s).selection, .parakeet(model: ParakeetWire.model, filter: code))
+        }
+    }
+
     func testCloudConsentIsBoundToTheAcceptedHost() throws {
         func selection(_ json: String) throws -> RecognitionSelection {
             RecognitionRequest(settings: try JSONDecoder().decode(Settings.self, from: Data(json.utf8))).selection

@@ -165,11 +165,27 @@ struct ParakeetTestRig {
     }
     var settings: Settings {
         var settings = Settings(); settings.recognitionEngine = .parakeet; settings.parakeetLanguageFilter = "pl"
-        settings.language = "hi"; settings.dictionary = ["PRIVATE_WORD"]; settings.whisperModelPath = "/PRIVATE_PATH"
+        settings.language = "pl"; settings.dictionary = ["PRIVATE_WORD"]; settings.whisperModelPath = "/PRIVATE_PATH"
         return settings
     }
 }
 final class ParakeetRecognitionTests: XCTestCase {
+    func testUnsupportedLanguageRefusesBeforeLeasingOrLaunching() async {
+        let rig = ParakeetTestRig()
+        var settings = rig.settings
+        settings.language = "hi"
+        let request = RecognitionRequest(settings: settings)
+        XCTAssertEqual(request.selection, .invalid)
+        do {
+            _ = try await rig.factory(ParakeetFakeChild()).acquire(request: request)
+            XCTFail("Unexpected acquisition")
+        } catch {
+            XCTAssertEqual(error as? DictationLanguageRefusal, .parakeet)
+        }
+        XCTAssertEqual(rig.counters.value("lease"), 0)
+        XCTAssertEqual(rig.counters.value("launch"), 0)
+    }
+
     func testActualFactoryTrustClientDriverAndIOProduceFinalCommandAndEmptyWithoutOtherPorts() async throws {
         for (pass, text) in [(RecognitionHandle.Pass.fullFinal, "local result"), (.command, ""), (.command, "command result")] {
             let rig = ParakeetTestRig(); var options = ParakeetFakeOptions(); options.text = text

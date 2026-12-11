@@ -44,7 +44,7 @@ private final class NativeProbe: @unchecked Sendable {
 
 final class RecognitionFactoryTests: XCTestCase {
     private let audio = [Float](repeating: 0.2, count: 8000)
-    private func request(_ path: String = "/owned/ggml-base.en.bin", language: String? = nil, words: [String] = []) -> RecognitionRequest {
+    private func request(_ path: String = "/owned/ggml-base.bin", language: String? = nil, words: [String] = []) -> RecognitionRequest {
         var settings = Settings(); settings.whisperModelPath = path; settings.language = language; settings.dictionary = words
         return RecognitionRequest(settings: settings)
     }
@@ -78,8 +78,9 @@ final class RecognitionFactoryTests: XCTestCase {
             XCTAssertEqual(p.params.map(\.no_timestamps), [expected], "samples \(count), layers \(layers)")
         }
     }
-    func testTimedLanguageRefusalsHaveConnectedOrdinaryAutoPositiveAndEnglishOnlyOverride() async throws {
-        for language in [nil, "invalid"] as [String?] {
+    func testTimedAutoRefusesWhileOrdinaryDetectsAndEnglishOnlyDecodesEnglish() async throws {
+        do {
+            let language: String? = nil
             let p = TimedNativeProbe(bytes: [Array("native".utf8)], starts: [0], ends: [1])
             let handle = try await p.factory().acquire(request: request(language: language))
             let result = await handle.timedFileResult(samples: audio)
@@ -88,7 +89,7 @@ final class RecognitionFactoryTests: XCTestCase {
             XCTAssertEqual(ordinary.text, "native"); XCTAssertEqual(p.calls, 1); XCTAssertEqual(p.probes, 1)
         }
         let p = TimedNativeProbe(bytes: [Array("English".utf8)], starts: [0], ends: [1]); p.multilingual = false
-        let handle = try await p.factory().acquire(request: request(language: "invalid"))
+        let handle = try await p.factory().acquire(request: request("/owned/ggml-base.en.bin", language: "en"))
         let result = await handle.timedFileResult(samples: audio)
         XCTAssertNotNil(result.segments); XCTAssertEqual(p.languages, ["en"]); XCTAssertEqual(p.calls, 1); XCTAssertEqual(p.probes, 0)
     }
@@ -153,7 +154,7 @@ final class RecognitionFactoryTests: XCTestCase {
         let borrowed = try await factory.acquire(request: request(), resident: owned.resident)
         XCTAssertEqual(owned.identity, borrowed.identity); XCTAssertEqual(owned.instance, borrowed.instance)
         XCTAssertTrue(owned.client === borrowed.client); XCTAssertEqual(probe.constructions.count, 1)
-        let customRequest = request("/elsewhere/ggml-base.en.bin")
+        let customRequest = request("/elsewhere/ggml-base.bin")
         let custom = try await factory.acquire(request: customRequest, resident: owned.resident)
         let next = try await factory.acquire(request: customRequest, resident: custom.resident)
         XCTAssertEqual(custom.identity?.artifact, .customRevisionUnknown)
@@ -183,7 +184,7 @@ final class RecognitionFactoryTests: XCTestCase {
             XCTAssertNotEqual(newer.identity, changed.identity); XCTAssertFalse(newer.client === changed.client)
         }
         var changedPin = factory
-        changedPin.catalog = [.init(id: "base.en", displayName: "fixture", bytes: 9, sha256: "different-pin")]
+        changedPin.catalog = [.init(id: "base", displayName: "fixture", bytes: 9, sha256: "different-pin")]
         let newArtifact = try await changedPin.acquire(request: request(), resident: changed.resident)
         XCTAssertNotEqual(newArtifact.identity?.artifact, changed.identity?.artifact)
     }
@@ -194,7 +195,7 @@ final class RecognitionFactoryTests: XCTestCase {
         await recognitionAssertThrows(try await factory.acquire(request: request, resident: owner.resident, policy: .readOnlyCatalog))
         XCTAssertEqual(probe.constructions.count, 1); XCTAssertEqual(probe.admissions, 2)
         probe.refuseAdmission = false
-        await recognitionAssertThrows(try await factory.acquire(request: self.request("/custom/ggml-base.en.bin"), policy: .readOnlyCatalog))
+        await recognitionAssertThrows(try await factory.acquire(request: self.request("/custom/ggml-base.bin"), policy: .readOnlyCatalog))
         probe.duringConstruct = { probe.generation = .init(bytes: 9, modified: 4) }
         await recognitionAssertThrows(try await factory.acquire(request: request))
         XCTAssertEqual(probe.releases, 1)
@@ -203,7 +204,7 @@ final class RecognitionFactoryTests: XCTestCase {
         XCTAssertEqual(probe.constructions.count, 3) // no substitute/default construction
     }
     func testRealWhisperEnglishOnlyAndPinnedNeverClaimDetectedLanguage() async throws {
-        for (multilingual, pin, expected) in [(false, "hi", "en"), (true, "hi", "hi")] {
+        for (multilingual, pin, expected) in [(false, "en", "en"), (true, "hi", "hi")] {
             let probe = NativeProbe(); probe.multilingual = multilingual; probe.detected = "es"
             let handle = try await probe.factory().acquire(request: request(language: pin))
             recognitionAssertEqual(await handle.recognize(audio, pass: .command).native, .completed(.init(text: "transcript")))
@@ -225,8 +226,33 @@ final class RecognitionFactoryTests: XCTestCase {
         _ = await (try await factory.acquire(request: request("/owned/multi.bin", language: "es"))).recognize(audio, pass: .fullFinal)
         XCTAssertNil(hints.last(for: "/owned/multi.bin"))  // a pinned language never writes a hint
     }
-    func testRealWhisperAutoInvalidPinDetectionRetryAndExplicitAutoIgnoresMutablePin() async throws {
-        for pin in [nil, "invalid-code"] as [String?] {
+    func testIncompatibleWhisperRefusesBeforeDecodeEvenForRenamedModels() async {
+        for pin in ["hi", nil] as [String?] {
+            let probe = NativeProbe()
+            probe.multilingual = false
+            for path in ["/owned/ggml-base.en.bin", "/custom/renamed.bin"] {
+                do {
+                    _ = try await probe.factory().acquire(request: request(path, language: pin))
+                    XCTFail("Unexpected acquisition")
+                } catch {
+                    XCTAssertEqual(error as? DictationLanguageRefusal, .englishOnly)
+                }
+            }
+            XCTAssertEqual(probe.constructions.map(\.0), ["/custom/renamed.bin"])
+            XCTAssertTrue(probe.calls.isEmpty)
+        }
+        let probe = NativeProbe()
+        for code in ["invalid-code", "fr"] {
+            do {
+                _ = try await probe.factory().acquire(request: request(language: code))
+                XCTFail("Unexpected acquisition")
+            } catch { XCTAssertEqual(error as? DictationLanguageRefusal, .whisper) }
+        }
+        XCTAssertTrue(probe.calls.isEmpty)
+    }
+    func testRealWhisperAutoDetectionRetryAndExplicitAutoIgnoresMutablePin() async throws {
+        do {
+            let pin: String? = nil
             let probe = NativeProbe(); probe.detected = "hi"
             probe.outputs = [.init(status: 0, segments: ["first"]), .init(status: 0, segments: ["हिन्दी"])]
             let handle = try await probe.factory().acquire(request: request(language: pin))
@@ -376,7 +402,7 @@ final class RecognitionFactoryTests: XCTestCase {
         let second = PendingOperationQueue.enqueue(previous: first, operation: PendingOperation(name: "new"), completes: true) {
             XCTAssertEqual(probe.releases, 1)
             probe.duringDecode = nil
-            let replacement = try! await factory.acquire(request: self.request("/owned/ggml-small.en-q5_1.bin"))
+            let replacement = try! await factory.acquire(request: self.request("/owned/ggml-small.en-q5_1.bin", language: "en"))
             recognitionAssertEqual(await replacement.finalResult(samples: self.audio, window: nil).text, "transcript")
         }
         XCTAssertEqual(probe.constructions.count, 1)
@@ -444,7 +470,7 @@ final class RecognitionFactoryTests: XCTestCase {
     }
     func testDiagnosticConsumerExportsFiniteEvidenceWithoutPrivateCanaries() async throws {
         let probe = NativeProbe(), store = DiagnosticStore(), operation = store.start(id: UUID(), origin: .dictation)
-        let handle = try await probe.factory().acquire(request: request("/PRIVATE_PATH/ggml-base.en.bin", language: "PRIVATE_LOCALE", words: ["PRIVATE_WORD"]), diagnostics: operation)
+        let handle = try await probe.factory().acquire(request: request("/PRIVATE_PATH/ggml-base.bin", language: "hi", words: ["PRIVATE_WORD"]), diagnostics: operation)
         probe.outputs = [.init(status: 0, segments: ["PRIVATE_TRANSCRIPT"])]
         _ = await handle.finalResult(samples: audio, window: nil, diagnostics: operation)
         let data = try store.snapshot().encoded(), text = String(decoding: data, as: UTF8.self)

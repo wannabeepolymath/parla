@@ -8,6 +8,31 @@ final class SettingsTests: XCTestCase {
         return SettingsStore(url: dir.appendingPathComponent("settings.json"), credentials: testCredentialStore())
     }
 
+    func testDictationLanguageDefaultsAndExplicitAutoRoundTrip() throws {
+        XCTAssertEqual(Settings().language, "en")
+        let decoder = JSONDecoder()
+        let legacy = try decoder.decode(Settings.self, from: Data(#"{"dictionary":["Parla"]}"#.utf8))
+        XCTAssertEqual(legacy.language, "en")
+        XCTAssertEqual(legacy.dictionary, ["Parla"])
+        XCTAssertEqual(RecognitionRequest(settings: legacy).modelPath, WhisperTranscriber.defaultModelPath())
+        for value in ["auto", "en", "hi"] {
+            let data = try JSONSerialization.data(withJSONObject: ["language": value])
+            let saved = try decoder.decode(Settings.self, from: data)
+            XCTAssertEqual(saved.language, value == "auto" ? nil : value)
+            let encoded = try JSONEncoder().encode(saved)
+            XCTAssertEqual(try decoder.decode(Settings.self, from: encoded).language, saved.language)
+        }
+    }
+
+    func testLegacyEngineLanguagesKeepTheirRegionalLocaleOrFilter() throws {
+        let apple = try JSONDecoder().decode(Settings.self, from: Data(#"{"recognitionEngine":"appleSpeech","appleSpeechLocale":"fr-CA"}"#.utf8))
+        XCTAssertEqual(apple.language, "fr")
+        XCTAssertEqual(RecognitionRequest(settings: apple).selection, .appleSpeech(locale: "fr-CA"))
+        let parakeet = try JSONDecoder().decode(Settings.self, from: Data(#"{"recognitionEngine":"parakeet","parakeetLanguageFilter":"pl"}"#.utf8))
+        XCTAssertEqual(parakeet.language, "pl")
+        XCTAssertEqual(RecognitionRequest(settings: parakeet).selection, .parakeet(model: ParakeetWire.model, filter: "pl"))
+    }
+
     func testDefaultsWhenFileMissing() {
         let store = tempStore()
         let s = store.load()

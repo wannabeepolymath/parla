@@ -48,12 +48,12 @@ final class AsyncRecognitionTests: XCTestCase {
         XCTAssertEqual(published, 0); XCTAssertEqual(nextEntered, 1)
     }
     private var request: RecognitionRequest {
-        var settings = Settings(); settings.language = "hi"; settings.dictionary = ["Frozen"]
+        var settings = Settings(); settings.whisperModelPath = "/owned/ggml-base.bin"; settings.language = "hi"; settings.dictionary = ["Frozen"]
         return RecognitionRequest(settings: settings)
     }
     private final class NativeBottom: WhisperNativeContext {
-        var multilingual: Bool { false }
-        func knowsLanguage(_ code: String) -> Bool { code == "en" }
+        var multilingual: Bool { true }
+        func knowsLanguage(_ code: String) -> Bool { ["en", "hi"].contains(code) }
         func spokenLanguage() -> String? { nil }
         func decode(_ samples: [Float], initialPrompt: String?, language: String,
                     configuration: WhisperDecodeConfiguration, shouldAbort: (() -> Bool)?) -> WhisperNativeDecode {

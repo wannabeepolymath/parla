@@ -124,13 +124,13 @@ final class AppleSpeechTests: XCTestCase {
         }
         var s = settings(), p = DictationProfile(); p.name = "profile"; p.target = "test.app"; p.language = "auto"; s.profiles = [p]
         let conflict = ProfileResolver.resolve(s, at: .init(bundleID: "test.app"))
-        XCTAssertEqual(RecognitionRequest(settings: conflict.settings).selection, .invalid)
+        XCTAssertEqual(RecognitionRequest(settings: conflict.settings).selection, .appleSpeech(locale: "en_US"))
         p.recognitionEngine = .appleSpeech; s.profiles = [p]
-        XCTAssertEqual(RecognitionRequest(settings: ProfileResolver.resolve(s, at: .init(bundleID: "test.app")).settings).selection, .invalid)
+        XCTAssertEqual(RecognitionRequest(settings: ProfileResolver.resolve(s, at: .init(bundleID: "test.app")).settings).selection, .appleSpeech(locale: "en_US"))
         XCTAssertTrue(AppleSpeechLocale.isValid("en_US")); XCTAssertFalse(AppleSpeechLocale.isValid("en--US"))
         p.recognitionEngine = .whisper; s.profiles = [p]
         XCTAssertEqual(RecognitionRequest(settings: ProfileResolver.resolve(s, at: .init(bundleID: "test.app")).settings).selection.engine, .whisper)
-        p.recognitionEngine = nil; p.appleSpeechLocale = "ja-JP"; s.profiles = [p]
+        p.recognitionEngine = nil; p.language = nil; p.appleSpeechLocale = "ja-JP"; s.profiles = [p]
         let session = DictationSession.Session(gen: 1, mode: .dictation, settings: s, cleanupConfigured: false, recognitionDestination: .init(bundleID: "test.app"))
         s.appleSpeechLocale = "en-GB"
         XCTAssertEqual(session.recognition.selection, .appleSpeech(locale: "ja-JP")); XCTAssertEqual(session.settings.appleSpeechLocale, "en-US")

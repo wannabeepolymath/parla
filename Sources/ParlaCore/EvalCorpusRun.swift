@@ -122,7 +122,7 @@ public enum EvalCorpusRun {
             do { evidenceLog = try options.evidenceOut.map { try EvalEvidenceLog(path: $0) } } catch { throw Failure.refused("output exists") }
             var settings = Settings()
             settings.whisperModelPath = options.whisperModel
-            settings.language = options.language
+            settings.language = options.language ?? (ModelCatalog.isEnglishOnly(path: options.whisperModel ?? WhisperTranscriber.defaultModelPath()) ? "en" : nil)
             if let context = options.context {
                 guard let data = try? Data(contentsOf: URL(fileURLWithPath: context)),
                       let fixture = try? JSONDecoder().decode(Settings.self, from: data) else { throw Failure.refused("context") }

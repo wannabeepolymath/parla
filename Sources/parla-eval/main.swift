@@ -585,7 +585,7 @@ if needsASR {
         var asrSettings = Settings()
         asrSettings.dictionary = contextFixture?.dictionary ?? []
         asrSettings.whisperModelPath = whisperModelOverride
-        asrSettings.language = languageOverride
+        asrSettings.language = languageOverride ?? (ModelCatalog.isEnglishOnly(path: modelPath) ? "en" : nil)
         try await transcriber?.acquire(needsASR: true, request: { RecognitionRequest(settings: asrSettings) })
         transcriber?.configure(experiment)
     }

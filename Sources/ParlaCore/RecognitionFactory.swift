@@ -78,6 +78,7 @@ public struct RecognitionFactory {
         }
     }
     public func resolve(_ request: RecognitionRequest, policy: RecognitionAdmission = .standard) throws -> RecognitionIdentity {
+        if let refusal = request.languageRefusal { throw refusal }
         guard request.selection.engine == .whisper else { throw AppleSpeechRefusal.configuration }
         try admit(request.modelPath, policy)
         let model = Self.ownedModel(path: request.modelPath, directory: directory, catalog: catalog)
@@ -95,7 +96,9 @@ public struct RecognitionFactory {
         diagnostics?.recognition(request: request)
         guard shouldAbort?() != true else { throw CancellationError() }
         switch request.selection {
-        case .invalid: throw AppleSpeechRefusal.configuration
+        case .invalid:
+            if let refusal = request.languageRefusal { throw refusal }
+            throw AppleSpeechRefusal.configuration
         case .cloud(let baseURL, let model):
             guard policy == .standard else { throw AppleSpeechRefusal.configuration }
             let scope = try CredentialScope.compatible(baseURL)
@@ -159,6 +162,8 @@ public struct RecognitionFactory {
             guard shouldAbort?() != true else { throw CancellationError() }
             owner = RecognitionResident(request: request, identity: identity, instance: UUID(), client: client)
             try permit?.constructed(owner.preparation)
+            // Custom files can be renamed. The loaded vocabulary is authoritative.
+            if let refusal = client.languageRefusal(for: request.language) { throw refusal }
         }
         try permit?.validate()
         let handle = RecognitionHandle(owner: owner, capture: capture, preparation: permit)

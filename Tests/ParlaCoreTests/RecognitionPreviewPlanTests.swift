@@ -30,7 +30,7 @@ final class RecognitionPreviewPlanTests: XCTestCase {
         var s = settings(); s.language = "hi"; s.dictionary = ["Global"]
         var p = DictationProfile(); p.name = "Start"; p.target = "start.app"
         p.language = "auto"; p.dictionary = ["Profile"]
-        p.whisperModelPath = ModelCatalog.path(for: ModelCatalog.all[1]); s.profiles = [p]
+        p.whisperModelPath = ModelCatalog.path(for: try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))); s.profiles = [p]
         let session = DictationSession.Session(gen: 4, mode: .dictation, settings: s, cleanupConfigured: false,
             recognitionDestination: .init(bundleID: "start.app"))
         let plan = try XCTUnwrap(session.previewPlan)
@@ -39,7 +39,7 @@ final class RecognitionPreviewPlanTests: XCTestCase {
         XCTAssertEqual(plan.operationID, session.operation.id); XCTAssertEqual(plan.generation, 4)
         s.language = "es"; s.recognitionPreviewModelID = "missing"
         XCTAssertEqual(plan.modelID, "base.en"); XCTAssertNil(plan.preview?.language)
-        XCTAssertNil(plan.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all))
+        XCTAssertEqual(plan.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .languageUnavailable)
         for engine in [RecognitionEngine.appleSpeech, .parakeet, .invalid] {
             var other = settings(); other.recognitionEngine = engine
             let final = RecognitionRequest(settings: other)
@@ -48,7 +48,7 @@ final class RecognitionPreviewPlanTests: XCTestCase {
             XCTAssertEqual(candidate.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .ineligibleFinal)
             XCTAssertEqual(candidate.final, final)
         }
-        var pinned = settings(); pinned.language = "hi"
+        var pinned = settings(); pinned.language = "hi"; pinned.whisperModelPath = p.whisperModelPath
         let candidate = try XCTUnwrap(RecognitionPreviewPlan(settings: pinned, final: RecognitionRequest(settings: pinned),
             generation: 1, operationID: UUID(), ordinaryPhysical: true))
         XCTAssertEqual(candidate.refusal(directory: ModelCatalog.directory, catalog: ModelCatalog.all), .languageUnavailable)

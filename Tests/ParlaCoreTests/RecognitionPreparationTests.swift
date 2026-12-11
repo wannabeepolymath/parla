@@ -50,7 +50,7 @@ private final class PreparationFixture: @unchecked Sendable {
     }
     var request: RecognitionRequest {
         var s = Settings(); s.whisperModelPath = "/owned/" + ModelCatalog.default.filename
-        s.language = "PRIVATE_LANGUAGE"; s.dictionary = ["PRIVATE_PROMPT"]
+        s.language = "en"; s.dictionary = ["PRIVATE_PROMPT"]
         return RecognitionRequest(settings: s)
     }
     func factory(_ owner: RecognitionPreparation? = nil) -> RecognitionFactory {
@@ -684,7 +684,7 @@ extension RecognitionPreparationTests {
         api.count = { 1 }; api.text = { _ in UnsafePointer(text) }
         var factory = f.factory(owner)
         factory.guardedNative = { _, _, permit in try permit.nativeEntry { WhisperCContext(api: api) } }
-        var settings = Settings(); settings.whisperModelPath = f.request.modelPath; settings.language = nil
+        var settings = Settings(); settings.whisperModelPath = "/owned/ggml-base.bin"; settings.language = nil
         let handle = try await factory.acquire(request: RecognitionRequest(settings: settings))
         var attempts: [UUID] = []
         p.hold = { attempts.append(try! self.first(f)!.pending!.attempt) }
