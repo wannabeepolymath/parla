@@ -58,6 +58,7 @@ public final class CloudRecognition: RecognitionClient {
         if aborted(shouldAbort) { lastFallback = nil; return .canceled }
         // The local client is built only here, on fallback.
         guard let client = try? local() else { return .failed(.clientUnavailable) }
+        if aborted(shouldAbort) { lastFallback = nil; return .canceled } // building the local model can take a while
         return await client.recognize(samples, initialPrompt: initialPrompt, language: language, shouldAbort: shouldAbort)
     }
 

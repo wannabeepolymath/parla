@@ -134,11 +134,21 @@ final class CloudRecognitionTests: XCTestCase {
     func testExternalCancelDuringSuspendedUploadIsCanceledWithoutFallback() async {
         http.suspend = true
         let c = client(), samples = samples
+        let (posted, signal) = AsyncStream<Void>.makeStream()
+        http.onPost = { signal.yield() } // fires inside post, just before it suspends
         let task = Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }
-        for _ in 0..<1000 where http.requests.isEmpty { try? await Task.sleep(nanoseconds: 1_000_000) }
-        XCTAssertEqual(http.requests.count, 1)
+        var it = posted.makeAsyncIterator(); _ = await it.next()
         task.cancel()
         let out = await task.value
+        XCTAssertEqual(http.requests.count, 1)
+        XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
+    }
+    func testTaskCancelledWhileBuildingLocalClientNeverRunsIt() async {
+        http.status = 500
+        let c = CloudRecognition(baseURL: base, model: "m", apiKey: { "k" }, http: http,
+                                 local: { withUnsafeCurrentTask { $0?.cancel() }; return self.local })
+        let samples = samples
+        let out = await Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }.value
         XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
     }
     func testEmptyTextIsCompletedNotFallback() async {
