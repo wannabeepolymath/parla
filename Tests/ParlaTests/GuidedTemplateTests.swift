@@ -150,6 +150,18 @@ final class GuidedMemory {
 }
 
 final class GuidedTemplateConnectedTests: XCTestCase {
+    @MainActor func testLanguageRefusalExplainsWhyVoiceTemplateCannotStart() async throws {
+        let r = try GuidedRig()
+        var saved = try r.store.savedRetrySnapshot()
+        saved.whisperModelPath = "ggml-base.en.bin"
+        r.memory.settings = try JSONEncoder().encode(saved)
+        await r.begin()
+        XCTAssertEqual(r.owner.message, DictationLanguageRefusal.englishOnly.description)
+        XCTAssertFalse(r.owner.ownsSession)
+        XCTAssertEqual(r.engine.starts, 0)
+        try await r.close()
+    }
+
     @MainActor func testT07InertDefinitionEntryAndRefusalsNeverStartAutomatically() async throws {
         let r = try GuidedRig(); XCTAssertEqual(r.engine.starts,0); XCTAssertTrue(r.native.paths.isEmpty)
         r.permitted = false; await r.begin(); XCTAssertFalse(r.owner.ownsSession); XCTAssertEqual(r.engine.starts,0)

@@ -132,6 +132,23 @@ private final class ImportTimedNative: @unchecked Sendable {
 }
 
 final class AudioImportTests: XCTestCase {
+    @MainActor func testLanguageRefusalExplainsWhyFileImportCannotStart() async throws {
+        let r = try ImportRig()
+        var settings = try r.store.savedRetrySnapshot()
+        settings.whisperModelPath = "ggml-base.en.bin"
+        try r.store.save(settings)
+        let reason = try XCTUnwrap(RecognitionRequest(settings: settings).languageRefusal).description
+        r.owner.observeSaved(r.store)
+        XCTAssertEqual(r.owner.message, reason)
+        r.hub.refreshAudioImportConfiguration()
+        XCTAssertEqual(r.owner.message, reason)
+        await r.run(try r.file())
+        XCTAssertEqual(r.owner.message, reason)
+        XCTAssertEqual(r.reads, 0)
+        XCTAssertTrue(r.probe.paths.isEmpty)
+        try await r.close()
+    }
+
     @MainActor func testT01SelectionRenderPickerCancelAndExplicitStartUseActualPipeline() async throws {
         let r = try ImportRig(), url = try r.file(), bytes = try Data(contentsOf: url)
         r.hub.audioImportPicker = { url }; r.hub.chooseAudioImport()

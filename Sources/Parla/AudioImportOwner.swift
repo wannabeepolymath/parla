@@ -83,21 +83,25 @@ final class AudioImportOwner: ObservableObject {
         }
     }
     func observeSaved(_ store: SettingsStore) {
-        guard let saved = try? store.savedRetrySnapshot(), !saved.recognitionConfigurationInvalid, !RecognitionRequest(settings: saved).selection.engine.blocksLocalOnlyWork else {
+        guard let saved = try? store.savedRetrySnapshot() else {
             invalidate("Fix settings.json, then try again."); observed = nil; return
         }
         observe(saved)
     }
-    func observe(_ settings: Settings) {
+    @discardableResult func observe(_ settings: Settings) -> Bool {
         savedImports?.observe(settings)
-        let engine = RecognitionRequest(settings: settings).selection.engine
-        guard !settings.recognitionConfigurationInvalid, !engine.blocksLocalOnlyWork else {
-            invalidate(engine == .cloud ? "File import uses a local speech engine. Choose Whisper, Apple Speech or Parakeet in General." : "Choose a speech engine in General, then try again."); observed = nil; return
-        }
         let current = Configuration(settings)
+        let engine = current.request.selection.engine
+        guard !engine.blocksLocalOnlyWork else {
+            let reason = engine == .cloud ? "File import uses a local speech engine. Choose Whisper, Apple Speech or Parakeet in General." : "Choose a speech engine in General, then try again."
+            invalidate(current.request.languageRefusal?.description ?? reason)
+            observed = nil
+            return false
+        }
         if let observed, observed != current { invalidate("Speech settings changed. Choose the file again.") }
         if let job, job.configuration != current { invalidate("Speech settings changed. Choose the file again.") }
         observed = current
+        return true
     }
     func select(_ url: URL) {
         guard !busy else { message = "Wait for the current import to finish."; return }
@@ -187,6 +191,7 @@ final class AudioImportOwner: ObservableObject {
         message = review.saved ? "Saved to history." : "Couldn’t save to history. Try again."
     }
     static func failure(_ error: Error) -> String {
+        if let error = error as? DictationLanguageRefusal { return error.description }
         if let error = error as? ImportedAudio.Failure { return error.message }
         if let error = error as? ImportedWAV.Failure { return error.message }
         if let error = error as? ImportedCompressedAudio.Failure { return error.message }

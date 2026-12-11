@@ -9,18 +9,17 @@ extension HubModel {
         guard !hasPendingSettingsSave else { return }
         do {
             let saved = try store.savedRetrySnapshot()
-            audioImport.observe(saved)
             adoptSavedSettings(saved)
+            audioImport.observe(saved)
         } catch { audioImport.invalidate("Fix settings.json, then try again.") }
     }
     private func audioImportSettings() -> Settings? {
         guard loadError == nil, saveError == nil else { audioImport.invalidate("Fix settings.json, then try again."); return nil }
         guard !hasPendingSettingsSave else { audioImport.notice("Wait for your settings to save, then try again."); return nil }
-        guard let saved = try? store.savedRetrySnapshot(), !saved.recognitionConfigurationInvalid, RecognitionRequest(settings: saved).selection.engine != .invalid else {
-            audioImport.invalidate("Choose a speech engine in General, then try again."); return nil
+        guard let saved = try? store.savedRetrySnapshot() else {
+            audioImport.invalidate("Fix settings.json, then try again."); return nil
         }
-        audioImport.observe(saved)
-        return saved
+        return audioImport.observe(saved) ? saved : nil
     }
     func chooseAudioImport() {
         guard !audioImport.busy else { return }
@@ -65,7 +64,8 @@ extension HubModel {
         guard audioImport.boundaryIsSafe() else { return false }
         guard !hasPendingSettingsSave, modelSelectionEpoch == job.selectionEpoch,
               audioImportSettings() != nil, job.authorize(store) else {
-            audioImport.invalidate("Something changed. Choose the file again."); return false
+            if audioImport.job === job { audioImport.invalidate("Something changed. Choose the file again.") }
+            return false
         }
         return job.current && audioImport.review?.entry.id == resultID
     }

@@ -268,9 +268,6 @@ private struct ProfileEditor: View {
                                 if profile.recognitionEngine == .parakeet || (!model.parakeetUnavailable && model.parakeetProfileChoiceRefusal == nil) {
                                     Text("Parakeet").tag(Optional(RecognitionEngine.parakeet))
                                 }
-                                if model.settings.cloudTranscription.consented || profile.recognitionEngine == .cloud {
-                                    Text("Cloud").tag(Optional(RecognitionEngine.cloud))
-                                }
                                 if profile.recognitionEngine == .invalid { Text("Choose an engine").tag(Optional(RecognitionEngine.invalid)) }
                             }
                             .hubControl()

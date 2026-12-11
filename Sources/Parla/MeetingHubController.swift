@@ -518,7 +518,8 @@ import ParlaCore
                     catch { await self.recognition.settled(); throw error }
                     await self.recognition.settled()
                 }
-            } catch { self.model.message = "Some saved audio has no text yet. Previously saved text is kept." }
+            } catch let reason as DictationLanguageRefusal { self.model.message = reason.description }
+            catch { self.model.message = "Some saved audio has no text yet. Previously saved text is kept." }
             if self.batch === authority { self.batch = nil; self.frozenConfiguration = nil }
             await self.settleOldDeadline(session:nil); self.armExpiry()
         }
@@ -557,6 +558,7 @@ import ParlaCore
         if whisperRevision != epoch { whisperRevision = epoch; if frozenConfiguration?.request.selection.engine == .whisper { cancelTranscription() } }
     }
     private func preparationEpoch(_ request: RecognitionRequest) throws -> UUID? {
+        if let reason = request.languageRefusal { throw reason }
         switch request.selection {
         case .whisper: return whisperRevision
         case .appleSpeech(let locale): guard appleReady,appleLocale == locale,appleRefusal == nil else { throw MeetingSession.Failure.unavailable }; return appleRevision

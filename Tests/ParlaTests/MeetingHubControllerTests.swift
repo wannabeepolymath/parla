@@ -133,6 +133,18 @@ extension XCTestCase {
     }
 }
 final class MeetingHubControllerTests: XCTestCase {
+    @MainActor func testLanguageRefusalExplainsWhyMeetingCannotTranscribe() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        r.settings.current.language = "hi"
+        r.settings.current.whisperModelPath = "ggml-base.en.bin"
+        r.controller.transcribeRemaining()
+        guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(r.controller.model.message, DictationLanguageRefusal.englishOnly.description)
+        XCTAssertEqual(r.enqueues, 0)
+        XCTAssertEqual(r.controller.model.metadata?.chunks.first?.stage, .sealed)
+    }
+
     @MainActor func testConstructorBinderAndCapabilityGateQueryNothing() async throws {
         let r = try MeetingHubRig(capability:false); defer { r.release() }
         XCTAssertEqual(r.bottom.calls,0); XCTAssertEqual(r.permissions,0); XCTAssertEqual(r.resolutions,0); XCTAssertEqual(r.engine.queries.value,0)

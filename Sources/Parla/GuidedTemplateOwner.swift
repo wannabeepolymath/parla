@@ -89,6 +89,7 @@ final class GuidedTemplateOwner: ObservableObject {
         guard !security(), draftReady(), allowed(), permission() else { notice("Save your settings, finish dictating, leave any password field and allow the microphone first."); return }
         do {
             let saved = try store.savedRetrySnapshot(), config = Configuration(saved)
+            if let reason = config.request.languageRefusal { throw GuidedTemplateFailure(reason.description) }
             guard saved.guidedTemplates.definitions.contains(definition), !config.request.selection.engine.blocksLocalOnlyWork else { throw GuidedTemplateFailure("Settings changed. Try again.") }
             if let reason = preparationRefusal(config.request) { throw GuidedTemplateFailure(reason) }
             let state = try GuidedTemplateSession(definition: definition, now: clock())
