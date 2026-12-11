@@ -155,7 +155,7 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         settings.dictionary = ["Sinead"]
         let name = await pipeline(settings, bottom).clean(transcript: localSource)
         XCTAssertNil(name.failure); XCTAssertEqual(bottom.generations, 1)
-        for hint in ["सिनेड", "Sinead {x}", "`rm`", "<tag>", "two\nlines", String(repeating: "a", count: VocabularyHints.maxHintBytes + 1)] {
+        for hint in ["सिनेड", "Sineadー", "Sinead々", "Sinead {x}", "`rm`", "<tag>", "two\nlines", String(repeating: "a", count: VocabularyHints.maxHintBytes + 1)] {
             settings.dictionary = [hint]
             let refused = await pipeline(settings, bottom).clean(transcript: localSource)
             XCTAssertNotNil(refused.failure, hint)
@@ -164,6 +164,18 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         let hindi = await pipeline(settings, bottom).clean(transcript: "namaste dosto aap sab kaise hain aaj kal")
         XCTAssertNotNil(hindi.failure)
         XCTAssertEqual(bottom.generations, 1)
+    }
+
+    func testDictionaryHintsAcceptJapaneseLongVowelsAndIdeographicIteration() async {
+        for (locale, word) in [("ja", "サーバー"), ("ja", "佐々木"), ("zh-Hans", "人々"), ("zh-Hant", "人々")] {
+            var settings = settings(); let bottom = LocalBottom()
+            settings.cleanup.localSourceLocale = locale
+            settings.dictionary = [word]
+            bottom.languages = { _ in [locale: 0.99] }
+            let result = await pipeline(settings, bottom).clean(transcript: localSource)
+            XCTAssertNil(result.failure, word)
+            XCTAssertEqual(bottom.generations, 1, word)
+        }
     }
 
     func testConfirmedSavedRewriteUsesSharedTrimOnlyPolicyWhileOtherActionsNeverGenerate() async throws {

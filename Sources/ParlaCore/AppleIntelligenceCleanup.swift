@@ -222,7 +222,11 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
               let prefixes = ["Hans": ["CJK"], "Hant": ["CJK"], "Jpan": ["CJK", "HIRAGANA", "KATAKANA"], "Kore": ["HANGUL", "CJK"], "Beng": ["BENGALI"]][code]
                 ?? Locale(identifier: "en").localizedString(forScriptCode: code).map({ [$0.uppercased()] }) else { throw LocalCleanupReason.unknownLanguage.error }
         let letters = CharacterSet.letters.subtracting(.nonBaseCharacters)
-        guard word.unicodeScalars.filter({ letters.contains($0) }).allSatisfy({ scalar in prefixes.contains { scalar.properties.name?.hasPrefix($0 + " ") == true } }) else { throw LocalCleanupReason.mixedLanguage.error }
+        guard word.unicodeScalars.filter({ letters.contains($0) }).allSatisfy({ scalar in
+            if scalar == "ー" { return code == "Jpan" }
+            if scalar == "々" { return code == "Jpan" || code == "Hans" || code == "Hant" }
+            return prefixes.contains { scalar.properties.name?.hasPrefix($0 + " ") == true }
+        }) else { throw LocalCleanupReason.mixedLanguage.error }
     }
 
     @discardableResult private func language(_ text: String, expected: String?) throws -> String {
