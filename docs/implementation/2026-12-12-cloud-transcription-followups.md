@@ -1,0 +1,27 @@
+# Cloud transcription: known gaps and follow-ups
+
+Written 2026-12-12 on branch `feat/cloud-transcription`, after the final review. The feature itself is described in `docs/features/cloud-transcription.md`.
+
+## Open decision
+
+Dictation started by an automation (`Sources/Parla/DictationInvocationHost.swift`, `RecognitionRequest(settings: snapshot)`) and the Hub's practice try-out (`Sources/Parla/Hub/Onboarding.swift`, `RecognitionRequest(settings: store.load())`) use Cloud when Cloud is selected, the same as ordinary dictation. To keep either local, use `.onDevice` on that request (one line each).
+
+## Small known gaps
+
+1. **Keyless local servers always fall back.** Parla only uploads when a key is saved. A local OpenAI-compatible server that needs no key falls back to the local model on every dictation unless the user saves any text as the key. The docs say so. A real fix is an explicit "no key needed" option for that base URL.
+2. **The fallback notice has no automated test.** `showCloudFallback` (shown only when the HUD is on `.done`, so errors and warnings aren't overwritten) is checked by hand only.
+3. **Editing the server address clears consent per keystroke.** Consent is bound to the host, so typing a new Base URL clears it and the user has to click **Allow…** again. Expected, but it could wait until editing ends.
+4. **One Keychain message names the wrong feature.** `CleanupFactory.swift` says "Your API key needs to move to Keychain. Open AI Cleanup and click Refresh." even when the key is the Cloud transcription key.
+
+By design, not a gap: the local fallback ignores the cloud prompt budget and uses the local model's own prompt rules.
+
+## Bigger follow-ups
+
+1. **Multi-language support.** Not designed yet. Needs a spec before code: language choice per profile, auto-detect versus fixed language for Cloud (`language` field) and local Whisper (multilingual models instead of `.en`), and how cleanup handles non-English text.
+2. **Tier 1 items from `docs/research/clicky-dictation-improvements-2026-12-11.md`:**
+   1. Dictionary words switch off Apple Intelligence cleanup.
+   2. Undelivered text is discarded when History is off. Offer **Copy** on the HUD instead.
+   3. No watchdog for microphone callbacks that stop mid-recording.
+   4. Ask about a learned spelling at the moment it is learned.
+   5. Practise the real shortcut during onboarding.
+3. **The rest of "all good things of Witty".** Tier 2 and Tier 3 items from the same research doc, picked one at a time with a spec each.
