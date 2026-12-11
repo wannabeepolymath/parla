@@ -30,12 +30,13 @@ final class NativePreparation: ObservableObject {
     func configure(_ settings: Settings, epoch: UUID) {
         selection = epoch; target = RecognitionRequest(settings: settings)
         core.configure(enabled: settings.nativePreparationSafeStartEnabled, consent: settings.nativePreparationConsent, selection: epoch)
-        if settings.nativePreparationSafeStartEnabled, let target, !catalogSelection(target) { core.unsupportedSelection(target.selection) }
+        // Cloud is judged by its local fallback model, the only thing Safe Start ever loads for it.
+        if settings.nativePreparationSafeStartEnabled, let target, !catalogSelection(target.onDevice) { core.unsupportedSelection(target.selection) }
         refresh()
     }
     func changedSelection(_ epoch: UUID, request: RecognitionRequest) {
         selection = epoch; target = request; core.selectionChanged(epoch)
-        if !catalogSelection(request) { core.unsupportedSelection(request.selection) }
+        if !catalogSelection(request.onDevice) { core.unsupportedSelection(request.selection) }
         refresh()
     }
     func refresh() { snapshot = core.snapshot; onChange(snapshot) }

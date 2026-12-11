@@ -161,7 +161,8 @@ public final class DictationSession {
                     cleanupFailoverGrant: CleanupFailoverGrant? = nil) {
             self.delivery = delivery
             let resolved = ProfileResolver.resolve(settings, at: delivery == .resultOnly ? .init() : recognitionDestination)
-            recognition = RecognitionRequest(settings: resolved.settings)
+            let request = RecognitionRequest(settings: resolved.settings)
+            recognition = mode == .dictation ? request : request.onDevice // command/preset never upload the instruction
             recognitionProfileName = resolved.name
             self.transformTarget = transformTarget
             self.gen = gen; self.mode = mode

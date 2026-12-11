@@ -170,7 +170,7 @@ extension HubModel {
         if recoveryPlayback.id == url.lastPathComponent { stopRecoveryPlayback() }
         do {
             let lease = try recordings.acquire(url, now: recoveryClock())
-            let request = RecognitionRequest(settings: current) // GLOBAL, historical context is unknown
+            let request = RecognitionRequest(settings: current).onDevice // GLOBAL, historical context is unknown; recovery never uploads
             lease.operation.observe(in: diagnostics, origin: .recovery)
             lease.operation.diagnostics?.recognition(request: request)
             lease.operation.diagnostics?.disposition(.previewOnly, delivery: .notAttempted)

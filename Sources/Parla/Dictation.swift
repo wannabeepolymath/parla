@@ -532,13 +532,10 @@ extension AppDelegate {
             if let fallback { NSLog("Parla cloud: fell back to local (%@)", "\(fallback)") }
             // Whatever whisper actually ran against, which is not necessarily the
             // catalog default — the metric is worthless if it names the wrong model.
-            if s.settings.usesAppleIntelligence {
-                cleanupUsage.recordRecognition(model: handle.request.metricLabel.replacingOccurrences(of: "ggml-", with: ""))
-            }
-            Metrics.shared.update {
-                $0.model = handle.request.metricLabel
-                    .replacingOccurrences(of: "ggml-", with: "")
-            }
+            let model = (fallback == nil ? handle.request : handle.request.whisperFallback).metricLabel
+                .replacingOccurrences(of: "ggml-", with: "")
+            if s.settings.usesAppleIntelligence { cleanupUsage.recordRecognition(model: model) }
+            Metrics.shared.update { $0.model = model }
 
             // Resolve the destination before cleanup and hold its identity across
             // the await. The production path inserts only the final result.
@@ -593,16 +590,15 @@ extension AppDelegate {
                 return (self.pendingPolish, destination)
             }
             guard let (outputSession, landed) = delivery.0 else { return nil }
-            return (outputSession, landed, delivery.1)
+            return (outputSession, landed, delivery.1, fallback)
 
-        }, clean: { (context: (DictationSession.Session, DictationSession.Landed, Inserter.Destination?)) in
-            let (outputSession, landed, _) = context
+        }, clean: { (context: (DictationSession.Session, DictationSession.Landed, Inserter.Destination?, CloudRecognition.Fallback?)) in
+            let (outputSession, landed, _, _) = context
             return await DictationCleanupOutput.clean(session: outputSession, landed: landed,
                 store: self.store, environment: ProcessInfo.processInfo.environment,
                 run: failoverRun, usage: cleanupUsage.record)
         }, completed: { context, text, failure in
-            let (outputSession, landed, destination) = context
-            let fallback = (self.recognitionHandles[s.gen]?.client as? CloudRecognition)?.lastFallback
+            let (outputSession, landed, destination, fallback) = context
             await MainActor.run {
                 guard !s.operation.shouldAbort else { return }
                 // Only the swap paths that can type consult this, so only they pay
@@ -633,7 +629,8 @@ extension AppDelegate {
 
     // MARK: - Command leg
 
-    /// Command mode: transcribe the spoken instruction on-device, transform the
+    /// Command mode: transcribe the spoken instruction on-device (the session never
+    /// selects Cloud for commands), transform the
     /// selection latched at fn-down via the cleanup LLM, and let the machine
     /// decide whether it may replace the live selection.
     func transform(_ s: DictationSession.Session, samples: [Float], destination: Inserter.Destination?) async {

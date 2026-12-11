@@ -46,11 +46,13 @@ public struct CleanupSettings: Codable, Equatable, Sendable {
 public struct CloudTranscriptionSettings: Codable, Equatable, Sendable {
     public var baseURL = "https://api.groq.com/openai/v1"
     public var model = "whisper-large-v3-turbo"
-    /// The canonical host the user agreed to upload to. Consent is per host: any other baseURL host is not consented.
+    /// The canonical host (plus explicit port, e.g. "localhost:8000") the user agreed to upload to.
+    /// Consent is per host and port: any other baseURL host or port is not consented.
     public var consentedHost: String?
     public var consented: Bool { consentedHost != nil && consentedHost == Self.host(baseURL) }
     public static func host(_ baseURL: String) -> String? {
-        (try? CredentialScope.compatible(baseURL)).flatMap { URLComponents(string: $0.baseURL)?.host }
+        guard let scope = try? CredentialScope.compatible(baseURL), let url = URLComponents(string: scope.baseURL), let host = url.host else { return nil }
+        return url.port.map { "\(host):\($0)" } ?? host
     }
     public init() {}
     // Tolerant decode: a partial block must not throw and reset all Settings.

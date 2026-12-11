@@ -38,7 +38,9 @@ public struct RecognitionRequest: Equatable, Sendable {
         self.selection = selection; modelPath = base.modelPath; language = base.language; dictionary = base.dictionary
     }
     /// The saved local Whisper request (same model, language, dictionary) for cloud fallback.
-    var whisperFallback: RecognitionRequest { RecognitionRequest(self, selection: .whisper(localPath: modelPath)) }
+    public var whisperFallback: RecognitionRequest { RecognitionRequest(self, selection: .whisper(localPath: modelPath)) }
+    /// Only ordinary dictation may upload; every other origin keeps the local engine in place of Cloud.
+    public var onDevice: RecognitionRequest { selection.engine == .cloud ? whisperFallback : self }
 }
 public protocol RecognitionClient: AnyObject {
     var capabilities: RecognitionCapabilities { get }

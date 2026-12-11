@@ -26,5 +26,16 @@ import XCTest
         XCTAssertEqual(selections.last, .invalid)
         hub.settings.cloudTranscription.baseURL = "https://api.groq.com/openai/v1"  // back to the accepted host
         XCTAssertTrue(hub.settings.cloudTranscription.consented)
+        // Consent binds the explicit port too; the default port is normalized away.
+        hub.settings.cloudTranscription.baseURL = "https://api.groq.com:443/openai/v1"
+        XCTAssertTrue(hub.settings.cloudTranscription.consented)
+        hub.settings.cloudTranscription.baseURL = "http://localhost:8000/v1"
+        XCTAssertEqual(HubModel.cloudHost(hub.settings.cloudTranscription.baseURL), "localhost:8000")
+        hub.settings.cloudTranscription.consentedHost = "localhost:8000"
+        XCTAssertTrue(hub.settings.cloudTranscription.consented)
+        hub.settings.cloudTranscription.baseURL = "http://localhost:9000/v1"
+        XCTAssertFalse(hub.settings.cloudTranscription.consented)
+        hub.settings.cloudTranscription.baseURL = "http://localhost/v1"
+        XCTAssertFalse(hub.settings.cloudTranscription.consented)
     }
 }

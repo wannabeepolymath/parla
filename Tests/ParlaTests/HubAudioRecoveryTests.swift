@@ -183,6 +183,12 @@ final class HubAudioRecoveryTests: XCTestCase {
         XCTAssertEqual(hub.recoveryPreview?.error, "Requested local model missing.")
         XCTAssertEqual(recordings.descriptors().map(\.url), [url])
     }
+    @MainActor func testCloudSelectionRecoversOnTheLocalModel() async throws {
+        var s = settings.load(); s.recognitionEngine = .cloud; s.cloudTranscription.consentedHost = "api.groq.com"
+        try settings.save(s); hub.refresh()
+        hub.transcribeRecovery(try failed()); await queue?.value
+        XCTAssertEqual(loads.map(\.selection), [.whisper(localPath: "/fake/old.bin")])
+    }
     @MainActor func testQueueFreezesOldAndNewGlobalRequestAndExactAudioPath() async throws {
         let gate = RecoveryGate(); queue = Task { await gate.wait() }
         let old = try failed(), other = try failed()
