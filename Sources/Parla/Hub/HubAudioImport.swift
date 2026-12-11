@@ -10,7 +10,7 @@ extension HubModel {
         do {
             let saved = try store.savedRetrySnapshot()
             audioImport.observe(saved)
-            adoptAudioImportSettings(saved)
+            adoptSavedSettings(saved)
         } catch { audioImport.invalidate("Fix settings.json, then try again.") }
     }
     private func audioImportSettings() -> Settings? {

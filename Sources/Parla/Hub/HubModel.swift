@@ -539,6 +539,8 @@ final class HubModel: ObservableObject {
     }
 
     @Published var words: [WordRow] = [] { didSet { if !loading { surroundingDraftChanged(); templates.relevantDraftChanged(); onScratchpadDictionaryDraftChanged(); audioImport.invalidate("Dictionary changed. Choose the file again.") }; touch() } }
+    @Published var dictionaryProposals: [DictionaryLearner.Proposal] = []
+    var onDictionaryProposalResolved: (DictionaryLearner.Proposal) -> Void = { _ in }
     @Published var snippets: [SnippetRow] = [] { didSet { if !loading { surroundingDraftChanged(); onScratchpadDictionaryDraftChanged(); audioImport.invalidate("Dictionary changed. Choose the file again.") }; touch() } }
     @Published var replacements: [ReplacementRow] = [] { didSet { if !loading { surroundingDraftChanged(); onScratchpadDictionaryDraftChanged(); audioImport.invalidate("Dictionary changed. Choose the file again.") }; touch() } }
     @Published var importPreview: VocabularyImportPreview?
@@ -691,7 +693,7 @@ final class HubModel: ObservableObject {
         refreshHistory()
     }
 
-    func adoptAudioImportSettings(_ saved: Settings) {
+    func adoptSavedSettings(_ saved: Settings) {
         guard !hasPendingSettingsSave else { return }
         loading = true
         settings = saved; settingsBase = saved
@@ -991,6 +993,31 @@ final class HubModel: ObservableObject {
         guard loadError == nil, settings.profiles.indices.contains(index),
               settings.profiles.indices.contains(index + offset) else { return }
         settings.profiles.swapAt(index, index + offset)
+    }
+
+    var dictionaryWordKeys: Set<String> {
+        Set(words.map { $0.text.trimmingCharacters(in: .whitespaces).lowercased() })
+    }
+
+    /// The HUD and the Dictionary page can offer the same correction. Only the first answer counts.
+    func resolveDictionaryProposal(_ proposal: DictionaryLearner.Proposal, dismissed: Bool,
+                                   in proposals: DictionaryLearner.Store = .shared) {
+        guard proposals.pending.contains(proposal) else { return }
+        if !dismissed {
+            // The HUD can be used before the Hub has ever loaded its editable settings.
+            let saved = store.load()
+            guard store.lastError == nil else { return }
+            if saved != settingsBase { adoptSavedSettings(saved) }
+            guard loadError == nil else { return }
+            if !dictionaryWordKeys.contains(proposal.to.lowercased()) {
+                words.append(.init(text: proposal.to))
+            }
+            flushPendingSave()
+            guard saveError == nil, loadError == nil else { return }
+        }
+        proposals.resolve(proposal, dismissed: dismissed)
+        dictionaryProposals = proposals.pending
+        onDictionaryProposalResolved(proposal)
     }
 
     func moveWord(_ id: UUID, by offset: Int) {

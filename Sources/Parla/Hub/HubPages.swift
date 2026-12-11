@@ -728,10 +728,6 @@ struct CleanupPage: View {
 
 struct DictionaryPage: View {
     @ObservedObject var model: HubModel
-    /// Read on appear rather than published: proposals are written by the
-    /// dictation path (possibly in an earlier launch), and this page is the only
-    /// thing that ever shows them.
-    @State private var proposals: [DictionaryLearner.Proposal] = []
     @State private var hovered: UUID?
 
     private var wordsFooter: String? {
@@ -745,8 +741,8 @@ struct DictionaryPage: View {
 
     /// Suggestions already in the list aren't offered again.
     private var openProposals: [DictionaryLearner.Proposal] {
-        let existing = Set(model.words.map { $0.text.trimmingCharacters(in: .whitespaces).lowercased() })
-        return proposals.filter { !existing.contains($0.to.lowercased()) }
+        let existing = model.dictionaryWordKeys
+        return model.dictionaryProposals.filter { !existing.contains($0.to.lowercased()) }
     }
 
     var body: some View {
@@ -756,7 +752,7 @@ struct DictionaryPage: View {
                           detail: "Words, replacements and import come back once Parla can read its settings.")
             }
         } else {
-            content.onAppear { proposals = DictionaryLearner.Store.shared.pending }
+            content.onAppear { model.dictionaryProposals = DictionaryLearner.Store.shared.pending }
         }
     }
 
@@ -768,13 +764,10 @@ struct DictionaryPage: View {
                     ForEach(openProposals, id: \.key) { proposal in
                         HubRow(proposal.to, detail: "Parla typed “\(proposal.from)”") {
                             HStack(spacing: 8) {
-                                Button("Dismiss") { resolve(proposal, dismissed: true) }
+                                Button("Dismiss") { model.resolveDictionaryProposal(proposal, dismissed: true) }
                                     .buttonStyle(HubButtonStyle())
-                                Button("Add") {
-                                    model.words.append(.init(text: proposal.to))
-                                    resolve(proposal, dismissed: false)
-                                }
-                                .buttonStyle(HubButtonStyle())
+                                Button("Add") { model.resolveDictionaryProposal(proposal, dismissed: false) }
+                                    .buttonStyle(HubButtonStyle())
                             }
                         }
                         if proposal.key != openProposals.last?.key { HubDivider() }
@@ -844,11 +837,6 @@ struct DictionaryPage: View {
         var words = model.words
         words.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
         model.words = words
-    }
-
-    private func resolve(_ proposal: DictionaryLearner.Proposal, dismissed: Bool) {
-        DictionaryLearner.Store.shared.resolve(proposal, dismissed: dismissed)
-        proposals.removeAll { $0.key == proposal.key }
     }
 }
 

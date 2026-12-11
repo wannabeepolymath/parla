@@ -83,7 +83,7 @@ extension AppDelegate {
         switch effect {
 
         case .captureAccepted(let s):
-            hud.clearUndelivered()
+            hud.clearActionNotice()
             MainActor.assumeIsolated { invocation.accepted(s) }
         case .captureAcknowledged(let s):
             canceledCaptureUndo.acknowledged(s)
@@ -908,6 +908,7 @@ private let correctionObserverCallback: AXObserverCallback = { _, _, _, refcon i
 /// time — a new insertion always replaces the previous watch.
 final class CorrectionWatcher {
     static let shared = CorrectionWatcher()
+    var onProposal: (DictionaryLearner.Proposal) -> Void = { _ in }
 
     private var observer: AXObserver?
     private var element: AXUIElement?
@@ -982,10 +983,7 @@ final class CorrectionWatcher {
                                                        after: after, dictionary: dictionary) else {
             return // keep watching: the user may still be mid-correction
         }
-        if DictionaryLearner.Store.shared.add(proposal) {
-            // The words themselves stay out of the log file; the Hub shows them.
-            NSLog("Parla learn: proposed a dictionary correction (Hub → Dictionary to confirm)")
-        }
+        onProposal(proposal)
         disarm() // one proposal per insertion, never a chain of them
     }
 

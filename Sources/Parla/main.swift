@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let active = model.stoppingAvailable
             guard active != self.meetingRecording else { return }
             self.meetingRecording = active
+            if active { self.hud.clearSpelling() }
             DispatchQueue.main.async { MainActor.assumeIsolated { WittyLink.shared.readinessChanged() } } // $model sinks run before the new value lands
             if active { self.showMeetingIndicator() } else { self.showIdle() }
         }
@@ -226,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return actions
     }()
-    func clearDictationRecovery() { originalCopy.clear(); guardedEdits.clear(); hud.clearUndelivered() }
+    func clearDictationRecovery() { originalCopy.clear(); guardedEdits.clear(); hud.clearActionNotice() }
     lazy var insertionExecutor: DictationInsertionExecutor = {
         let configuration: () -> Settings? = { [weak self] in
             guard let self else { return nil }
@@ -562,7 +563,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.canceledCaptureUndo.configurationChanged(valid: valid)
         }
         m.onCanceledCaptureInvalidate = { [weak self] in self?.canceledCaptureUndo.invalidate() }
-        test.beforeStart = { [weak self] in self?.canceledCaptureUndo.invalidate() }
+        m.onDictionaryProposalResolved = { [weak self] in self?.hud.clearSpelling($0) }
+        test.beforeStart = { [weak self] in self?.canceledCaptureUndo.invalidate(); self?.hud.clearSpelling() }
         m.onShortcutBegin = { [weak self] in
             MainActor.assumeIsolated { self?.invocation.beginShortcutRecording() }
         }
@@ -876,6 +878,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setStatus("🎤")
         installMainMenu()
         buildMenu()
+        CorrectionWatcher.shared.onProposal = { [weak self] proposal in
+            let proposals = DictionaryLearner.Store.shared
+            let added = proposals.add(proposal)
+            guard let self else { return }
+            if added {
+                NSLog("Parla learn: proposed a dictionary correction")
+                self.hubBootstrap.existingHub?.dictionaryProposals = proposals.pending
+            }
+            let dictating = self.session.state != .idle || self.session.pendingOperation != nil
+                || self.tryoutOperation != nil || self.meetingRecording || !self.recorder.admission.isAvailable
+            self.hud.offerSpelling(proposal, added: added, dictating: dictating) { [weak self] dismissed in
+                self?.hubModel.resolveDictionaryProposal(proposal, dismissed: dismissed)
+            }
+        }
         WittyLink.shared.onNotchReleased = { [weak self] in self?.hud.wittyReleasedNotch() }
         WittyLink.shared.onNotchTaken = { [weak self] in self?.hud.wittyTookNotch() }
         WittyLink.shared.readiness = { [weak self] in self?.wittyReadiness ?? .isReady }

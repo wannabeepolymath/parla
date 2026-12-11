@@ -25,6 +25,6 @@ By design, not a gap: the local fallback ignores the cloud prompt budget and use
    1. Dictionary words switch off Apple Intelligence cleanup. ✅ Done 2026-12-12: hints are admitted by size, shape and the locale's script; the full language check still covers transcript, selection, snippets and output.
    2. ✅ Done 2026-12-12. With History on or off, the HUD offers **Copy** for the latest undelivered dictation for up to 60 seconds. Secure and insertion-only runs are excluded.
    3. No watchdog for microphone callbacks that stop mid-recording.
-   4. Ask about a learned spelling at the moment it is learned.
+   4. ✅ Done 2026-12-12. The idle HUD asks **Remember “X”?** with **Add** and **Dismiss**. Unanswered suggestions stay on the Dictionary page.
    5. Practise the real shortcut during onboarding.
 3. **The rest of "all good things of Witty".** Tier 2 and Tier 3 items from the same research doc, picked one at a time with a spec each.
