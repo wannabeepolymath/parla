@@ -134,10 +134,8 @@ extension HubCleanupFailoverTests {
     /// A failover row on a shared slot (here OpenAI) is a save Witty hears about; a removal isn't.
     @MainActor func testFailoverKeySaveOnSharedSlotSendsKeyPutWhileSharing() throws {
         let d=try B21AppDocument();_=try d.enable();let h=hub(d)
-        let suite="HubFailoverKeySync-\(UUID())",defaults=try XCTUnwrap(UserDefaults(suiteName:suite))
-        defer{defaults.removePersistentDomain(forName:suite)}
         var sent:[ParlaLinkOutgoing]=[]
-        let sync=WittyKeySync(credentials:d.store.credentials,defaults:defaults,send:{sent.append($0)},linkReady:{true})
+        let sync=WittyKeySync(credentials:d.store.credentials,send:{sent.append($0)},linkReady:{true})
         sync.handle(.share(on:true));sent=[]
         h.onProviderKeySaved={sync.localSaved($0)}
         h.failoverBackups=[.init(baseURL:"https://api.openai.com/v1",model:"gpt",source:.scopedKeychain)]

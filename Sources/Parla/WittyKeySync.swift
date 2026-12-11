@@ -1,17 +1,18 @@
 import Foundation
 import ParlaCore
 
-/// Shares provider keys with a linked Witty. Witty asks for consent; Parla mirrors its
-/// `share` and lets the Keys page switch send `share` back. Only fingerprints travel until
+/// Shares provider keys with a linked Witty. Witty asks for consent and sends `share` after
+/// every `hello`; Parla treats sharing as off on each connection until it arrives, and lets
+/// the Keys page switch send `share` back. Only fingerprints travel until
 /// a key is missing on one side. Key values are never logged or kept outside Keychain.
 @MainActor
 final class WittyKeySync: ObservableObject {
-    static let shared = WittyKeySync(credentials: .shared, defaults: .standard,
+    static let shared = WittyKeySync(credentials: .shared,
                                      send: { WittyLink.shared.send($0) },
                                      linkReady: { WittyLink.shared.peerVersion == ParlaLinkOutgoing.version })
-    private static let sharingKey = "wittyKeySharing"
 
-    @Published private(set) var sharing: Bool
+    /// Witty confirmed sharing on the current connection (or the Parla switch turned it on).
+    @Published private(set) var sharing = false
     @Published private(set) var conflicts: [LinkProvider] = []
     /// Bumped after a received key is saved, so the Keys page re-reads its statuses.
     @Published private(set) var receivedSaves = 0
@@ -19,7 +20,6 @@ final class WittyKeySync: ObservableObject {
     var save: ((CredentialScope, String) throws -> Void)?
 
     private let credentials: CredentialStore
-    private let defaults: UserDefaults
     private let send: (ParlaLinkOutgoing) -> Void
     /// True once Witty's v1 `hello` arrived on the current connection.
     private let linkReady: () -> Bool
@@ -28,19 +28,16 @@ final class WittyKeySync: ObservableObject {
     /// "Use Witty's" was chosen; re-index once Witty's key for it is saved.
     private var awaitingWitty: Set<LinkProvider> = []
 
-    init(credentials: CredentialStore, defaults: UserDefaults,
-         send: @escaping (ParlaLinkOutgoing) -> Void, linkReady: @escaping () -> Bool) {
-        self.credentials = credentials; self.defaults = defaults
+    init(credentials: CredentialStore, send: @escaping (ParlaLinkOutgoing) -> Void, linkReady: @escaping () -> Bool) {
+        self.credentials = credentials
         self.send = send; self.linkReady = linkReady
-        sharing = defaults.bool(forKey: Self.sharingKey)
     }
 
     func handle(_ m: WittyLinkMessage) {
         guard linkReady() else { return } // nothing before Witty's v1 hello
         switch m {
         case .hello:
-            conflicts = []; awaitingWitty = []
-            if sharing { sendIndex() } // reconnect while sharing
+            apply(false) // a new connection: off until Witty's `share` confirms it
         case let .share(on):
             apply(on)
             if on { sendIndex() }
@@ -107,7 +104,6 @@ final class WittyKeySync: ObservableObject {
 
     private func apply(_ on: Bool) {
         sharing = on
-        defaults.set(on, forKey: Self.sharingKey)
         if !on { conflicts = []; awaitingWitty = [] }
     }
 

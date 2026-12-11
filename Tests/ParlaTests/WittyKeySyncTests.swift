@@ -6,8 +6,6 @@ import ParlaCore
 @MainActor
 final class WittyKeySyncTests: XCTestCase {
     private var backend: FakeCredentialBackend!
-    private var defaults: UserDefaults!
-    private var suite = ""
     private var sent: [ParlaLinkOutgoing] = []
     private var linkReady = true
     private var saved: [(CredentialScope, String)] = []
@@ -15,16 +13,12 @@ final class WittyKeySyncTests: XCTestCase {
 
     override func setUp() {
         backend = FakeCredentialBackend()
-        suite = "WittyKeySyncTests-\(UUID())"
-        defaults = UserDefaults(suiteName: suite)
         sent = []; saved = []; linkReady = true; saveError = nil
     }
 
-    override func tearDown() { defaults.removePersistentDomain(forName: suite) }
-
     private func makeSync() -> WittyKeySync {
         let credentials = CredentialStore(backend: backend)
-        let sync = WittyKeySync(credentials: credentials, defaults: defaults,
+        let sync = WittyKeySync(credentials: credentials,
                                 send: { [unowned self] in sent.append($0) },
                                 linkReady: { [unowned self] in linkReady })
         sync.save = { [unowned self] scope, key in
@@ -153,14 +147,33 @@ final class WittyKeySyncTests: XCTestCase {
         XCTAssertNil(backend.values[LinkProvider.openai.scope])
     }
 
-    func testReconnectWhileSharingResendsKeyIndex() {
+    func testSharingNeedsWittysShareOnEachConnection() {
+        backend.values[.anthropic] = "sk-ant"
+        let sync = makeSync()
+        sync.handle(.share(on: true)); sent = []
+        sync.handle(.hello(v: 1, notch: true)) // reconnect: Witty may have turned sharing off meanwhile
+        XCTAssertFalse(sync.sharing, "unconfirmed until Witty's share")
+        sync.localSaved(.anthropic)
+        sync.handle(.keyWant(["anthropic"]))
+        XCTAssertEqual(sent, [])
+        sync.handle(.share(on: true))
+        XCTAssertEqual(sent, [.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-ant"))])])
+        sent = []
+        sync.handle(.hello(v: 1, notch: true))
+        sync.handle(.share(on: false))
+        XCTAssertFalse(sync.sharing)
+        XCTAssertEqual(sent, [])
+    }
+
+    func testRelaunchWaitsForWittysShare() {
         backend.values[.anthropic] = "sk-ant"
         makeSync().handle(.share(on: true))
         sent = []
-        let relaunched = makeSync() // the flag survives in defaults
-        XCTAssertTrue(relaunched.sharing)
+        let relaunched = makeSync()
+        XCTAssertFalse(relaunched.sharing)
         relaunched.handle(.hello(v: 1, notch: true))
-        XCTAssertEqual(sent, [.keyIndex([LinkKeyFingerprint(p: "anthropic", fp: fp("sk-ant"))])])
+        relaunched.localSaved(.anthropic)
+        XCTAssertEqual(sent, [])
     }
 
     func testParlaSwitchSendsShare() {
@@ -217,6 +230,5 @@ final class WittyKeySyncTests: XCTestCase {
         XCTAssertTrue(captured.contains("google"), "the failed save is logged by provider")
         XCTAssertFalse(captured.contains(secret))
         XCTAssertFalse(captured.contains(String(secret.suffix(12))))
-        XCTAssertFalse(defaults.dictionaryRepresentation().values.contains { "\($0)".contains(secret) })
     }
 }
