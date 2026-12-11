@@ -151,6 +151,15 @@ final class CloudRecognitionTests: XCTestCase {
         let out = await Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }.value
         XCTAssertEqual(out, .canceled); XCTAssertEqual(local.calls, 0); XCTAssertNil(c.lastFallback)
     }
+    func testTaskCancelledWhileLocalBuildThrowsIsCanceled() async {
+        http.status = 500
+        struct Boom: Error {}
+        let c = CloudRecognition(baseURL: base, model: "m", apiKey: { "k" }, http: http,
+                                 local: { withUnsafeCurrentTask { $0?.cancel() }; throw Boom() })
+        let samples = samples
+        let out = await Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { false }) }.value
+        XCTAssertEqual(out, .canceled); XCTAssertNil(c.lastFallback)
+    }
     func testEmptyTextIsCompletedNotFallback() async {
         http.body = Data(#"{"text":""}"#.utf8)
         let c = client()
