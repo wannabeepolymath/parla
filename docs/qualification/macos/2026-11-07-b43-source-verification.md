@@ -142,6 +142,8 @@ Task resources were `.build-b43v2`, the new fixture root recorded in `/tmp/b43v2
 
 ### V2 fixture environment
 
+For a fresh run, `pnpm test --filter Meeting` uses `scripts/test.sh` to create the private root and manifests automatically.
+
 The test runner uses a fresh 0700 owned root (canonical absolute path; no symlink ancestors) recorded in `/tmp/b43v2-env.json`; its `meeting-fixtures.jsonl` and `general-fixtures.jsonl` files are precreated 0600, and its `fixtures/` directory is 0700. The environment keys are `PARLA_MEETING_OWNED_RUN_ROOT`, `PARLA_MEETING_FIXTURE_MANIFEST` (exactly `$PARLA_MEETING_OWNED_RUN_ROOT/meeting-fixtures.jsonl`), `PARLA_TEST_FIXTURE_MANIFEST`, and `TMPDIR` (the new root's `fixtures/`). Foundation's temporary-directory helpers can still create UUID fixtures in the system temp directory; their exact identities and paths are journaled for cleanup. No historical fixture root is reused. `/tmp/b43v2-run.py LOG COMMAND...` loads only those fixture variables and records the command's output/exit code.
 
 Commands: `swift test --scratch-path .build-b43v2 --filter Meeting`; `swift test --scratch-path .build-b43v2 --filter 'SavedAudioImportStorageTests|SavedAudioImportStoreTests|HubHistoryExportTests'`; `swift test --scratch-path .build-b43v2 --filter 'B43Review|B43Meeting'`; `swift build --scratch-path .build-b43v2`; `bash -n scripts/make-app.sh`; `git diff --check`. All capture, conversion and recognition in new tests are injected. No real capture, provider, download, browser/device launch, signing, push or tag is authorized or performed.

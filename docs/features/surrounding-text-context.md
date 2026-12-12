@@ -214,6 +214,8 @@ Apple Intelligence, context-only/appended echoes, Unicode case/punctuation,
 short and raw-supported overlaps, failed/invalid/repeated-echo retries, raw
 History isolation, and all ten remote-client IDs through the production reader.
 
+For a fresh run, `pnpm test --filter SurroundingText` uses `scripts/test.sh` to set up the fixtures automatically.
+
 Focused commands (all fixture parents and files are precreated, private and owned
 by this task; recording children remain empty and manifest-recorded):
 

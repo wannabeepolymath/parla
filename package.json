@@ -2,6 +2,7 @@
   "name": "parla",
   "private": true,
   "scripts": {
+    "test": "scripts/test.sh",
     "release": "scripts/release.sh"
   }
 }
