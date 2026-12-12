@@ -416,8 +416,9 @@ private actor UndoGate {
     }
 
     func testMetadataBoundsWholeRequestNoTruncation() throws {
-        for (path, language, dictionary, allowed) in [(4096,64,128,true),(4097,64,128,false),(4096,65,128,false),(4096,64,129,false)] {
-            var s = Settings(); s.whisperModelPath = String(repeating: "m", count: path); s.language = String(repeating: "e", count: language)
+        // A language must now be a real code, so an over-long one is refused before the byte bound.
+        for (path, language, dictionary, allowed) in [(4096,"en",128,true),(4097,"en",128,false),(4096,String(repeating: "e", count: 65),128,false),(4096,"en",129,false)] {
+            var s = Settings(); s.whisperModelPath = String(repeating: "m", count: path); s.language = language
             s.dictionary = Array(repeating: "hint", count: dictionary)
             XCTAssertEqual(CanceledCaptureLimits.accepts(RecognitionRequest(settings: s)), allowed)
         }
