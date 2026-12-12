@@ -117,6 +117,14 @@ private final class DownloadRig {
 
 @MainActor
 final class CatalogDownloadTests: XCTestCase {
+    /// The app builds its owner with the shipped catalog; 0.10.0 trapped here at launch.
+    func testShippedCatalogBuildsAnOwner() async throws {
+        let r = try DownloadRig()
+        let owner = CatalogDownloadOwner(root: r.staging, transport: DownloadScript([]), cache: r.cache)
+        XCTAssertEqual(owner.catalog, ModelCatalog.all)
+        XCTAssertTrue(owner.rows.isEmpty)
+        await r.cleanup()
+    }
     func testFreshFull200UsesRealInstallerCacheAndProductionSelection() async throws {
         let r = try DownloadRig(); let script = DownloadScript([r.full]); let owner = r.owner(script)
         let observed1 = await script.requests

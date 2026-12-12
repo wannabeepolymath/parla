@@ -53,7 +53,9 @@ final class CatalogDownloadOwner: ObservableObject {
          cache: VerifiedCache = VerifiedCache(),
          enqueueProgress: @escaping (@escaping @MainActor () -> Void) -> Void = { event in DispatchQueue.main.async { event() } },
          installer: @escaping (URL, ModelCatalog.Model, URL, VerifiedCache) throws -> Void = { try ModelCatalog.install(staged: $0, as: $1, at: $2, cache: $3) }) {
-        precondition(catalog.count <= 3 && Set(catalog.map(\.id)).count == catalog.count && chunkBytes > 0)
+        // Storage allows 16 files: 2 per model at rest (manifest + partial) plus 2
+        // reserved while a download starts, so at most 7 models.
+        precondition(catalog.count <= 7 && Set(catalog.map(\.id)).count == catalog.count && chunkBytes > 0)
         self.catalog = catalog; self.storage = CatalogDownloadStorage(root: root, catalog: catalog)
         self.transport = transport; self.chunkBytes = chunkBytes; self.destination = destination
         self.cache = cache; self.installer = installer; self.enqueueProgress = enqueueProgress
