@@ -95,7 +95,11 @@ Parla hides its pill while a verified Witty is connected **and** last said `notc
   2. Each side sends `keyWant {p: [ids]}` for providers the peer has and it lacks; the peer answers one `keyPut {p, key}` per id.
   3. Same provider, different `fp`: nothing is copied. Both apps show "Witty and Parla have different <Provider> keys" with Use Witty's / Use Parla's; the chosen side sends `keyPut`.
   4. A later save in either app sends `keyPut` straight away, so the newest save wins.
-  5. The receiver stores every `keyPut` it gets. Removing a key is never sent.
+  5. The receiver stores every `keyPut` it gets.
+  6. A key removed in either app while linked and sharing sends `{"t":"keyRemove","p":"openai","fp":"…"}` with the removed
+     key's fingerprint; the receiver removes its copy only when it holds that same key, and never sends it back. A removal
+     while the apps aren't linked isn't remembered: the next index brings the key back. Witty keeps a key whose row
+     switch is off out of all of this (`witty.parla.unsharedKeys`).
 - **Saving a received key:** through each app's normal save path. Witty: `PUT /local/keys` (checks the key with the provider; a rejected key is not stored, and the sender's row shows "Witty rejected this key"). Parla: `CredentialStore.replace`. A received key never changes which provider Parla's cleanup uses; on Witty, the existing rule applies (roles move only when the brain's provider has no key).
 - Keys never appear in logs, diagnostics, crash reports, settings files or notifications.
 
