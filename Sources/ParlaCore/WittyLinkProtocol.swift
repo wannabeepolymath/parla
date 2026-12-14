@@ -25,6 +25,8 @@ public enum WittyLinkMessage: Equatable {
     case keyIndex([LinkKeyFingerprint])
     case keyWant([String])
     case keyPut(provider: String, key: String)
+    /// Witty removed its key; `fp` is that key's fingerprint, so Parla removes only the same key.
+    case keyRemove(provider: String, fp: String)
 
     /// nil for malformed lines and unknown `t` values (forward compatible).
     public static func decode(_ line: Data) -> WittyLinkMessage? {
@@ -35,6 +37,7 @@ public enum WittyLinkMessage: Equatable {
         struct Index: Decodable { let items: [LinkKeyFingerprint] }
         struct Want: Decodable { let p: [String] }
         struct Put: Decodable { let p: String; let key: String }
+        struct Remove: Decodable { let p: String; let fp: String }
         let d = JSONDecoder()
         func get<M: Decodable>(_: M.Type) -> M? { try? d.decode(M.self, from: line) }
         switch get(Tag.self)?.t {
@@ -44,6 +47,7 @@ public enum WittyLinkMessage: Equatable {
         case "keyIndex": return get(Index.self).map { .keyIndex($0.items) }
         case "keyWant": return get(Want.self).map { .keyWant($0.p) }
         case "keyPut": return get(Put.self).map { .keyPut(provider: $0.p, key: $0.key) }
+        case "keyRemove": return get(Remove.self).map { .keyRemove(provider: $0.p, fp: $0.fp) }
         default: return nil
         }
     }
@@ -59,8 +63,10 @@ public enum ParlaLinkOutgoing: Equatable, Encodable {
     case keyIndex([LinkKeyFingerprint])
     case keyWant([String])
     case keyPut(provider: String, key: String)
+    /// Parla removed its key; `fp` is that key's fingerprint.
+    case keyRemove(provider: String, fp: String)
 
-    private enum K: String, CodingKey { case t, v, ready, reason, s, text, on, items, p, key }
+    private enum K: String, CodingKey { case t, v, ready, reason, s, text, on, items, p, key, fp }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: K.self)
@@ -78,6 +84,8 @@ public enum ParlaLinkOutgoing: Equatable, Encodable {
             try c.encode("keyWant", forKey: .t); try c.encode(ids, forKey: .p)
         case let .keyPut(provider, key):
             try c.encode("keyPut", forKey: .t); try c.encode(provider, forKey: .p); try c.encode(key, forKey: .key)
+        case let .keyRemove(provider, fp):
+            try c.encode("keyRemove", forKey: .t); try c.encode(provider, forKey: .p); try c.encode(fp, forKey: .fp)
         }
     }
 
@@ -120,6 +128,7 @@ extension WittyLinkMessage: CustomStringConvertible, CustomDebugStringConvertibl
         case let .keyIndex(items): return "keyIndex(\(items.map(\.p)))"
         case let .keyWant(ids): return "keyWant(\(ids))"
         case let .keyPut(provider, _): return "keyPut(provider: \(provider), key: <redacted>)"
+        case let .keyRemove(provider, _): return "keyRemove(provider: \(provider))"
         }
     }
     public var debugDescription: String { description }
@@ -134,6 +143,7 @@ extension ParlaLinkOutgoing: CustomStringConvertible, CustomDebugStringConvertib
         case let .keyIndex(items): return "keyIndex(\(items.map(\.p)))"
         case let .keyWant(ids): return "keyWant(\(ids))"
         case let .keyPut(provider, _): return "keyPut(provider: \(provider), key: <redacted>)"
+        case let .keyRemove(provider, _): return "keyRemove(provider: \(provider))"
         }
     }
     public var debugDescription: String { description }

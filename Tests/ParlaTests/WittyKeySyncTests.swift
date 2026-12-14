@@ -10,10 +10,11 @@ final class WittyKeySyncTests: XCTestCase {
     private var linkReady = true
     private var saved: [(CredentialScope, String)] = []
     private var saveError: Error?
+    private var removed: [CredentialScope] = []
 
     override func setUp() {
         backend = FakeCredentialBackend()
-        sent = []; saved = []; linkReady = true; saveError = nil
+        sent = []; saved = []; removed = []; linkReady = true; saveError = nil
     }
 
     private func makeSync() -> WittyKeySync {
@@ -24,6 +25,10 @@ final class WittyKeySyncTests: XCTestCase {
         sync.save = { [unowned self] scope, key in
             if let saveError { throw saveError }
             saved.append((scope, key)); try credentials.replace(key, scope: scope)
+        }
+        sync.remove = { [unowned self] scope in
+            removed.append(scope); backend.values[scope] = nil
+            sync.localRemoved(LinkProvider.allCases.first { $0.scope == scope }!, fp: "echo") // the Hub's hook: never echoed
         }
         return sync
     }
@@ -199,6 +204,35 @@ final class WittyKeySyncTests: XCTestCase {
         XCTAssertEqual(sent, [])
         XCTAssertEqual(sync.conflicts, [])
         XCTAssertFalse(backend.interactiveReads.contains(true))
+    }
+
+    func testWittyRemovingTheSameKeyRemovesParlasCopyOnly() {
+        backend.values[.anthropic] = "sk-ant"; backend.values[LinkProvider.openai.scope] = "sk-parla-o"
+        let sync = makeSync()
+        sync.handle(.keyRemove(provider: "anthropic", fp: fp("sk-ant"))) // sharing off: ignored
+        XCTAssertEqual(backend.values[.anthropic], "sk-ant")
+        sync.handle(.share(on: true)); sent = []
+        sync.handle(.keyIndex([LinkKeyFingerprint(p: "openai", fp: fp("sk-witty-o"))]))
+        XCTAssertEqual(sync.conflicts, [.openai])
+        sync.handle(.keyRemove(provider: "openai", fp: fp("sk-witty-o"))) // a different key is Parla's own
+        XCTAssertEqual(backend.values[LinkProvider.openai.scope], "sk-parla-o")
+        sync.handle(.keyRemove(provider: "anthropic", fp: fp("sk-ant")))
+        XCTAssertNil(backend.values[.anthropic])
+        XCTAssertEqual(removed, [.anthropic])
+        XCTAssertEqual(sent, [], "a removal from Witty is not sent back")
+        XCTAssertEqual(sync.receivedSaves, 1)
+    }
+
+    func testParlaRemovalReachesWittyWhileSharing() {
+        let sync = makeSync()
+        sync.localRemoved(.openai, fp: "ab")
+        XCTAssertEqual(sent, [])
+        sync.handle(.share(on: true)); sent = []
+        sync.localRemoved(.openai, fp: "ab")
+        XCTAssertEqual(sent, [.keyRemove(provider: "openai", fp: "ab")])
+        sent = []; linkReady = false
+        sync.localRemoved(.openai, fp: "ab")
+        XCTAssertEqual(sent, [])
     }
 
     func testKeyPutNeverLogged() throws {

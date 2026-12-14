@@ -18,6 +18,8 @@ final class WittyKeySync: ObservableObject {
     @Published private(set) var receivedSaves = 0
     /// Saves a received key through the app's credential save path (set at launch).
     var save: ((CredentialScope, String) throws -> Void)?
+    /// Removes a key through the app's credential path when Witty removed the same key (set at launch).
+    var remove: ((CredentialScope) throws -> Void)?
 
     private let credentials: CredentialStore
     private let send: (ParlaLinkOutgoing) -> Void
@@ -75,6 +77,19 @@ final class WittyKeySync: ObservableObject {
             } catch {
                 NSLog("Parla: couldn't save Witty's %@ key: %@", p.rawValue, (error as? CredentialFailure)?.description ?? "error")
             }
+        case let .keyRemove(provider, fp):
+            // Only the same key goes: a different Parla key is Parla's own. Never sent back.
+            guard sharing, let p = LinkProvider(rawValue: provider), let remove,
+                  case let .value(key) = credentials.read(p.scope, interactive: false), LinkKeyFingerprint.of(key) == fp else { return }
+            receiving = p
+            defer { receiving = nil }
+            do {
+                try remove(p.scope)
+                conflicts.removeAll { $0 == p }
+                receivedSaves += 1
+            } catch {
+                NSLog("Parla: couldn't remove the %@ key Witty removed: %@", p.rawValue, (error as? CredentialFailure)?.description ?? "error")
+            }
         case .notch: break
         }
     }
@@ -91,6 +106,13 @@ final class WittyKeySync: ObservableObject {
         guard sharing, p != receiving, linkReady() else { return }
         conflicts.removeAll { $0 == p }
         put(p)
+    }
+
+    /// A key was removed in Parla: Witty removes its copy if it is the same key.
+    func localRemoved(_ p: LinkProvider, fp: String) {
+        guard sharing, p != receiving, linkReady() else { return }
+        conflicts.removeAll { $0 == p }
+        send(.keyRemove(provider: p.rawValue, fp: fp))
     }
 
     /// The conflict card: send Parla's key, or ask for Witty's (its `keyPut` clears the card).

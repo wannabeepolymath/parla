@@ -15,7 +15,7 @@ struct HubKeysView: View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
             if linked {
                 HubSection("Witty") {
-                    HubToggleRow("Share keys with Witty", detail: "Keys saved in either app are copied to the other.",
+                    HubToggleRow("Share keys with Witty", detail: "Keys saved or removed in either app are saved or removed in the other.",
                                  isOn: Binding(get: { sync.sharing }, set: { sync.setSharing($0) }))
                 }
                 ForEach(sync.conflicts, id: \.self) { provider in
