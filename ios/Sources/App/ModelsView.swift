@@ -84,7 +84,7 @@ struct ModelsView: View {
         case .whisper(let path):
             guard let model = ModelCatalog.model(atPath: path) else { return "None" }
             return ConsumerCopy.modelName(model) + (ModelCatalog.isInstalled(model) ? "" : " · not downloaded")
-        case .parakeet, .invalid: return "None"
+        case .parakeet, .cloud, .invalid: return "None"
         }
     }
     var body: some View {

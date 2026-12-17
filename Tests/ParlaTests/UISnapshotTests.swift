@@ -211,22 +211,20 @@ final class UISnapshotTests: XCTestCase {
             if editing.hub.templateEditor == nil { editing.hub.editTemplate(editing.hub.templateDocument.definitions.first?.id) }
         }
 
-        // A meeting mid-recording: one fresh rig per appearance, since leaving the page stops it.
+        // Each appearance gets its own active note. Closing the Hub leaves capture running.
         var meetingRigs: [MeetingHubRig] = []
         defer { meetingRigs.forEach { $0.release() } } // released when the test ends, like testHubPages
         for (suffix, appearance) in Self.appearances {
             let meetings = try MeetingHubRig(); meetingRigs.append(meetings)
             let rig = try makeRig("meeting-recording-\(suffix)", meetingHub: meetings.controller)
-            let host = hostHub(rig.hub, page: .meetings, size: NSSize(width: 920, height: 640), appearance: appearance) {}
+            let host = hostHub(rig.hub, page: .notes, size: NSSize(width: 920, height: 640), appearance: appearance) {}
             // The rig's clock drives the meeting's start time: 12 min 34 s ago, not 1970.
             meetings.clock = Int64((Date().timeIntervalSince1970 - 754) * 1_000_000_000)
             meetings.controller.startConsentedRecording(); settle(0.8)
-            try write(host.view, "hub-meetings-recording-\(suffix)")
+            try write(host.view, "hub-notes-recording-\(suffix)")
             host.window.close()
-            // The question asked before navigation or closing would end that recording.
-            let confirm = self.host(MeetingStopConfirmation(leaving: "open History", keep: {}, stop: {}),
-                                    size: NSSize(width: 420, height: 150), appearance: appearance)
-            settle(0.2); try write(confirm.view, "hub-meetings-stop-confirm-\(suffix)"); confirm.window.close()
+            XCTAssertTrue(meetings.controller.model.stoppingAvailable)
+            meetings.controller.stopNote()
         }
 
         let downloading = try makeRig("downloading")
@@ -241,7 +239,7 @@ final class UISnapshotTests: XCTestCase {
         case .general: return "general"
         case .templates: return "templates"
         case .audioImport: return "audio-import"
-        case .meetings: return "meetings"
+        case .notes: return "notes"
         case .microphone: return "microphone"
         case .cleanup: return "cleanup"
         case .keys: return "keys"

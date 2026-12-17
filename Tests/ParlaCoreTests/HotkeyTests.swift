@@ -417,6 +417,93 @@ final class HotkeyTests: XCTestCase {
         XCTAssertEqual(out, [.openScratchpad])
     }
 
+    // MARK: record a note (⌃⌘R)
+
+    func testRecordNoteChordEmitsToggleNoteWhenIdle() {
+        var out: [HotkeyMonitor.Edge] = []
+        let m = monitor(&out)
+        XCTAssertTrue(m.keyDown(keyCode: 15, modifiers: [.ctrl, .cmd], at: 0))
+        XCTAssertEqual(out, [.toggleNote])
+    }
+
+    func testRecordNoteChordEmitsToggleNoteWhileNoteRecording() {
+        var out: [HotkeyMonitor.Edge] = []
+        let admission = CaptureAdmission()
+        let lease = admission.acquire(.meeting)
+        XCTAssertNotNil(lease)
+        let m = HotkeyMonitor(store: SettingsStore(url: URL(fileURLWithPath: "/dev/null/parla-tests"), credentials: testCredentialStore()),
+                              captureAdmission: admission)
+        m.onEdge = { out.append($0) }
+        m.keyIsPhysicallyDown = { _ in false }
+        XCTAssertTrue(m.keyDown(keyCode: 15, modifiers: [.ctrl, .cmd], at: 0))
+        XCTAssertEqual(out, [.toggleNote])
+    }
+
+    func testRecordNoteChordIgnoredWhileDictating() {
+        var out: [HotkeyMonitor.Edge] = []
+        let m = monitor(&out)
+        m.handle(keyCode: 63, modifiers: [.fn], at: 0)
+        XCTAssertFalse(m.keyDown(keyCode: 15, modifiers: [.ctrl, .cmd], at: 0.3)) // passes through
+        XCTAssertFalse(out.contains(.toggleNote))
+        XCTAssertEqual(out, [.down(command: false), .cancel])
+    }
+
+    func testBindingsDecodeWithoutRecordNoteUsesDefault() throws {
+        let json = #"{"hotkeys": {"pasteLast": "ctrl+cmd+v", "openScratchpad": "ctrl+cmd+s"}}"#
+        let s = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+        XCTAssertEqual(s.hotkeys.recordNote, KeyChord(15, [.ctrl, .cmd]))
+        XCTAssertEqual(Settings().hotkeys.recordNote, KeyChord(15, [.ctrl, .cmd]))
+        XCTAssertNil(s.hotkeys.problem())
+    }
+
+    /// Fix round 1: a user who already put ⌃⌘R on another action keeps every binding; recordNote stays unbound.
+    func testExistingCtrlCmdRBindingKeepsEveryBindingAndLeavesRecordNoteUnbound() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("settings.json")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"hotkeys": {"pushToTalk": "rightoption", "handsFree": "opt+space", "pasteLast": "ctrl+cmd+r"}}"#.utf8).write(to: url)
+        var out: [HotkeyMonitor.Edge] = []
+        let m = HotkeyMonitor(store: SettingsStore(url: url, credentials: testCredentialStore()))
+        m.onEdge = { out.append($0) }
+        m.refreshBindings()
+        XCTAssertEqual(m.bindings.pushToTalk, KeyChord(61))
+        XCTAssertEqual(m.bindings.handsFree, KeyChord(49, .opt))
+        XCTAssertEqual(m.bindings.pasteLast, KeyChord(15, [.ctrl, .cmd]))
+        XCTAssertNil(m.bindings.recordNote)
+        XCTAssertNil(m.bindings.problem())
+        XCTAssertTrue(m.keyDown(keyCode: 15, modifiers: [.ctrl, .cmd], at: 0))
+        XCTAssertEqual(out, [.pasteLast])
+    }
+
+    /// Fix round 2: control-trigger setups are valid on their own but not with ⌃⌘R added (it would use the
+    /// trigger). Every existing binding is kept and recordNote is unbound.
+    func testControlTriggerSetupsKeepEveryBindingAndLeaveRecordNoteUnbound() throws {
+        let setups = [
+            #"{"pushToTalk": "rightcontrol", "handsFree": "ctrl+space", "pasteLast": "opt+v", "openScratchpad": "opt+s"}"#,
+            #"{"pushToTalk": "control", "handsFree": "ctrl+space", "pasteLast": "opt+v", "openScratchpad": "opt+s"}"#,
+            #"{"pushToTalk": "rightcontrol", "handsFree": "ctrl+space", "pasteLast": "opt+v", "openScratchpad": "opt+s", "runSelectedPreset": "opt+p"}"#,
+            #"{"pushToTalk": "rightcontrol", "handsFree": "ctrl+shift+space", "pasteLast": "cmd+shift+v", "openScratchpad": "opt+s"}"#,
+        ]
+        for json in setups {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathComponent("settings.json")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(#"{"hotkeys": "#.utf8 + Data(json.utf8) + Data("}".utf8)).write(to: url)
+            let expected = try JSONDecoder().decode([String: KeyChord].self, from: Data(json.utf8))
+            let m = HotkeyMonitor(store: SettingsStore(url: url, credentials: testCredentialStore()))
+            m.refreshBindings()
+            XCTAssertEqual(m.bindings.pushToTalk, expected["pushToTalk"], json)
+            XCTAssertEqual(m.bindings.handsFree, expected["handsFree"], json)
+            XCTAssertEqual(m.bindings.pasteLast, expected["pasteLast"], json)
+            XCTAssertEqual(m.bindings.openScratchpad, expected["openScratchpad"], json)
+            XCTAssertEqual(m.bindings.runSelectedPreset, expected["runSelectedPreset"], json)
+            XCTAssertNil(m.bindings.recordNote, json)
+            XCTAssertNil(m.bindings.problem(), json)
+        }
+        // Defaults still get ⌃⌘R.
+        XCTAssertEqual(try JSONDecoder().decode(HotkeyBindings.self, from: Data("{}".utf8)).recordNote, KeyChord(15, [.ctrl, .cmd]))
+    }
+
     func testPlainCmdVIgnored() {
         var out: [HotkeyMonitor.Edge] = []
         let m = monitor(&out)
@@ -699,6 +786,27 @@ extension HotkeyTests {
         monitor.enqueueOnMain = { $0() }
         monitor.receiveTapStatus(.ready)
         return monitor
+    }
+    /// Fix round 1 (S3): the tap refuses a mouse press while the meeting owns capture admission; the app hears about it.
+    func testMousePressRefusedByCaptureAdmissionIsReported() {
+        let store = SettingsStore(url: URL(fileURLWithPath: "/__parla_hotkey_test_ram__/settings.json"),
+            credentials: testCredentialStore(),
+            scratchpadIO: .init(read: { _ in nil }, write: { _, _ in throw CocoaError(.fileWriteNoPermission) }),
+            documentIO: .init(read: { Data(#"{"mouseBinding":{"buttonNumber":2}}"#.utf8) }),
+            atomicWrite: { _, _ in throw CocoaError(.fileWriteNoPermission) })
+        let admission = CaptureAdmission()
+        let monitor = HotkeyMonitor(store: store, captureAdmission: admission, tapEvents: .otherMouseOnly, buttonState: { _ in .down })
+        monitor.enqueueOnMain = { $0() }
+        monitor.receiveTapStatus(.ready)
+        var refused = 0, edges = 0
+        monitor.onMouseRefused = { refused += 1 }
+        monitor.onMouseEdge = { _ in edges += 1 }
+        let lease = admission.acquire(.meeting)
+        XCTAssertNotNil(lease)
+        XCTAssertFalse(monitor.receiveMouseEvent(button: 2, isDown: true, at: 1))
+        XCTAssertEqual(refused, 1); XCTAssertEqual(edges, 0)
+        XCTAssertFalse(monitor.receiveMouseEvent(button: 3, isDown: true, at: 2)) // not the binding: nothing to report
+        XCTAssertEqual(refused, 1)
     }
     func testTapEventMasksPreserveDefaultAndExcludeKeyboardOnlyWhenRequested() {
         let oldMask = CGEventMask(1 << CGEventType.keyDown.rawValue)

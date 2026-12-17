@@ -62,6 +62,19 @@ final class HUDWittyForwardingTests: XCTestCase {
         XCTAssertEqual(sent, [.state("done", text: nil)])
     }
 
+    func testNoteStatesStayOnThePillWhileWittyDraws() {
+        var delays: [TimeInterval] = []
+        hud.schedule = { delay, _ in delays.append(delay) }
+        hud.show(.noteRecording(elapsed: 64, sources: "Mic"))
+        XCTAssertTrue(panel.isVisible, "Stop lives only on the pill")
+        hud.show(.noteSaved(title: "Standup"))
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(delays, [6])
+        hud.show(.done)
+        XCTAssertFalse(panel.isVisible, "dictation states still go to Witty")
+        XCTAssertEqual(sent, [.state("done", text: nil)])
+    }
+
     func testFailedSendDrawsThePill() {
         hud.sendToWitty = { [unowned self] _ in draws = false } // write failed, link dropped
         hud.show(.transcribing)

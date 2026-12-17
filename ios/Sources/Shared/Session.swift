@@ -17,6 +17,9 @@ enum SharedResult {
 enum SessionPhase: String, Codable { case requested, recording, processing, completed, failed, cancelled, consumed }
 enum SessionCommand: String, Codable { case none, stop, cancel }
 enum DeliveryDestination: String, Codable { case app, keyboard, clipboard, note }
+/// nil is a dictation. A note recording holds the one shared session so the keyboard and dictation are refused
+/// and the lock-screen intents find it; it has no recording expiry (`expires` is distant).
+enum SessionKind: String, Codable { case note }
 struct DictationSession: Identifiable, Codable, Equatable {
     var id = UUID()
     var generation = UUID()
@@ -30,6 +33,7 @@ struct DictationSession: Identifiable, Codable, Equatable {
     var result: String?
     var error: String?
     var acknowledgedAt: Date?
+    var kind: SessionKind?
     var active: Bool { [.requested, .recording, .processing].contains(phase) }
     mutating func expire(now: Date) {
         if now >= expires { phase = .cancelled; result = nil; error = nil; command = .none }
@@ -61,12 +65,16 @@ struct SessionStore {
             return state.session
         }
     }
-    func request(destination: DeliveryDestination, document: UUID? = nil, instance: UUID? = nil) throws -> DictationSession {
+    static let noteRecording = "A note is recording."
+    func request(destination: DeliveryDestination, document: UUID? = nil, instance: UUID? = nil, kind: SessionKind? = nil) throws -> DictationSession {
         try file.transaction { state in
             state.session?.expire(now: Date())
-            guard state.session?.active != true else { throw ParlaError.message("Another dictation is active. Finish or cancel it first.") }
+            if let current = state.session, current.active {
+                throw ParlaError.message(current.kind == .note ? Self.noteRecording : "Another dictation is active. Finish or cancel it first.")
+            }
             var session = DictationSession(); session.destination = destination
-            session.documentID = document; session.keyboardInstance = instance
+            session.documentID = document; session.keyboardInstance = instance; session.kind = kind
+            if kind == .note { session.expires = .distantFuture }
             state.session = session; return session
         }
     }
@@ -104,6 +112,8 @@ struct SessionStore {
     }
     func command(_ command: SessionCommand, id: UUID, generation: UUID) throws {
         try update(id: id, generation: generation) { session in
+            // A note is never thrown away from the lock screen: Cancel saves, as Stop does.
+            if command == .cancel, session.kind == .note { if session.active { session.command = .stop }; return }
             if command == .cancel {
                 session.phase = .cancelled; session.result = nil; session.error = nil; session.command = .cancel; return
             }

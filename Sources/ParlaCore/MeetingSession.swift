@@ -11,7 +11,7 @@ public enum MeetingSession {
     public static let reservation: Int64 = 232_581_440, quota: Int64 = 268_435_456
     /// Proposed B43 policy, pending final product sign-off. All durations are nanoseconds.
     public enum RecordingPolicy {
-        public static let successfulAudioRetention: Int64 = 86_400_000_000_000
+        public static let successfulAudioRetention: Int64 = 604_800_000_000_000 // notes S2: one rule for a note with Keep off
         public static let failedAudioRetention: Int64 = 604_800_000_000_000
         public static let transcriptRetention: Int64 = 2_592_000_000_000_000
     }

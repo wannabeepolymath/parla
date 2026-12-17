@@ -27,6 +27,13 @@ final class WittyLinkStateTests: XCTestCase {
         check(.notice("You're up to date"), "notice", "You're up to date")
     }
 
+    func testNoteStatesStayOnThePill() {
+        XCTAssertNil(linkState(for: .noteRecording(elapsed: 64, sources: "Mic and Zoom")))
+        XCTAssertNil(linkState(for: .noteNotice("Zoom isn't running. Recording your mic only.")))
+        XCTAssertNil(linkState(for: .noteSaved(title: "Standup")))
+        check(.notice("Mic stopped"), "notice", "Mic stopped") // ordinary notices still go to Witty
+    }
+
     func testPreviewTrimmedTo200() {
         let long = String(repeating: "a", count: 150) + String(repeating: "b", count: 200)
         XCTAssertEqual(linkState(for: .preview(long))?.text, String(repeating: "b", count: 200))

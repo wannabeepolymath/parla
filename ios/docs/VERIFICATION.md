@@ -120,6 +120,22 @@ No iOS app or widget crash was observed. Two older desktop Parla reports predate
 - **Keyboard request:** “No automatic app switch or return is promised” and “voice handoff” are developer-oriented descriptions (`Sources/Keyboard/KeyboardViewController.swift`).
 - **Local account/export:** “JSON” and the share preview's raw settings identifiers, including desktop-oriented keys such as `hotkeys` (`Sources/App/SettingsView.swift`, `LibraryStore.swift`). The export format is intentionally JSON, but it is user-visible technical content.
 
+## Notes: long recording device checklist (lane 10)
+
+To be run by a person on a physical iPhone. No result here may be written by an agent. Record the device model, iOS version, Parla build, speech engine and notes route with each run.
+
+Run by: ______  Date: ______  Device and iOS: ______  Build: ______  Engine and notes route: ______
+
+| # | Check | What to record | Result |
+|---|---|---|---|
+| 1 | 60 minutes locked in a pocket. | Battery used (%), device temperature at the end, time from Stop to finished notes. | |
+| 2 | An incoming call at minute 5, declined; then one answered for two minutes. | "Paused by a call" shown and cleared; recording resumes; the gap in the transcript matches the call. | |
+| 3 | AirPods connected mid-recording, then removed. | Recording continues on each input; any gap recorded is real. | |
+| 4 | Another app starts playing audio. Siri is invoked. | What the recording does in each case; whether it resumes. | |
+| 5 | The app is force-quit mid-recording, then reopened. | The note is listed with "Recording stopped when the app was closed."; sealed audio is kept and transcribed. | |
+| 6 | Storage nearly full at start. | Start is refused under 200 MB free, with the message; or stops and saves when space runs out. | |
+| 7 | Stop from the lock screen. | The Live Activity's Stop saves the note; notes follow. | |
+
 ## Not verified
 
 - No models downloaded, hashed at catalog size, loaded or decoded; no CPU inference speed/memory/accuracy assessment.

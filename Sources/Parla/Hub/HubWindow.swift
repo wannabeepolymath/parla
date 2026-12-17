@@ -5,7 +5,7 @@ enum HubPage: String, CaseIterable, Identifiable {
     case general = "General"
     case templates = "Voice Templates"
     case audioImport = "Import Audio"
-    case meetings = "Meetings"
+    case notes = "Notes"
     case microphone = "Microphone Test"
     case cleanup = "AI Cleanup"
     case keys = "Keys"
@@ -24,7 +24,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .templates: return "list.bullet.rectangle"
         case .audioImport: return "square.and.arrow.down"
-        case .meetings: return "person.2"
+        case .notes: return "note.text"
         case .microphone: return "mic"
         case .cleanup: return "wand.and.stars"
         case .keys: return "key"
@@ -51,7 +51,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .general: return "Shortcuts, speech recognition and app behavior"
         case .templates: return "Fill in a form by voice, one field at a time"
         case .audioImport: return "Turn an audio file into text"
-        case .meetings: return "Record your microphone and one app, then transcribe"
+        case .notes: return "Record, then read notes with the words behind them"
         case .microphone: return "Check your microphone, recover from crashes and review diagnostics"
         case .cleanup: return "Fix punctuation and wording after you dictate"
         case .keys: return "API keys for cleanup, shared with Witty when linked"
@@ -69,7 +69,7 @@ enum HubPage: String, CaseIterable, Identifiable {
     static let groups: [(title: String, pages: [HubPage])] = [
         ("", [.general]), // app-wide, so it sits above the groups
         ("Dictation", [.cleanup, .keys, .transforms, .dictionary, .snippets, .profiles]),
-        ("Tools", [.templates, .meetings, .audioImport, .history]),
+        ("Tools", [.templates, .notes, .audioImport, .history]),
         ("Privacy & Help", [.privacy, .safeStart]),
     ]
 }
@@ -90,11 +90,7 @@ final class HubWindowController: NSObject, NSWindowDelegate {
         // onboardingCompleted, and building it against unloaded settings would
         // render the first-run flow for a moment to an existing user.
         self.preparationOnly = preparationOnly
-        // openPage() stops an active capture, so a menu-bar entry during a recording
-        // only brings the window forward; a requested page asks first (HubRootView.go).
-        let recording = MainActor.assumeIsolated { model.meetingPageActive && model.meetingHub?.model.stoppingAvailable == true }
-        if recording {}
-        else if model.meetingPageActive { MainActor.assumeIsolated { model.meetingHub?.openPage() } }
+        if model.meetingPageActive { MainActor.assumeIsolated { model.meetingHub?.openPage() } }
         else if templatesOnly || model.templatesPageActive { model.refreshTemplates() }
         else if audioImportOnly || model.audioImportPageActive { model.refreshAudioImportConfiguration() }
         else if preparationOnly { model.refreshPreparationConfiguration() } else { model.refresh() }
@@ -110,15 +106,6 @@ final class HubWindowController: NSObject, NSWindowDelegate {
         if model.templatesPageActive { model.refreshTemplates() }
         else if model.audioImportPageActive { model.refreshAudioImportConfiguration() }
         else if preparationOnly { model.refreshPreparationConfiguration() } else { model.refresh() }
-    }
-
-    /// Closing the window ends a meeting recording (capture is bound to the page),
-    /// so ask first. Stop and Save closes through the ordinary path below.
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        let recording = MainActor.assumeIsolated { model.meetingPageActive && model.meetingHub?.model.stoppingAvailable == true }
-        guard recording else { return true }
-        model.meetingExitRequest = MeetingExitRequest(leaving: "close this window") { [weak sender] in sender?.close() }
-        return false
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -165,25 +152,6 @@ struct MeetingExitRequest: Identifiable {
     let proceed: () -> Void
 }
 
-/// Asks before an ordinary action ends a meeting recording. Keep Recording is the default.
-struct MeetingStopConfirmation: View {
-    let leaving: String
-    let keep: () -> Void
-    let stop: () -> Void
-    var body: some View {
-        HubSheet(title: "Stop recording this meeting?", width: 420) {
-            Text("To \(leaving), Parla has to stop the recording. Everything recorded so far is saved.")
-                .font(.system(size: 13)).foregroundStyle(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-        } actions: {
-            Button("Stop and Save", action: stop).buttonStyle(HubButtonStyle())
-            Button("Keep Recording", action: keep)
-                .buttonStyle(HubButtonStyle(kind: .primary)).keyboardShortcut(.defaultAction)
-        }
-        .onExitCommand(perform: keep)
-    }
-}
-
 struct HubRootView: View {
     @ObservedObject var model: HubModel
     @State private var page: HubPage = .general
@@ -193,7 +161,7 @@ struct HubRootView: View {
         Group {
             // First run owns the whole window: there is nothing useful to
             // configure until the permissions and the model are in place.
-            if page == .meetings || model.requestedPage == .meetings || page == .templates || model.requestedPage == .templates || model.loadError != nil || (model.settings.onboardingCompleted && !model.practiceRequested) || page == .safeStart || model.requestedPage == .safeStart || page == .history || page == .privacy || page == .microphone || model.requestedPage == .microphone || model.requestedPage == .history || page == .audioImport || model.requestedPage == .audioImport {
+            if page == .notes || model.requestedPage == .notes || page == .templates || model.requestedPage == .templates || model.loadError != nil || (model.settings.onboardingCompleted && !model.practiceRequested) || page == .safeStart || model.requestedPage == .safeStart || page == .history || page == .privacy || page == .microphone || model.requestedPage == .microphone || model.requestedPage == .history || page == .audioImport || model.requestedPage == .audioImport {
                 HStack(spacing: 0) {
                     sidebar
                     content
@@ -204,8 +172,8 @@ struct HubRootView: View {
         }
         .frame(minWidth: 760, minHeight: 480)
         .onChange(of: page) { value in
-            model.meetingPageActive = value == .meetings
-            if value == .meetings { model.meetingHub?.openPage() } else { model.meetingHub?.leavePage() }
+            model.meetingPageActive = value == .notes
+            if value == .notes { model.meetingHub?.openPage() } else { model.meetingHub?.leavePage() }
             if value != .templates { model.leaveTemplates() }
             else { model.templatesPageActive = true; model.refreshTemplates() }
             model.discardAudioImport(); model.audioImportPageActive = value == .audioImport
@@ -215,12 +183,6 @@ struct HubRootView: View {
         .onDisappear { model.meetingHub?.leavePage(); model.leaveTemplates(); model.discardAudioImport(); model.microphoneTestLifecycle(.pageLeave) }
         .onChange(of: model.requestedPage) { requested in
             if let requested { model.requestedPage = nil; go(requested) }
-        }
-        .sheet(item: $model.meetingExitRequest) { request in
-            MeetingStopConfirmation(leaving: request.leaving, keep: { model.meetingExitRequest = nil }, stop: {
-                model.meetingExitRequest = nil
-                DispatchQueue.main.async(execute: request.proceed) // after the sheet is gone
-            })
         }
         .onAppear {
             if let requested = model.requestedPage { page = requested; model.requestedPage = nil }
@@ -254,12 +216,8 @@ struct HubRootView: View {
         return "settings.json"
     }
 
-    /// Every page change goes through here. Leaving Meetings mid-recording asks
-    /// first; Stop and Save then switches pages, which stops and saves as before.
-    private func go(_ target: HubPage) {
-        guard target != page, page == .meetings, model.meetingHub?.model.stoppingAvailable == true else { page = target; return }
-        model.meetingExitRequest = MeetingExitRequest(leaving: "open \(target.title)") { page = target }
-    }
+    /// Every page change goes through here. A note keeps recording on any page or with the window closed.
+    private func go(_ target: HubPage) { page = target }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -317,7 +275,7 @@ struct HubRootView: View {
                 Text(p.title)
                     .foregroundStyle(current ? Theme.accent : Theme.text)
                 Spacer(minLength: 0)
-                if p == .meetings, let controller = model.meetingHub { MeetingRecordingBadge(controller: controller) }
+                if p == .notes, let controller = model.meetingHub { MeetingRecordingBadge(controller: controller) }
                 if p == .general, model.settings.onboardingCompleted, !(model.micGranted && model.axGranted) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11)).foregroundStyle(Theme.warning)
@@ -337,12 +295,12 @@ struct HubRootView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if page == .meetings {
-            if let controller = model.meetingHub { HubMeetingView(controller:controller,openSettings:{ go(.general) },microphone:$model.settings.inputDeviceUID,settingsLocked:model.loadError != nil) }
+        if page == .notes {
+            if let controller = model.meetingHub { HubNotesView(hub:model,controller:controller,openSettings:{ go(.general) }) }
             else {
                 VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
                     HubPageHeader(title: page.title, subtitle: page.subtitle)
-                    HubSection(nil) { EmptyHint(text: "Meetings aren’t available in this version") }
+                    HubSection(nil) { EmptyHint(text: "Notes aren’t available in this version") }
                 }
                 .hubColumn()
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -395,7 +353,7 @@ struct HubRootView: View {
         case .general: GeneralPage(model: model)
         case .templates: HubTemplatesView(model: model, owner: model.templates)
         case .audioImport: HubAudioImportView(model: model, owner: model.audioImport)
-        case .meetings: EmptyView() // dedicated content owns its persistent action rail
+        case .notes: EmptyView() // dedicated content owns its own layout
         case .microphone, .safeStart: TroubleshootingPage(model: model)
         case .cleanup: CleanupPage(model: model)
         case .keys: HubKeysView(model: model)
@@ -409,13 +367,13 @@ struct HubRootView: View {
     }
 }
 
-/// Red dot on the Meetings sidebar item while a meeting is being recorded.
+/// Red dot on the Notes sidebar item while a note is being recorded.
 private struct MeetingRecordingBadge: View {
     @ObservedObject var controller: MeetingHubController
     var body: some View {
         if controller.model.stoppingAvailable {
             Circle().fill(Theme.danger).frame(width: 7, height: 7)
-                .help("Recording a meeting")
+                .help("Recording a note")
                 .accessibilityLabel("Recording")
         }
     }

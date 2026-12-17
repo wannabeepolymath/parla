@@ -16,5 +16,7 @@ public func linkState(for state: HUDState) -> (s: String, text: String?)? {
     case .cancelled: return ("cancelled", nil)
     case .error(let message): return ("error", message)
     case .notice(let message), .progress(let message): return ("notice", message)
+    // Note pills carry Stop and Open, which Witty can't draw, so they stay on Parla's own pill.
+    case .noteRecording, .noteNotice, .noteSaved: return nil
     }
 }

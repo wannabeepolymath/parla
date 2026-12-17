@@ -13,6 +13,13 @@ extension AppDelegate: NSMenuDelegate {
     /// settings status is always current — cheaper than tracking diffs.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        let noteTitle = MainActor.assumeIsolated { noteControls.recording } ? "Stop and save" : "Record a note"
+        let noteItem = NSMenuItem(title: noteTitle, action: #selector(toggleNote), keyEquivalent: "")
+        noteItem.target = self
+        if let chord = store.load().hotkeys.recordNote { // unbound when ⌃⌘R already belonged to another action
+            Self.applyShortcutHint(to: noteItem, title: noteTitle, chord: chord, formatter: hubModel.shortcutLabels.formatter, separator: "  ")
+        }
+        menu.addItem(noteItem)
         let openHubItem = NSMenuItem(title: "Open Parla…", action: #selector(openHub), keyEquivalent: "")
         openHubItem.target = self
         menu.addItem(openHubItem)
@@ -261,8 +268,8 @@ extension AppDelegate: NSMenuDelegate {
     }
 
     private static func applyShortcutHint(to item: NSMenuItem, title: String, chord: KeyChord,
-                                          formatter: ShortcutDisplayFormatter) {
-        item.title = "\(title)    \(formatter.display(chord))"
+                                          formatter: ShortcutDisplayFormatter, separator: String = "    ") {
+        item.title = "\(title)\(separator)\(formatter.display(chord))"
         // A title hint, never a localized character dispatcher. The event tap
         // remains the sole dispatcher for these global physical shortcuts.
         item.keyEquivalent = ""
@@ -274,6 +281,8 @@ extension AppDelegate: NSMenuDelegate {
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return line.count > 40 ? String(line.prefix(40)) + "…" : line
     }
+
+    @objc func toggleNote() { MainActor.assumeIsolated { noteControls.toggle() } }
 
     @objc func pasteLastDictation() {
         guard let best = history.entries.first?.best else { return }

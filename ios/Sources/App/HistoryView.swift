@@ -24,16 +24,7 @@ struct HistoryView: View {
                     metric("\(Int(store.library.transcripts.reduce(0) { $0 + $1.duration } / 60))", "minutes recorded")
                 }.padding(.vertical, 18).background(Color("hexF8F6FF")).clipShape(RoundedRectangle(cornerRadius: 20))
                 HStack { Image(systemName: "magnifyingglass"); TextField("Search history", text: $search) }.padding(14).background(.white).clipShape(RoundedRectangle(cornerRadius: 14))
-                if !coordinator.lastResult.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Latest result · temporary").font(.caption).foregroundStyle(.secondary)
-                        Text(coordinator.lastResult).textSelection(.enabled)
-                        HStack {
-                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = coordinator.lastResult }
-                            Spacer(); ShareLink(item: coordinator.lastResult) { Image(systemName: "square.and.arrow.up") }
-                        }
-                    }.padding(18).background(Color.lavender.opacity(0.4)).clipShape(RoundedRectangle(cornerRadius: 18))
-                }
+                LastResultCard(text: coordinator.lastResult)
                 HStack { Text("History").font(.custom("EBGaramond-Regular", size: 28)); Spacer(); Text("Only on this iPhone").font(.caption).foregroundStyle(.secondary) }
                 if filtered.isEmpty {
                     EmptyCard(icon: "waveform", title: search.isEmpty ? "Think it. Speak it." : "No matches", detail: search.isEmpty ? "Tap the microphone to capture your first dictation. Your history starts with what you say." : "Try another word or phrase.")
@@ -123,4 +114,21 @@ struct TranscriptDetail: View {
         }
     }
     func stopPlayback() { player?.stop(); player = nil; if !coordinator.busy { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } }
+}
+
+/// The temporary result of the latest ordinary dictation, with Copy and Share. Nothing when there is none.
+struct LastResultCard: View {
+    let text: String
+    var body: some View {
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Latest result · temporary").font(.caption).foregroundStyle(.secondary)
+                Text(text).textSelection(.enabled)
+                HStack {
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                    Spacer(); ShareLink(item: text) { Image(systemName: "square.and.arrow.up") }
+                }
+            }.padding(18).background(Color.lavender.opacity(0.4)).clipShape(RoundedRectangle(cornerRadius: 18))
+        }
+    }
 }

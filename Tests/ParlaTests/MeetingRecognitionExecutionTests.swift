@@ -205,3 +205,110 @@ extension MeetingRecognitionExecutionTests {
         XCTAssertEqual(drain.allowed,true);XCTAssertTrue(r.bottom.descriptors.isEmpty)
     }
 }
+
+
+/// Lane 04: Whisper is asked for timed cues; the accepted bytes stay exactly the untimed raw text.
+final class ExecutionLiteralClient: RecognitionClient, @unchecked Sendable {
+    let text: String, cues: [RecognitionSegments.Cue], timing: Bool, languages: RecognitionCapabilities.ModelLanguages
+    private let lock = NSLock(); private var log: [String] = []
+    var calls: [String] { lock.withLock { log } }
+    var capabilities: RecognitionCapabilities { .init(modelLanguages:languages) }
+    init(text: String,cues: [RecognitionSegments.Cue],timing: Bool = true,languages: RecognitionCapabilities.ModelLanguages = .unknown) {
+        self.text = text; self.cues = cues; self.timing = timing; self.languages = languages
+    }
+    func transcribe(_ samples: [Float],initialPrompt: String?,language: String?,shouldAbort: (() -> Bool)?) async -> String? {
+        lock.withLock { log.append("untimed") }; return text
+    }
+    func recognizeTimed(_ samples: [Float],initialPrompt: String?,language: String?,shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
+        lock.withLock { log.append("timed") }
+        guard timing,let segments = try? RecognitionSegments(clock:.whisper191PCM10ms,sourceSampleCount:samples.count,cues:cues) else { return .failed(.unsupportedCapability) }
+        return .completed(.init(text:text,segments:segments))
+    }
+}
+extension MeetingRecognitionExecutionTests {
+    private static let text = "Literal raw text\nkept verbatim."
+    private static let cues = [RecognitionSegments.Cue(text:"Literal raw text",start:0,end:20),RecognitionSegments.Cue(text:"kept verbatim.",start:20,end:50)]
+    /// 8000 frames of 16 kHz mono PCM16 speech-level audio.
+    private static func wav(frames: Int = 8000) -> Data {
+        func le(_ n: Int,_ count: Int) -> Data { Data((0..<count).map { UInt8(truncatingIfNeeded:n >> ($0*8)) }) }
+        var bytes = Data("RIFF".utf8) + le(36+frames*2,4) + Data("WAVEfmt ".utf8) + le(16,4) + le(1,2) + le(1,2)
+        bytes += le(16_000,4) + le(32_000,4) + le(2,2) + le(16,2) + Data("data".utf8) + le(frames*2,4)
+        for i in 0..<frames { bytes += le(i % 2 == 0 ? 8192 : -8192,2) }
+        return bytes
+    }
+    @MainActor private func execute(_ settings: Settings,_ client: ExecutionLiteralClient) async throws -> (bytes: Data,segments: RecognitionSegments?) {
+        try await execute(settings) { request,_ in
+            if request.selection.engine == .whisper { return try RecognitionHandle(request:request,load:{_ in client}) }
+            let identity = RecognitionIdentity(engine:request.selection.engine,selection:request.selection,artifact:.systemAssetsRevisionUnknown,generation:nil,runtime:nil,unknownRevisionScope:UUID())
+            return RecognitionHandle(owner:RecognitionResident(request:request,identity:identity,instance:UUID(),client:client),capture:UUID())
+        }
+    }
+    @MainActor private func execute(_ settings: Settings,load: @escaping (RecognitionRequest,PendingOperation) async throws -> RecognitionHandle) async throws -> (bytes: Data,segments: RecognitionSegments?) {
+        let r = try MeetingHubRig(); defer { r.release() }
+        r.settings.current = settings
+        let request = RecognitionRequest(settings:settings)
+        let context = MeetingRecognitionExecution.Context(session:UUID(),chunk:UUID(),generation:1,intent:UUID(),configuration:.init(settings),selectionEpoch:UUID(),preparationEpoch:nil,authority:.init(),authorize:{true})
+        let job = MeetingRecognitionExecution.Job(bytes:Self.wav(),context:context,requested:try MeetingRecognitionExecution.requestedProvenance(request:request,id:UUID(),generation:1),diagnostics:DiagnosticStore())
+        await MeetingRecognitionExecution.execute(job,settings:r.store,enter:{},load:{ try await load($0,job.operation) })
+        job.operation.finish()
+        return (try job.take().get().0,job.segments)
+    }
+    @MainActor func testWhisperRequestsTimedAndKeepsRawBytesIdentical() async throws {
+        var settings = HubSavedSettings().current; settings.recognitionEngine = .whisper
+        let client = ExecutionLiteralClient(text:Self.text,cues:Self.cues)
+        let timed = try await execute(settings,client)
+        XCTAssertEqual(client.calls,["timed"])
+        XCTAssertEqual(timed.segments?.cues,Self.cues)
+        // The untimed call the meeting path made before lane 04, on the same audio and client.
+        let untimed = try await FileRecognitionBatch.runResult(request:.init(settings:settings),operation:PendingOperation(name:"untimed reference"),
+            samples:{ try ImportedAudio.decode(Self.wav(),canceled:{false}).samples },validate:{},active:{true},authorize:{true},rawOnly:true,timed:false,
+            load:{ try RecognitionHandle(request:$0,load:{_ in client}) })
+        XCTAssertEqual(timed.bytes,Data(untimed.raw.utf8)); XCTAssertEqual(timed.bytes,Data(Self.text.utf8))
+    }
+    @MainActor func testAppleSpeechRequestsUntimedAndReturnsNoCues() async throws {
+        var settings = HubSavedSettings().current; settings.recognitionEngine = .appleSpeech; settings.appleSpeechLocale = "en-US"
+        let client = ExecutionLiteralClient(text:Self.text,cues:Self.cues)
+        let result = try await execute(settings,client)
+        XCTAssertEqual(client.calls,["untimed"]); XCTAssertNil(result.segments)
+        XCTAssertEqual(result.bytes,Data(Self.text.utf8))
+    }
+    /// A multilingual Whisper model with no pinned language can't time a file. It is asked for the untimed pass
+    /// up front, never a timed one first; the chunk still gets its text.
+    @MainActor func testWhisperWithoutTimingFallsBackToOneUntimedPass() async throws {
+        var settings = HubSavedSettings().current; settings.recognitionEngine = .whisper; settings.language = nil
+        let client = ExecutionLiteralClient(text:Self.text,cues:Self.cues,timing:false,languages:.multilingual)
+        let result = try await execute(settings,client)
+        XCTAssertEqual(client.calls,["untimed"]); XCTAssertNil(result.segments)
+        XCTAssertEqual(result.bytes,Data(Self.text.utf8))
+    }
+    /// Fix round 1: under Safe Start a refused first request refuses every later request on that handle, so the
+    /// untimed pass must be the first request. Real preparation owner, factory and Whisper adapter; fake C calls.
+    @MainActor func testMultilingualWhisperUnderSafeStartGetsUntimedTextOnItsFirstRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("parla-prep-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer { try? FileManager.default.removeItem(at:root) }
+        let consent = UUID(), selection = UUID(), build = PreparationBuild(app:UUID(),native:UUID(),architecture:"arm64")
+        let core = RecognitionPreparation(storage:{ try PrivatePreparationStorage(root:root.appendingPathComponent("health")) },build:{ build })
+        try core.prepareConsent(consent); core.configure(enabled:true,consent:consent,selection:selection)
+        let line = strdup("Literal raw text")!; defer { free(line) }
+        let calls = NSLock(); var timedFlags: [Bool] = []
+        var api = WhisperCContext.API(); api.multilingual = true
+        api.knowsLanguage = { $0 == "en" }; api.spokenLanguage = { "en" }
+        api.full = { params,_,_ in calls.withLock { timedFlags.append(!params.no_timestamps) }; return 0 }
+        api.count = { 1 }; api.text = { _ in UnsafePointer(line) }; api.start = { _ in 0 }; api.end = { _ in 50 }
+        var factory = RecognitionFactory(native:{ _,_ in WhisperCContext(api:api) },runtime:{ .init(nativeVersion:"fake",buildScope:"lane04") },
+            metadata:{ _ in nil },admit:{ _,_ in })
+        factory.directory = URL(fileURLWithPath:"/owned"); factory.preparation = core
+        let model = try XCTUnwrap(ModelCatalog.multilingualEquivalent(for: ModelCatalog.default.filename))
+        factory.metadata = { _ in .init(bytes:model.bytes,modified:7,fileNumber:4) }
+        factory.guardedNative = { _,_,permit in try permit.nativeEntry { WhisperCContext(api:api) } }
+        var settings = HubSavedSettings().current; settings.recognitionEngine = .whisper; settings.language = nil
+        settings.whisperModelPath = "/owned/" + model.filename
+        settings.nativePreparationSafeStartEnabled = true; settings.nativePreparationConsent = consent
+        let result = try await execute(settings) { request,operation in
+            try await factory.acquire(request:request,operation:operation,selectionEpoch:selection,preparationEpoch:core.admissionEpoch)
+        }
+        XCTAssertEqual(String(data:result.bytes,encoding:.utf8),"Literal raw text"); XCTAssertNil(result.segments)
+        XCTAssertFalse(calls.withLock { timedFlags }.isEmpty); XCTAssertFalse(calls.withLock { timedFlags }.contains(true), "no timed native call")
+    }
+}

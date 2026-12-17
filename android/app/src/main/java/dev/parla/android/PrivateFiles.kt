@@ -57,6 +57,12 @@ internal class PrivateFiles(val root: File) {
         val b = ByteBuffer.allocate(c.size().toInt()); while(b.hasRemaining()) require(c.read(b) >= 0); b.array()
     }
     fun syncDirectory() = syncDirectory(root)
+    /** A private subfolder whose entry is durable here before anything inside it is listed elsewhere. */
+    fun directory(name: String): File = file(name).also {
+        if (!Files.isDirectory(it.toPath(), NOFOLLOW_LINKS)) {
+            Files.createDirectory(it.toPath(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))); syncDirectory()
+        }
+    }
     fun publish(temp: File, destination: File) {
         attributes(temp,Long.MAX_VALUE)
         if(exists(destination)) attributes(destination,Long.MAX_VALUE)

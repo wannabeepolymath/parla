@@ -1,0 +1,360 @@
+import Foundation
+import XCTest
+@testable import Parla
+@testable import ParlaCore
+
+final class HubNotesModelTests: XCTestCase {
+    /// Lane 07 audio read, owner side: a page change while a chunk is being read cannot fail the store.
+    /// (Named in the lane under MeetingSessionStoreTests; the owner lives in the app target, so it is tested here.)
+    @MainActor func testAuthorizationRevokedDuringSourceReadDoesNotFailStore() async throws {
+        let r = MeetingSequenceRig()
+        guard await hubComplete({ do { try await r.seed(1) } catch { XCTFail("seed failed: \(error)") } }) else { return }
+        final class Page: @unchecked Sendable { let lock = NSLock(); var open = true; var value: Bool { lock.withLock { open } } }
+        let page = Page(), chunk = r.ids[0]
+        r.bottom.observe = { operation,name in
+            if operation == "read-open",name?.hasSuffix(".source.wav") == true { page.lock.withLock { page.open = false } }
+        }
+        guard await hubComplete({
+            do { _ = try await r.owner.readSource(chunk:chunk,authorized:{ page.value }); XCTFail("a read whose page closed is discarded") } catch {}
+        }) else { return }
+        r.bottom.observe = nil
+        XCTAssertNotEqual(r.owner.state,.unavailable)
+        guard await hubComplete({
+            do { let bytes = try await r.owner.readSource(chunk:chunk,authorized:{true}); XCTAssertEqual(bytes.prefix(4),Data("RIFF".utf8)); XCTAssertEqual(bytes.count,16_044) }
+            catch { XCTFail("the store failed after a revoked read: \(error)") }
+        }) else { return }
+        guard await hubComplete({ do { try await r.detach() } catch { XCTFail("detach failed") } }) else { return }
+    }
+
+}
+
+/// Lane 07: the Notes page model.
+extension HubNotesModelTests {
+    private static let utc: Calendar = { var c = Calendar(identifier:.gregorian); c.timeZone = TimeZone(identifier:"UTC")!; return c }()
+    /// Saturday 28 Nov 2026, 18:00 UTC.
+    private static let now = Date(timeIntervalSince1970:1_795_888_800)
+    private static func ns(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970) * 1_000_000_000 }
+    private static func at(_ hoursBefore: Double) -> Int64 { ns(now.addingTimeInterval(-hoursBefore * 3600)) }
+    private static func note(_ created: Int64, title: String = "A note", status: NoteRecord.Status = .ready, continues: UUID? = nil) -> NoteRecord {
+        NoteRecord(id:UUID(),created:created,sources:[.init(label:"Microphone",kind:"microphone")],status:status,route:"onDevice",
+                   audioKept:true,title:title,durationMs:2_520_000,continues:continues)
+    }
+    private static let chunkA = UUID(), chunkB = UUID()
+    private static let lines: [NoteTranscript.Line] = [
+        .init(id:1,track:1,start:724_000,end:728_000,text:"If legal signs off by Thursday, we can go live on Friday, and the whole team agreed that this is the plan for the launch.",audio:chunkA.uuidString,offset:4_000),
+        .init(id:2,track:0,start:731_000,end:735_000,text:"Okay, Friday then, as long as legal is fine with it, and I will tell the support team about the new date today.",audio:chunkA.uuidString,offset:11_000),
+        .init(id:3,track:0,start:750_000,end:752_000,text:"Next chunk words about the quote.",audio:chunkB.uuidString,offset:0),
+    ]
+    private static let transcript = NoteTranscript(lines:lines,gaps:[],approximate:true,speakers:["You","Others"])
+    private static let decision = NoteDocument.Item(type:"point",text:"Launch moves to Friday",owner:nil,due:nil,lines:[2,1,3])
+    private static let task = NoteDocument.Item(type:"task",text:"Tell the support team",owner:"You",due:nil,lines:[2])
+    private static func doc(_ kind: String = "meeting", title: String = "Pricing call", items: [NoteDocument.Item] = [decision],
+                            actions: [NoteDocument.Item] = [task], incomplete: [NoteDocument.MissingWindow] = []) -> NoteDocument {
+        NoteDocument(kind:kind,title:title,sections:[.init(id:"decisions",items:items),.init(id:"actions",items:actions)],route:"onDevice",
+                     model:"Test model",generatedAt:0,dropped:0,incompleteWindows:incomplete)
+    }
+    private static func reply(_ kind: String, _ section: String, _ type: String, _ text: String, title: String = "Switched") -> Result<String,Error> {
+        .success(#"{"kind":"\#(kind)","title":"\#(title)","sections":[{"id":"\#(section)","items":[{"type":"\#(type)","text":"\#(text)","lines":[1]}]}]}"#)
+    }
+    /// A sealed chunk with no text: what a failed recognition leaves in the store.
+    private static func chunk(start ms: UInt64, track: Int = 0, stage: MeetingSession.Stage = .sealed, removed: Bool = false) -> MeetingSessionStore.ChunkMetadata {
+        .init(id:UUID(),generation:1,source:UUID(),sourceGeneration:1,track:track,sequence:0,canonicalStart:ms * 16,frames:480_000,
+              audioRemoved:removed,stage:stage,accepted:nil,lastAttempt:nil)
+    }
+    private final class Saved { var source = NotesSource.microphone; var copies: [String] = [] }
+    @MainActor private func page(_ r: MeetingHubRig,_ saved: Saved = Saved(),select id: UUID? = nil) async -> HubNotesModel {
+        let model = HubNotesModel(controller:r.controller,savedSource:{ saved.source },saveSource:{ saved.source = $0 },
+                                  settings:{ r.settings.current },startRecording:{},stopRecording:{},copy:{ saved.copies.append($0) })
+        model.now = { Self.now }; model.calendar = Self.utc
+        await model.settled()
+        if let id { model.selected = id; await model.settled() }
+        return model
+    }
+    @MainActor private func seed(_ r: MeetingHubRig,_ record: NoteRecord = note(at(3)),document: NoteDocument? = doc(),
+                                 transcript: NoteTranscript? = transcript) throws -> UUID {
+        try r.library.create(record)
+        if let transcript { try r.library.writeTranscript(record.id,JSONEncoder().encode(transcript)) }
+        if let document { try r.library.writeNotes(record.id,JSONEncoder().encode(document),keepPrevious:false) }
+        return record.id
+    }
+    @MainActor private func notesRig(_ replies: [Result<String,Error>],automatic: Bool = false) throws -> (MeetingHubRig,HubNoteModelFake) {
+        let r = try MeetingHubRig(automaticProcessing:automatic), fake = HubNoteModelFake(replies)
+        var s = r.settings.current; s.notesRoute = "onDevice"; r.settings.current = s
+        r.controller.noteModel = { _ in (model:{ try await fake.model($0,$1) },name:"Test model",windowBytes:NoteGenerator.onDeviceWindowBytes) }
+        return (r,fake)
+    }
+    @MainActor private func until(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<400 { if condition() { return true }; try? await Task.sleep(nanoseconds:10_000_000) }
+        XCTFail("condition not reached in four seconds"); return false
+    }
+    @MainActor private func document(_ r: MeetingHubRig,_ id: UUID) throws -> NoteDocument? {
+        try r.library.readNotes(id).map { try JSONDecoder().decode(NoteDocument.self,from:$0) }
+    }
+
+    func testGroupsByDayNewestFirst() {
+        let today = Self.note(Self.at(3)), earlier = Self.note(Self.at(5)), yesterday = Self.note(Self.at(28))
+        let wednesday = Self.note(Self.at(72)), october = Self.note(Self.ns(Date(timeIntervalSince1970:1_792_515_600))) // 20 Oct 2026
+        let groups = MainActor.assumeIsolated {
+            HubNotesModel.groups([today,earlier,yesterday,wednesday,october],now:Self.now,calendar:Self.utc)
+        }
+        XCTAssertEqual(groups.map(\.title),["Today","Yesterday","Wednesday","20 Oct"])
+        XCTAssertEqual(groups.map { $0.rows.map(\.id) },[[today.id,earlier.id],[yesterday.id],[wednesday.id],[october.id]])
+        XCTAssertEqual(groups[0].rows[0].time,"3:00 PM"); XCTAssertEqual(groups[0].rows[0].length,"42 min")
+    }
+    func testPartsOfLongRecordingStayTogether() {
+        let first = Self.note(Self.at(4),title:"Board meeting"), other = Self.note(Self.at(3.5),title:"Standup")
+        let second = Self.note(Self.at(3),title:"Board meeting",continues:first.id), third = Self.note(Self.at(2),title:"",continues:second.id)
+        let rows = MainActor.assumeIsolated {
+            HubNotesModel.groups([third,second,other,first],now:Self.now,calendar:Self.utc).flatMap(\.rows)
+        }
+        XCTAssertEqual(rows.map(\.id),[other.id,first.id,second.id,third.id])
+        XCTAssertEqual(rows.map(\.title),["Standup","Board meeting","Part 2","Part 3"]); XCTAssertEqual(rows.map(\.part),[nil,nil,2,3])
+    }
+    func testStatusTextForEachStatus() {
+        var failed = Self.note(0,status:.failed); failed.failure = "Notes couldn't be written."
+        let texts = MainActor.assumeIsolated {
+            [Self.note(0,status:.recording),Self.note(0,status:.saved),Self.note(0,status:.transcribing),Self.note(0,status:.writing),failed,Self.note(0)]
+                .map(HubNotesModel.status)
+        }
+        XCTAssertEqual(texts,["Recording","Waiting","Transcribing","Writing notes","Notes couldn't be written.",nil])
+        let row = MainActor.assumeIsolated { HubNotesModel.groups([Self.note(Self.at(1),status:.recording)],now:Self.now,calendar:Self.utc)[0].rows[0] }
+        XCTAssertTrue(row.recording); XCTAssertEqual(row.status,"Recording")
+    }
+    func testProofResolvesItemToLinesChunkAndOffset() throws {
+        let proof = try XCTUnwrap(MainActor.assumeIsolated { HubNotesModel.proof(Self.decision,in:Self.transcript,durationMs:1_000_000) })
+        XCTAssertEqual(proof.lines.map(\.id),[1,2,3]); XCTAssertEqual(proof.audio,Self.chunkA.uuidString)
+        XCTAssertEqual(proof.from,4_000); XCTAssertEqual(proof.to,15_000, "to the end of the last cited line in the first line's chunk")
+        XCTAssertEqual(proof.position.lowerBound,0.724,accuracy:0.0001); XCTAssertEqual(proof.position.upperBound,0.735,accuracy:0.0001)
+        let missing = NoteDocument.Item(type:"point",text:"x",owner:nil,due:nil,lines:[1,9])
+        XCTAssertNil(MainActor.assumeIsolated { HubNotesModel.proof(missing,in:Self.transcript,durationMs:1_000_000) }, "no proof, no line")
+    }
+    func testBannerOrderAndText() {
+        func banners(_ note: NoteRecord = Self.note(0),transcript: NoteTranscript? = Self.transcript,document: NoteDocument? = Self.doc(),
+                     unknown: Bool = false,gone: Bool = false,route: String = "onDevice") -> [String] {
+            MainActor.assumeIsolated {
+                HubNotesModel.banners(note,transcript:transcript,document:document,unknownCoverage:unknown,audioGone:gone,route:route).map { banner in
+                    banner.detail.map { "\(banner.title) \($0)" } ?? banner.title
+                }
+            }
+        }
+        func gapped(_ gaps: [NoteTranscript.Gap]) -> NoteTranscript { .init(lines:Self.lines,gaps:gaps,approximate:true,speakers:["You","Others"]) }
+        XCTAssertEqual(banners(),[])
+        XCTAssertEqual(banners(transcript:gapped([.init(track:1,start:842_000,end:880_000)])),
+                       ["Not captured, 14:02 to 14:40. The other side's audio stopped and came back."])
+        XCTAssertEqual(banners(transcript:gapped([.init(track:0,start:842_000,end:880_000)])),
+                       ["Not captured, 14:02 to 14:40. Your microphone stopped and came back."])
+        XCTAssertEqual(banners(transcript:gapped([.init(track:0,start:842_000,end:nil)])),["Part of this recording may be missing."])
+        XCTAssertEqual(banners(unknown:true),["Part of this recording may be missing."])
+        XCTAssertEqual(banners(document:Self.doc(incomplete:[.init(start:720_000,end:1_080_000)])),["Notes are missing for 12:00 to 18:00."])
+        XCTAssertEqual(banners(gone:true),["Audio is no longer kept. The words are still here."])
+        XCTAssertEqual(banners(document:nil,route:"off"),["Notes are off. Turn on notes in Settings to get a summary."])
+        XCTAssertEqual(banners(transcript:.init(lines:[],gaps:[],approximate:true,speakers:[]),document:nil),["Nothing was heard in this recording."])
+        XCTAssertEqual(banners(transcript:gapped([.init(track:1,start:842_000,end:880_000),.init(track:0,start:900_000,end:nil)]),
+                               document:Self.doc(incomplete:[.init(start:720_000,end:1_080_000)]),gone:true),
+                       ["Not captured, 14:02 to 14:40. The other side's audio stopped and came back.","Part of this recording may be missing.",
+                        "Notes are missing for 12:00 to 18:00.","Audio is no longer kept. The words are still here."])
+        XCTAssertEqual(banners(Self.note(0,status:.writing),gone:true),[], "a note still being processed shows its row status instead")
+    }
+    @MainActor func testPlayKeepAndDeleteWaitWhileBusy() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        XCTAssertTrue(model.canPlay); XCTAssertTrue(model.canKeep); XCTAssertTrue(model.canDelete); XCTAssertNil(model.storeWait)
+        _ = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await hubComplete({ await r.controller.drainActions() }),await hubEntered([r.engine.started]) else { return }
+        model.selected = id; await model.settled()
+        XCTAssertFalse(model.canPlay); XCTAssertFalse(model.canKeep); XCTAssertFalse(model.canDelete)
+        XCTAssertEqual(model.storeWait,"Available when the current note finishes.")
+        model.delete(); XCTAssertNoThrow(try r.library.load(id), "Delete waits")
+        r.controller.stopNote(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertTrue(model.canPlay); XCTAssertNil(model.storeWait)
+    }
+    @MainActor func testKindSwitchAllowedWhileBusy() async throws {
+        let (r,fake) = try notesRig([Self.reply("lecture","ideas","point","Raft elects one leader")]); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        _ = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await hubComplete({ await r.controller.drainActions() }),await hubEntered([r.engine.started]) else { return }
+        XCTAssertTrue(r.controller.busy); XCTAssertTrue(model.canSwitchKind)
+        model.switchKind("lecture"); guard await until({ !model.switchingKind }) else { return }; await model.settled()
+        XCTAssertEqual(fake.calls,1); XCTAssertEqual(try r.library.load(id).kind,"lecture"); XCTAssertEqual(try r.library.load(id).kindChosen,"lecture")
+        XCTAssertEqual(model.document?.kind,"lecture"); XCTAssertTrue(model.hasPrevious)
+        r.controller.stopNote(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+    }
+    @MainActor func testSourceMenuListsRunningAppsAndRemembersChoice() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        r.controller.discoverApplications = { [hubApplicationSnapshot(bundle:"us.zoom.xos",label:"Zoom"),hubApplicationSnapshot(bundle:"com.tinyspeck.slackmacgap",label:"Slack")] }
+        let saved = Saved(), model = await page(r,saved)
+        model.refreshApplications()
+        XCTAssertEqual(model.sourceOptions.map(\.label),["Mic only","Mic and Zoom","Mic and Slack"]); XCTAssertEqual(model.sourceLabel,"Mic only")
+        let zoom = try XCTUnwrap(model.applications.first)
+        model.chooseSource(zoom.bundleID)
+        XCTAssertEqual(saved.source,.application(bundleID:zoom.bundleID,label:"Zoom")); let reopened = await page(r,saved); XCTAssertEqual(reopened.sourceLabel,"Mic and Zoom")
+        model.chooseSource(""); XCTAssertEqual(saved.source,.microphone)
+    }
+    func testRetryTableRows() {
+        var failedTranscript = Self.note(0,status:.failed); failedTranscript.failedStep = "transcript"
+        var failedNotes = Self.note(0,status:.failed); failedNotes.failedStep = "notes"
+        var expired = Self.note(0,status:.failed); expired.failure = "This recording expired before Parla could reopen it."
+        let gaps = NoteTranscript(lines:Self.lines,gaps:[.init(track:0,start:0,end:30_000)],approximate:true,speakers:[])
+        let step = { (n: NoteRecord,t: NoteTranscript?,d: NoteDocument?) in
+            MainActor.assumeIsolated { MeetingHubController.retryStep(n,transcript:t,document:d,chunks:[Self.chunk(start:0)]) }
+        }
+        XCTAssertEqual(step(failedTranscript,nil,nil),.saved, "transcribe the chunks without a result, then notes")
+        XCTAssertEqual(step(failedNotes,Self.transcript,nil),.writing, "notes again from the existing transcript")
+        XCTAssertEqual(step(Self.note(0),gaps,Self.doc()),.saved, "a ready note with gaps from failed chunks")
+        XCTAssertEqual(step(Self.note(0),Self.transcript,Self.doc(incomplete:[.init(start:0,end:1)])),.writing, "incomplete windows: all notes again")
+        XCTAssertNil(step(Self.note(0),Self.transcript,Self.doc())); XCTAssertNil(step(expired,nil,nil)); XCTAssertNil(step(Self.note(0,status:.writing),nil,nil))
+        // Row 3 needs a chunk the note's store can transcribe again; otherwise the next row applies. Not checked yet
+        // (nil): the gap is offered, and `retryNote` opens the note's store to check.
+        let rowThree = { (chunks: [MeetingSessionStore.ChunkMetadata]?) in
+            MainActor.assumeIsolated { MeetingHubController.retryStep(Self.note(0),transcript:gaps,document:Self.doc(incomplete:[.init(start:0,end:1)]),chunks:chunks) }
+        }
+        XCTAssertEqual(rowThree([Self.chunk(start:0)]),.saved)
+        XCTAssertEqual(rowThree(nil),.saved, "not checked yet: offered whatever store is open")
+        XCTAssertEqual(rowThree([]),.writing, "the note's store has no chunk for it")
+        XCTAssertEqual(rowThree([Self.chunk(start:0,stage:.interrupted)]),.writing, "a capture loss")
+        XCTAssertEqual(rowThree([Self.chunk(start:0,removed:true)]),.writing, "audio removed")
+        XCTAssertEqual(rowThree([Self.chunk(start:0,track:1)]),.writing, "another track's chunk")
+        XCTAssertEqual(rowThree([Self.chunk(start:30_000)]),.writing, "another span")
+        let banners = MainActor.assumeIsolated {
+            HubNotesModel.banners(failedNotes,transcript:Self.transcript,document:nil,unknownCoverage:false,audioGone:false,route:"onDevice")
+        }
+        XCTAssertEqual(banners.first,.init(title:"This note couldn't be finished.",detail:nil,retry:true))
+    }
+    /// A gap's Retry does not depend on which store is open: offered with the note's store closed while its audio
+    /// exists, never once the audio is gone.
+    func testGapRetryOfferedWithStoreClosedWhileAudioExists() {
+        let gapped = NoteTranscript(lines:Self.lines,gaps:[.init(track:0,start:0,end:30_000)],approximate:true,speakers:[])
+        let retries = { (gone: Bool) in
+            MainActor.assumeIsolated {
+                HubNotesModel.banners(Self.note(0),transcript:gapped,document:Self.doc(),unknownCoverage:false,audioGone:gone,route:"onDevice",chunks:nil).map(\.retry)
+            }
+        }
+        XCTAssertEqual(retries(false),[true]); XCTAssertEqual(retries(true),[false,false], "the gap, then audio no longer kept")
+    }
+    /// Copy and Export wait until the selected note's read finishes, so they never leave out its notes or transcript.
+    @MainActor func testCopyAndExportWaitForTheSelectedNotesRead() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let first = try seed(r,Self.note(Self.at(2),title:"First")), second = try seed(r,Self.note(Self.at(1),title:"Second"))
+        let saved = Saved(), model = await page(r,saved,select:first)
+        XCTAssertTrue(model.canExport)
+        model.selected = second
+        XCTAssertEqual(model.note?.title,"Second"); XCTAssertNil(model.document)
+        XCTAssertFalse(model.canExport); XCTAssertNil(model.markdown); model.copy(); XCTAssertEqual(saved.copies,[])
+        await model.settled()
+        XCTAssertTrue(model.canExport); model.copy()
+        XCTAssertEqual(saved.copies.count,1); XCTAssertTrue(saved.copies[0].contains("Launch moves to Friday"))
+        XCTAssertTrue(try XCTUnwrap(model.markdown).contains("## Transcript"))
+    }
+    /// macOS 13: Return or Enter opens the focused item, Space plays it; never while typing or with a modifier.
+    func testItemKeysOnMacOS13() {
+        XCTAssertEqual(HubNotesView.itemKey(36,[],typing:false),.open); XCTAssertEqual(HubNotesView.itemKey(76,[],typing:false),.open)
+        XCTAssertEqual(HubNotesView.itemKey(49,[],typing:false),.play)
+        XCTAssertNil(HubNotesView.itemKey(49,[],typing:true), "Search and Rename keep their Space")
+        XCTAssertNil(HubNotesView.itemKey(36,[],typing:true), "Rename keeps its Return")
+        XCTAssertNil(HubNotesView.itemKey(49,[.command],typing:false)); XCTAssertNil(HubNotesView.itemKey(36,[.shift],typing:false))
+        XCTAssertNil(HubNotesView.itemKey(0,[],typing:false), "other keys pass through")
+        XCTAssertEqual(HubNotesView.itemKey(49,[.numericPad,.capsLock],typing:false),.play)
+    }
+    @MainActor func testRetryDoesNotReplacePreviousNotes() async throws {
+        let (r,_) = try notesRig([Self.reply("lecture","ideas","point","Second"),Self.reply("lecture","ideas","point","Third")],automatic:true)
+        defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        try await r.controller.regenerateNote(id,kind:"lecture")
+        try r.library.update(id) { $0.status = .failed; $0.failedStep = "notes" }
+        model.reload(); await model.settled(); model.retry(); await model.settled(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Third")
+        model.reload(); await model.settled(); XCTAssertTrue(model.hasPrevious); model.restorePrevious(); await model.settled()
+        XCTAssertEqual(try document(r,id),Self.doc(), "the kept file is still the notes from before the kind switch")
+        XCTAssertFalse(model.hasPrevious, "Restore previous is single-use"); XCTAssertFalse(try r.library.hasPreviousNotes(id))
+        XCTAssertEqual(model.document,Self.doc())
+    }
+    /// Lane 06 step 2: the choice is saved before generating, so a Retry after a failed switch writes that kind, and
+    /// Auto clears it.
+    @MainActor func testFailedKindSwitchChoiceIsUsedByRetry() async throws {
+        let failed = Array(repeating:Result<String,Error>.failure(CredentialFailure("offline")),count:6)
+        // A meeting reply with a lecture section: only `fixedKind: "lecture"` keeps it.
+        let (r,fake) = try notesRig(failed + [Self.reply("meeting","ideas","point","Raft elects one leader")],automatic:true); defer { r.release() }
+        var record = Self.note(Self.at(3),status:.failed); record.failedStep = "notes"; record.kindChosen = "meeting"
+        let id = try seed(r,record,document:nil), model = await page(r,select:id)
+        for kind in ["lecture",nil,"lecture"] {
+            model.switchKind(kind); guard await until({ !model.switchingKind }) else { return }; await model.settled()
+            XCTAssertEqual(try r.library.load(id).kindChosen,kind); XCTAssertNil(try document(r,id), "the notes files are untouched")
+        }
+        XCTAssertEqual(fake.calls,6)
+        model.retry(); await model.settled(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(try document(r,id)?.kind,"lecture"); XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Raft elects one leader")
+        XCTAssertEqual(try r.library.load(id).status,.ready); XCTAssertEqual(try r.library.load(id).kindChosen,"lecture")
+    }
+    /// The store's unknown coverage stays with the note: shown after the store is closed (a restart), and with
+    /// another note's store open.
+    @MainActor func testUnknownCoverageBannerSurvivesStoreClosing() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        var s = r.settings.current; s.notesRoute = "off"; r.settings.current = s
+        r.controller.openPage(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        r.controller.startConsentedRecording(); guard await hubComplete({ await r.controller.drainActions() }),await hubEntered([r.engine.started]) else { return }
+        r.engine.emit([Float](repeating:0.5,count:8000)); r.engine.changeRoute()
+        guard await hubModel(r.controller,{ $0.state == .stopped && $0.metadata?.unknownCoverage == true }),
+              await hubComplete({ await r.controller.drainActions() }) else { return }
+        let id = try XCTUnwrap(r.library.list().notes.first?.id)
+        XCTAssertEqual(try r.library.load(id).status,.ready)
+        r.controller.reserveShutdown(); let drained = await r.controller.drainRestart(); XCTAssertTrue(drained)
+        let next = try MeetingHubRig(notes:r.notes); defer { next.release() }
+        var t = next.settings.current; t.notesRoute = "off"; next.settings.current = t
+        let model = await page(next,select:id)
+        XCTAssertNil(next.controller.loadedNote)
+        XCTAssertEqual(model.banners.map(\.title),[HubNotesModel.unknownSource,"Notes are off. Turn on notes in Settings to get a summary."])
+    }
+    /// A slow read for an earlier selection never replaces the current note.
+    @MainActor func testOnlyTheLatestSelectionIsShown() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let first = try seed(r,Self.note(Self.at(2),title:"First"),document:Self.doc(title:"First"))
+        let second = try seed(r,Self.note(Self.at(1),title:"Second"),document:Self.doc("lecture",title:"Second"))
+        let model = await page(r)
+        model.selected = first; model.selected = second; model.reload(); model.selected = first; model.selected = second
+        await model.settled()
+        XCTAssertEqual(model.selected,second); XCTAssertEqual(model.document?.kind,"lecture"); XCTAssertEqual(model.note?.title,"Second")
+    }
+    @MainActor func testKindSwitchKeepsOldNotesOnFailure() async throws {
+        let (r,_) = try notesRig([.failure(CredentialFailure("offline"))]); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        model.switchKind("lecture"); guard await until({ !model.switchingKind }) else { return }; await model.settled()
+        XCTAssertEqual(model.message,"Notes couldn't be written. The previous notes are kept.")
+        XCTAssertEqual(model.document,Self.doc()); XCTAssertFalse(model.hasPrevious)
+        let record = try r.library.load(id); XCTAssertEqual(record.status,.ready)
+        XCTAssertEqual(record.kindChosen,"lecture", "the choice is saved before generating, so it survives the failure")
+    }
+    @MainActor func testTickingTaskPersistsAndSurvivesReloadWhenItemIdUnchanged() async throws {
+        let (r,_) = try notesRig([Self.reply("meeting","actions","task","Tell the support team"),Self.reply("meeting","actions","task","Email the support team")])
+        defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        model.toggle(Self.task); await model.settled(); XCTAssertTrue(model.isChecked(Self.task))
+        let reopened = await page(r,select:id); XCTAssertTrue(reopened.isChecked(Self.task), "stored in note.json")
+        try await r.controller.regenerateNote(id,kind:"meeting"); reopened.reload(); await reopened.settled()
+        XCTAssertTrue(reopened.isChecked(try XCTUnwrap(reopened.document?.sections.first?.items.first)), "same type and text, same id")
+        try await r.controller.regenerateNote(id,kind:"meeting"); reopened.reload(); await reopened.settled()
+        XCTAssertFalse(reopened.isChecked(try XCTUnwrap(reopened.document?.sections.first?.items.first)))
+    }
+    @MainActor func testTitleFromNotesUnlessUserEdited() async throws {
+        let (r,_) = try notesRig([Self.reply("lecture","ideas","point","One",title:"Week 9"),Self.reply("lecture","ideas","point","Two",title:"Week 10")])
+        defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        try await r.controller.regenerateNote(id,kind:nil); XCTAssertEqual(try r.library.load(id).title,"Week 9")
+        model.rename("Distributed systems"); XCTAssertTrue(try r.library.load(id).titleEdited)
+        try await r.controller.regenerateNote(id,kind:nil); await model.settled()
+        XCTAssertEqual(try r.library.load(id).title,"Distributed systems"); XCTAssertEqual(model.groups.first?.rows.first?.title,"Distributed systems")
+    }
+    @MainActor func testSearchMatchesTitleNotesAndTranscript() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let byTitle = try seed(r,Self.note(Self.at(1),title:"Landlord call"),document:nil,transcript:nil)
+        let byNotes = try seed(r,Self.note(Self.at(2),title:"Standup"),document:Self.doc(items:[.init(type:"point",text:"Budget is approved",owner:nil,due:nil,lines:[1])]))
+        let byTranscript = try seed(r,Self.note(Self.at(3),title:"Pricing"))
+        let model = await page(r)
+        model.search = "landlord"; await model.settled(); XCTAssertEqual(model.groups.flatMap(\.rows).map(\.id),[byTitle])
+        model.search = "BUDGET"; await model.settled(); XCTAssertEqual(model.groups.flatMap(\.rows).map(\.id),[byNotes])
+        model.search = "support team about"; await model.settled(); XCTAssertEqual(Set(model.groups.flatMap(\.rows).map(\.id)),[byNotes,byTranscript])
+        // A newer query wins even when the older read is still going: its result is discarded.
+        model.search = "landlord"; model.search = "BUDGET"; await model.settled()
+        XCTAssertEqual(model.groups.flatMap(\.rows).map(\.id),[byNotes])
+        model.search = ""; XCTAssertEqual(model.groups.flatMap(\.rows).count,3)
+    }
+}

@@ -220,6 +220,11 @@ final class KeyboardViewController: UIInputViewController {
                 detail.text = "No text will be inserted automatically."
                 addAction("New dictation") { [weak self] in self?.request() }
             }
+        } else if let session = currentSession, session.active, session.kind == .note {
+            // A note is never discarded from here: Stop saves it, exactly as the lock-screen Stop does.
+            status.text = SessionStore.noteRecording
+            detail.text = "Dictation is available again once the note stops."
+            addAction("Stop note") { [weak self] in self?.send(.stop, session: session) }
         } else if let session = currentSession, session.active {
             status.text = "Another dictation is active"
             detail.text = "Finish the other dictation in Parla, or cancel it here. Its text will not be inserted here."

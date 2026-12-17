@@ -35,7 +35,7 @@ public struct OpenAICompatClient: CleanupProviding {
         try Task.checkCancellation()
         guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw CleanupError.api(statusCode: code, data: data)
+            throw CleanupError.api(statusCode: code, data: data, key: apiKey)
         }
         struct Models: Decodable {
             struct Model: Decodable { let id: String }
@@ -56,12 +56,28 @@ public struct OpenAICompatClient: CleanupProviding {
 
     public func clean(transcript: String, context: CleanupContext) async throws -> String {
         try executionPolicy?.check()
+        let system = PromptBuilder.system(context: context), user = PromptBuilder.user(transcript: transcript, context: context)
         if let executionPolicy {
-            guard PromptBuilder.system(context: context).utf8.count + PromptBuilder.user(transcript: transcript, context: context).utf8.count <= 16 * 1024 else { throw SegmentedRetryFailure.request }
+            guard system.utf8.count + user.utf8.count <= 16 * 1024 else { throw SegmentedRetryFailure.request }
             try executionPolicy.reserve(128 * 1024)
         }
         defer { executionPolicy?.release(128 * 1024) }
         try Task.checkCancellation()
+        // See CleanupClient: idle timeout on a non-streaming completion, so it
+        // bounds total generation time — and, because finish() awaits on the
+        // processTask chain, also how long a hung provider can stall the next
+        // dictation. Keep in lockstep with CleanupClient's 15s.
+        return try await send(system: system, user: user, maxTokens: 4096, timeout: { try executionPolicy?.remaining() ?? 15 })
+    }
+
+    /// Any system and user text, with cleanup's request, headers and error mapping. For notes;
+    /// dictation never calls this, so its 15-second budget above is untouched.
+    public func complete(system: String, user: String, maxTokens: Int, timeout: TimeInterval) async throws -> String {
+        try await send(system: system, user: user, maxTokens: maxTokens, timeout: { timeout })
+    }
+
+    /// `timeout` is read after model discovery, as the budget it draws on may have shrunk meanwhile.
+    private func send(system: String, user: String, maxTokens: Int, timeout: () throws -> TimeInterval) async throws -> String {
         let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         let modelID: String
         if let model { modelID = model }
@@ -76,20 +92,15 @@ public struct OpenAICompatClient: CleanupProviding {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         if let apiKey { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
-        // See CleanupClient: idle timeout on a non-streaming completion, so it
-        // bounds total generation time — and, because finish() awaits on the
-        // processTask chain, also how long a hung provider can stall the next
-        // dictation. Keep in lockstep with CleanupClient's 15s.
-        req.timeoutInterval = try executionPolicy?.remaining() ?? 15
+        req.timeoutInterval = try timeout()
         let body: [String: Any] = [
             "model": modelID,
             // Modern OpenAI cap; max_tokens stays absent for o-series/gpt-5-class.
-            "max_completion_tokens": 4096,
+            "max_completion_tokens": maxTokens,
             // Server-default sampling avoids o-series/gpt-5 temperature rejects; degenerate guard covers loops.
             "messages": [
-                ["role": "system", "content": PromptBuilder.system(context: context)],
-                ["role": "user",
-                 "content": PromptBuilder.user(transcript: transcript, context: context)],
+                ["role": "system", "content": system],
+                ["role": "user", "content": user],
             ],
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -107,7 +118,7 @@ public struct OpenAICompatClient: CleanupProviding {
         defer { executionPolicy?.release(data.count * 2) }
         guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw CleanupError.api(statusCode: code, data: data)
+            throw CleanupError.api(statusCode: code, data: data, key: apiKey)
         }
 
         struct Response: Decodable {

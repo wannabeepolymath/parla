@@ -143,7 +143,7 @@ internal fun TemplateConfig.installedModel(file: (SpeechModel) -> File): SpeechM
 
 /** One field: private WAV for at most 30 seconds, local Whisper with the frozen model/language/dictionary, then deleted. */
 internal suspend fun recordTemplateField(context: Context, config: TemplateConfig, stop: CompletableDeferred<Unit>): String {
-    check(MicrophoneOwner.acquire(currentCoroutineContext().job)) { "Finish the current dictation or microphone test first." }
+    check(MicrophoneOwner.acquire(currentCoroutineContext().job)) { ParlaService.microphoneBusy("Finish the current dictation or microphone test first.") }
     val manager = ModelManager.get(context)
     val model = config.installedModel(manager::file)
     val file = CaptureAudio.reserve(File(context.cacheDir,"audio"))

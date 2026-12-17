@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parla notes on Mac</title>
+<style>
+  .mk {
+    --p-ground: #f3f3f1; --p-surface: #e7e7e4; --p-ink: #1a1a1a; --p-soft: #5d5d5a;
+    --p-live: #ee6a6a; --p-ok: #6fcf8f; --p-warn: #e8b34b; --p-line: rgba(26, 26, 26, .12);
+    --p-wall: #8d9ca1;
+    --sf: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    --said: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    font-family: var(--sf); color: var(--foreground, #1a1a1a); line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mk *, .mk *::before, .mk *::after { box-sizing: border-box; }
+  .mk h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+  .mk .cap { font-size: 13px; color: var(--muted-foreground, #5d5d5a); margin: 0 0 12px; max-width: 62ch; }
+  .mk section + section { margin-top: 36px; }
+  .mark { width: 1em; height: 1.125em; fill: currentColor; flex: none; }
+  .ico { width: 1em; height: 1em; fill: currentColor; flex: none; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* the desktop scene */
+  .desk { background: var(--p-wall); border-radius: var(--radius, 10px); overflow: hidden; position: relative; padding-bottom: 22px; }
+  .menubar { height: 26px; background: rgba(26, 26, 26, .34); color: #fff; font-size: 12px; display: flex; align-items: center; gap: 16px; padding: 0 12px; }
+  .menubar b { font-weight: 600; }
+  .menubar .right { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+  .menubar .rec { display: flex; align-items: center; gap: 5px; color: var(--p-live); font-weight: 600; }
+  .call { width: min(440px, 86%); margin: 22px auto 0; background: #23282a; border-radius: 10px; padding: 0 10px 10px; box-shadow: 0 18px 40px rgba(0, 0, 0, .28); }
+  .call .bar { height: 26px; display: flex; align-items: center; gap: 6px; }
+  .call .bar i { width: 9px; height: 9px; border-radius: 50%; background: #4a5154; }
+  .call .bar span { margin: 0 auto; color: #9aa3a6; font-size: 11px; transform: translateX(-20px); }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { height: 132px; border-radius: 6px; background: #394144; display: grid; place-items: center; position: relative; }
+  .tile + .tile { background: #453f3c; }
+  .tile b { width: 48px; height: 48px; border-radius: 50%; background: rgba(255, 255, 255, .14); color: #fff; display: grid; place-items: center; font-size: 18px; font-weight: 500; }
+  .tile small { position: absolute; left: 8px; bottom: 6px; color: #c9cfd1; font-size: 11px; }
+
+  /* the pill */
+  .pill { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 8px 0 14px; background: rgba(26, 26, 26, .97); color: #fff; border: 1px solid rgba(255, 255, 255, .12); border-radius: 22px; font-size: 13px; line-height: 1.25; box-shadow: 0 10px 26px rgba(0, 0, 0, .3); white-space: nowrap; }
+  .desk > .pill { display: flex; width: max-content; margin: 18px auto 0; }
+  .pill .soft { color: #a6a6a2; }
+  .pill .sep { width: 1px; height: 18px; background: rgba(255, 255, 255, .16); }
+  .pill button { all: unset; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, .1); font-size: 12px; cursor: pointer; }
+  .pill button.stop { background: var(--p-live); color: var(--p-ink); }
+  .pill button.text { width: auto; padding: 0 12px; border-radius: 15px; font-size: 12px; font-weight: 600; background: #fff; color: var(--p-ink); }
+  .pill button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .pill.two { border-radius: 16px; padding: 8px 14px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--p-live); flex: none; }
+  .dot.warn { background: var(--p-warn); } .dot.ok { background: var(--p-ok); }
+  .lens { display: inline-flex; align-items: center; gap: 2px; height: 18px; flex: none; }
+  .lens i { width: 3px; border-radius: 50%; background: currentColor; animation: breathe 1.1s ease-in-out infinite alternate; }
+  .lens i:nth-child(1), .lens i:nth-child(5) { height: 9px; }
+  .lens i:nth-child(2), .lens i:nth-child(4) { height: 14px; animation-delay: -.35s; }
+  .lens i:nth-child(3) { height: 18px; animation-delay: -.7s; }
+  @keyframes breathe { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
+  @media (prefers-reduced-motion: reduce) { .lens i { animation: none; } }
+
+  .states { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-top: 12px; }
+  .state .stage { background: var(--p-wall); border-radius: var(--radius, 10px); height: 96px; display: grid; place-items: center; padding: 0 8px; }
+  .state p { font-size: 12.5px; margin: 8px 2px 0; color: var(--muted-foreground, #5d5d5a); }
+  .state p b { color: var(--foreground, #1a1a1a); font-weight: 600; }
+  .field { background: #fff; color: var(--p-ink); border-radius: 6px; font-size: 12px; padding: 5px 8px; margin-bottom: 8px; width: 100%; max-width: 200px; }
+  .field u { text-decoration: none; border-right: 1.5px solid var(--p-live); padding-right: 1px; }
+  .stage.col { align-content: center; justify-items: center; }
+
+  /* the window */
+  .scroll { overflow-x: auto; padding: 4px 4px 28px; margin: 0 -4px; }
+  .win { min-width: 640px; display: grid; grid-template-columns: 208px 1fr; background: var(--p-ground); color: var(--p-ink); border: 1px solid rgba(0, 0, 0, .22); border-radius: 12px; overflow: hidden; box-shadow: 0 14px 30px rgba(0, 0, 0, .18); }
+  .side { background: var(--p-surface); padding: 12px 8px 14px; border-right: 1px solid var(--p-line); }
+  .lights { display: flex; gap: 7px; padding: 2px 6px 14px; }
+  .lights i { width: 11px; height: 11px; border-radius: 50%; background: #c9c9c5; }
+  .search { display: flex; align-items: center; gap: 6px; background: rgba(26, 26, 26, .07); border-radius: 7px; padding: 5px 8px; font-size: 12.5px; color: var(--p-soft); margin: 0 2px 10px; }
+  .day { font-size: 11.5px; font-weight: 600; color: var(--p-soft); margin: 12px 8px 4px; }
+  .item { padding: 7px 8px; border-radius: 7px; }
+  .item.on { background: var(--p-ink); color: #fff; }
+  .item b { display: block; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item span { display: flex; gap: 8px; font-size: 11.5px; color: var(--p-soft); margin-top: 1px; }
+  .item.on span { color: #b9b9b5; }
+  .item .busy { color: var(--p-ink); display: flex; align-items: center; gap: 5px; }
+
+  .main { padding: 10px 26px 22px; min-width: 0; }
+  .tools { display: flex; justify-content: flex-end; align-items: center; gap: 6px; height: 30px; margin: 0 -14px 14px 0; }
+  .tools button { all: unset; font-size: 12.5px; padding: 4px 10px; border-radius: 6px; color: var(--p-soft); cursor: pointer; }
+  .tools button.new { background: var(--p-ink); color: #fff; display: flex; align-items: center; gap: 6px; font-weight: 500; padding: 5px 12px 5px 10px; border-radius: 14px; }
+  .tools button:focus-visible, .seg span:focus-visible, summary:focus-visible { outline: 2px solid var(--p-ink); outline-offset: 2px; }
+  .title { font-size: 22px; font-weight: 600; letter-spacing: -.015em; margin: 0; }
+  .meta { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--p-soft); margin: 4px 0 14px; }
+  .meta .private { display: flex; align-items: center; gap: 4px; color: var(--p-ink); }
+  .seg { display: inline-flex; background: rgba(26, 26, 26, .07); border-radius: 8px; padding: 2px; font-size: 12.5px; }
+  .seg span { padding: 4px 14px; border-radius: 6px; color: var(--p-soft); }
+  .seg .on { background: #fff; color: var(--p-ink); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+  .note h3 { font-size: 12.5px; font-weight: 600; color: var(--p-soft); margin: 20px 0 2px; }
+  .note details { border-bottom: 1px solid var(--p-line); }
+  .note summary { list-style: none; display: flex; align-items: baseline; gap: 12px; padding: 9px 0; font-size: 14.5px; cursor: pointer; border-radius: 4px; }
+  .note summary::-webkit-details-marker { display: none; }
+  .note summary .t { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--p-soft); border: 1px solid var(--p-line); border-radius: 11px; padding: 2px 8px 2px 7px; align-self: center; }
+  .note summary .t .ico { font-size: 8px; }
+  .note details[open] summary .t { background: var(--p-ink); color: #fff; border-color: var(--p-ink); }
+  .note .unsaid { color: var(--p-soft); }
+  .proof { background: #fff; border-radius: 10px; padding: 12px 14px 12px; margin: 0 0 12px; }
+  .proof dl { display: grid; grid-template-columns: auto auto 1fr; gap: 6px 10px; margin: 0; align-items: baseline; }
+  .proof dt { font-size: 11.5px; font-weight: 600; }
+  .proof dd { margin: 0; }
+  .proof dd.when { font-size: 11.5px; color: var(--p-soft); }
+  .proof dd.said { font-family: var(--said); font-size: 15px; line-height: 1.5; }
+  .play { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 11.5px; color: var(--p-soft); }
+  .play button { all: unset; width: 26px; height: 26px; border-radius: 50%; background: var(--p-ink); color: #fff; display: grid; place-items: center; font-size: 9px; cursor: pointer; flex: none; }
+  .strip { flex: 1; height: 22px; display: flex; align-items: center; gap: 2px; min-width: 0; }
+  .strip i { flex: 1; min-width: 1px; border-radius: 1px; background: rgba(26, 26, 26, .16); }
+  .strip i.on { background: var(--p-ink); }
+  .gap { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; background: rgba(232, 179, 75, .2); border-radius: 8px; padding: 8px 12px; margin-top: 20px; }
+  .gap .dot { transform: translateY(-1px); }
+</style>
+</head>
+<body>
+<div class="mk">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="mark" viewBox="0 0 480 540"><ellipse cx="38" cy="270" rx="38" ry="165"/><ellipse cx="122" cy="270" rx="50" ry="222"/><ellipse cx="240" cy="270" rx="62" ry="268"/><ellipse cx="358" cy="270" rx="50" ry="222"/><ellipse cx="442" cy="270" rx="38" ry="165"/></symbol>
+    <symbol id="i-play" viewBox="0 0 10 10"><path d="M2 .8v8.4L9.2 5z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 10 10"><rect x="1.5" y="1" width="2.6" height="8" rx=".8"/><rect x="5.9" y="1" width="2.6" height="8" rx=".8"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.6"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 12 12"><path d="M3.5 5V3.6a2.5 2.5 0 0 1 5 0V5h.4c.6 0 1.1.5 1.1 1.1v3.8c0 .6-.5 1.1-1.1 1.1H3.1c-.6 0-1.1-.5-1.1-1.1V6.100C2 5.500 2.500 5 3.100 5zm1.200 0h2.600V3.600a1.300 1.300 0 0 0-2.600 0z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 12 12"><path d="M5.200 1a4.200 4.200 0 0 1 3.300 6.800l2.300 2.300-.9.9-2.300-2.300A4.200 4.200 0 1 1 5.200 1zm0 1.300a2.900 2.900 0 1 0 0 5.800 2.900 2.900 0 0 0 0-5.800z"/></symbol>
+  </svg>
+
+  <section>
+    <h2>While you record</h2>
+    <p class="cap">Press ⌃⌘R and Parla listens to your mic and the call. A small pill and a red menu bar icon stay on screen until you press it again.</p>
+    <div class="desk">
+      <div class="menubar">
+        <b>Zoom</b><span>Meeting</span><span>View</span>
+        <div class="right">
+          <span class="rec"><svg class="mark"><use href="#mark"/></svg><span class="num">12:04</span></span>
+          <span>Sat 3:22 PM</span>
+        </div>
+      </div>
+      <div class="call">
+        <div class="bar"><i></i><i></i><i></i><span>Pricing call</span></div>
+        <div class="tiles">
+          <div class="tile"><b>A</b><small>Asha</small></div>
+          <div class="tile"><b>D</b><small>You</small></div>
+        </div>
+      </div>
+      <div class="pill" role="group" aria-label="Recording a note">
+        <span class="dot"></span>
+        <span class="lens" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="num">12:04</span>
+        <span class="sep"></span>
+        <span class="soft">Mic and Zoom</span>
+        <button class="stop" aria-label="Stop and save"><svg class="ico"><use href="#i-stop"/></svg></button>
+      </div>
+    </div>
+
+    <div class="states">
+      <div class="state">
+        <div class="stage col">
+          <div class="field">Sounds good, let's ship it Fri<u></u></div>
+          <div class="pill"><span class="lens" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Release to insert</span><span style="width:6px"></span></div>
+        </div>
+        <p><b>Hold the key.</b> Speak, let go, and the text lands at your cursor. This is today's dictation, unchanged.</p>
+      </div>
+      <div class="state">
+        <div class="stage">
+          <div class="pill two"><span class="dot warn"></span><span>Zoom audio stopped<br><span class="soft">Continuing with your mic</span></span></div>
+        </div>
+        <p><b>Something drops.</b> The note so far is saved, recording carries on with your mic, and the pill says so.</p>
+      </div>
+      <div class="state">
+        <div class="stage">
+          <div class="pill"><span class="dot ok"></span><span>Note saved</span><button class="text">Open</button></div>
+        </div>
+        <p><b>Press ⌃⌘R again to stop.</b> The audio is already on disk. The note appears in your library.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The library and the note</h2>
+    <p class="cap">One window. Every line of a note carries a time. Click it to read and hear the words it came from. "You" is your microphone; "Others" is the call. Try the lines below.</p>
+    <div class="scroll">
+      <div class="win">
+        <div class="side">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="search"><svg class="ico"><use href="#i-search"/></svg>Search notes</div>
+          <div class="day">Today</div>
+          <div class="item"><b>Investor update, first pass</b><span><span class="busy"><span class="lens" style="height:10px;transform:scale(.6);margin:0 -5px" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Writing notes</span></span></div>
+          <div class="item on"><b>Pricing call with Asha</b><span><span>3:10 PM</span><span>42 min</span></span></div>
+          <div class="item"><b>Onboarding in one tap</b><span><span>1:02 PM</span><span>38 sec</span></span></div>
+          <div class="day">Yesterday</div>
+          <div class="item"><b>Distributed systems, week 9</b><span><span>2:00 PM</span><span>1 h 12 min</span></span></div>
+          <div class="item"><b>Standup</b><span><span>10:00 AM</span><span>14 min</span></span></div>
+          <div class="day">Tuesday</div>
+          <div class="item"><b>Call with the landlord</b><span><span>6:40 PM</span><span>9 min</span></span></div>
+        </div>
+        <div class="main">
+          <div class="tools">
+            <button>Copy</button><button>Export</button>
+            <button class="new"><svg class="mark" style="font-size:11px"><use href="#mark"/></svg>Record a note</button>
+          </div>
+          <h1 class="title">Pricing call with Asha</h1>
+          <div class="meta">
+            <span>Today, 3:10 PM</span><span>42 min</span><span>Mic and Zoom</span><span>Meeting ▾</span>
+            <span class="private"><svg class="ico"><use href="#i-lock"/></svg>Stayed on this Mac</span>
+          </div>
+          <div class="seg" role="tablist"><span class="on" role="tab" aria-selected="true" tabindex="0">Notes</span><span role="tab" tabindex="0">Transcript</span></div>
+
+          <div class="note">
+            <h3>Decisions</h3>
+            <details open>
+              <summary><span>Launch moves to Friday, only if legal approves</span><span class="t num"><svg class="ico"><use href="#i-play"/></svg>12:04</span></summary>
+              <div class="proof">
+                <dl>
+                  <dt>Others</dt><dd class="when num">12:04</dd><dd class="said">If legal signs off by Thursday, we can go live Friday.</dd>
+                  <dt>You</dt><dd class="when num">12:11</dd><dd class="said">Okay, Friday then, as long as legal is fine with it.</dd>
+                </dl>
+                <div class="play"><button aria-label="Play from 12:04"><svg class="ico"><use href="#i-play"/></svg></button><div class="strip" data-n="72" data-from="20" data-to="23"></div><span class="num">15 sec</span></div>
+              </div>
+            </details>
+            <details>
+              <summary><span>Annual plan stays at $96. Monthly goes to $12</span><span class="t num"><svg class="ico"><use href="#i-play"/></svg>18:27</span></summary>
+              <div class="proof">
+                <dl>
+                  <dt>You</dt><dd class="when num">18:27</dd><dd class="said">Let's leave annual at ninety-six and take monthly up to twelve.</dd>
+                  <dt>Others</dt><dd class="when num">18:35</dd><dd class="said">Agreed. Twelve is still under everyone else.</dd>
+                </dl>
+                <div class="play"><button aria-label="Play from 18:27"><svg class="ico"><use href="#i-play"/></svg></button><div class="strip" data-n="72" data-from="31" data-to="34"></div><span class="num">14 sec</span></div>
+              </div>
+            </details>
+            <h3>Next steps</h3>
+            <details>
+              <summary><span>You send the revised quote by Wednesday</span><span class="t num"><svg class="ico"><use href="#i-play"/></svg>31:40</span></summary>
+              <div class="proof">
+                <dl><dt>You</dt><dd class="when num">31:40</dd><dd class="said">I'll get the revised quote over to you by Wednesday.</dd></dl>
+                <div class="play"><button aria-label="Play from 31:40"><svg class="ico"><use href="#i-play"/></svg></button><div class="strip" data-n="72" data-from="54" data-to="56"></div><span class="num">6 sec</span></div>
+              </div>
+            </details>
+            <h3>Open questions</h3>
+            <details>
+              <summary><span>Who owns the migration? <span class="unsaid">Nobody said.</span></span><span class="t num"><svg class="ico"><use href="#i-play"/></svg>36:15</span></summary>
+              <div class="proof">
+                <dl><dt>Others</dt><dd class="when num">36:15</dd><dd class="said">Someone needs to own the migration, we should figure that out.</dd></dl>
+                <div class="play"><button aria-label="Play from 36:15"><svg class="ico"><use href="#i-play"/></svg></button><div class="strip" data-n="72" data-from="61" data-to="63"></div><span class="num">8 sec</span></div>
+              </div>
+            </details>
+            <div class="gap"><span class="dot warn"></span><span><b>Not captured, 14:02 to 14:40.</b> The other side's audio stopped and came back.</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<script>
+  // Draw each proof strip: the whole recording as bars, with the quoted moment in ink.
+  document.querySelectorAll('.strip').forEach(function (s) {
+    var n = +s.dataset.n, a = +s.dataset.from, b = +s.dataset.to, h = '';
+    for (var i = 0; i < n; i++) {
+      var v = 25 + Math.abs(Math.sin(i * 1.7) * 45 + Math.sin(i * 0.37) * 30);
+      h += '<i' + (i >= a && i <= b ? ' class="on"' : '') + ' style="height:' + Math.min(100, v).toFixed(0) + '%"></i>';
+    }
+    s.innerHTML = h;
+  });
+</script>
+</body>
+</html>

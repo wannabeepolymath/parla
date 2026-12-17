@@ -112,7 +112,9 @@ final class MeetingRecordingPolicyFlowTests: XCTestCase {
             }
         }
         defer { sub.cancel() }
-        r.controller.stopAndSave()
+        // S2: a stopped note keeps its audio; turning Keep off applies the raw deadline.
+        r.controller.stopAndSave(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(r.controller.model.metadata?.kept,true); r.controller.keepMeeting(false)
         guard await hubEntered([swept]) else { return }
         XCTAssertNotNil(r.controller.model.metadata); XCTAssertFalse(r.controller.model.metadata?.expired ?? true)
     }
@@ -128,6 +130,15 @@ final class MeetingRecordingPolicyFlowTests: XCTestCase {
             let source = try String(contentsOf:root.appendingPathComponent("Sources/Parla/"+file),encoding:.utf8)
             XCTAssertFalse(source.contains("HistoryStore")); XCTAssertFalse(source.contains("history.append"))
         }
+    }
+    /// Notes lane 02: the production binder connects the native source-ended signal to source-loss handling.
+    func testProductionWiresNativeSourceEndToSourceLoss() throws {
+        let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let main = try String(contentsOf:root.appendingPathComponent("Sources/Parla/main.swift"),encoding:.utf8)
+        let start = try XCTUnwrap(main.range(of:"@MainActor private func configureMeetingHub()"))
+        let end = try XCTUnwrap(main.range(of:"/// Resource-free owner",range:start.upperBound..<main.endIndex))
+        let composition = main[start.lowerBound..<end.lowerBound]
+        XCTAssertTrue(composition.contains("onSourceEnded")); XCTAssertTrue(composition.contains("applicationSourceInvalidated(attempt.consent)"))
     }
     @MainActor func testApplicationRefusalStopsMicrophoneAndExplainsPermissions() async throws {
         let r = try MeetingHubRig(applicationCapability:.production,application:{ _ in

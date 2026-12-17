@@ -28,10 +28,14 @@ final class MeetingRecordingPolicyTests: XCTestCase {
         XCTAssertTrue(r.bottom.rootNode?.children.values.allSatisfy { $0.s.st_mode == 0o100600 } == true)
         try r.stop(); try r.store.detach()
     }
+    func testSuccessfulAudioRetentionIsSevenDays() {
+        XCTAssertEqual(MeetingSession.RecordingPolicy.successfulAudioRetention,604_800_000_000_000)
+        XCTAssertEqual(MeetingSession.RecordingPolicy.successfulAudioRetention,MeetingSession.RecordingPolicy.failedAudioRetention)
+    }
     func testSuccessfulAudioBoundaryPreservesTranscriptAndColdReopen() throws {
         let r = try saved(success:true), m = try XCTUnwrap(r.store.metadata())
         let raw = try XCTUnwrap(m.rawExpires)
-        XCTAssertEqual(raw,r.testClock.value + 86_400_000_000_000)
+        XCTAssertEqual(raw,r.testClock.value + 604_800_000_000_000)
         let result = try XCTUnwrap(m.chunks.first?.accepted)
         r.testClock.value = raw-1; try r.store.sweepRawAudio(authorized:{true})
         XCTAssertTrue(r.bottom.names.contains(MeetingSession.uuid(meetingID(1000))+".source.wav"))

@@ -9,8 +9,8 @@ Local dispatch files select ARM kernels on iPhone/Apple Silicon and x86 kernels 
 CORE_SWIFT = '''ActivityShadow AppleIntelligenceCleanup AppleSpeechAssets AppleSpeechNative AppleSpeechRecognition Cleanup
 CleanupFactory CleanupFailover Credentials Diagnostics Eval GuidedTemplate History HistoryRetry HistoryRetryHTTP HistoryRetrySegmentation
 ModelCatalog MouseInput OpenAICompatClient ParakeetInstallation ParakeetModelManifest ParakeetProcess ParakeetRecognition
-ParakeetWire ParakeetWorker PendingOperation Pipeline PreparationBuild Profiles RecognitionFactory RecognitionIdentity
-RecognitionPreparation RecognitionPreviewPlan RecognitionRequest RecognitionSegments RecognitionWords RecordingStore
+ParakeetWire ParakeetWorker PendingOperation DictationLanguage Pipeline PreparationBuild Profiles CloudRecognition RecognitionFactory RecognitionIdentity
+NoteDocument NoteExport NoteGenerator NoteKinds NoteLibrary NoteModels NoteTranscript RecognitionPreparation RecognitionPreviewPlan RecognitionRequest RecognitionSegments RecognitionWords RecordingStore
 ScratchpadDictionaryConfiguration Settings Streaming TextRules Trace Transcriber SurroundingTextContext Transforms Vocabulary VocabularyTransfer'''.split()
 CORE_DIR = '../Sources/ParlaCore'
 SHIM = 'Sources/Core/ParlaCoreIOS.swift'

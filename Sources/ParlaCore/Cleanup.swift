@@ -237,8 +237,11 @@ public struct CleanupError: Error, CustomStringConvertible {
         if codes.contains(where: { ["invalid_request_error", "not_found_error", "model_not_found"].contains($0) }) { return .configuration }
         return nil
     }
-    static func api(statusCode: Int, data: Data) -> CleanupError {
-        let snippet = String(decoding: data.prefix(300), as: UTF8.self)
+    /// `key` is redacted from the whole body before the snippet is cut, so a key straddling the cut leaves no fragment.
+    static func api(statusCode: Int, data: Data, key: String? = nil) -> CleanupError {
+        var text = String(decoding: data, as: UTF8.self)
+        if let key, !key.isEmpty { text = text.replacingOccurrences(of: key, with: "[redacted]") }
+        let snippet = String(decoding: Data(text.utf8).prefix(300), as: UTF8.self)
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let body = json?["error"] as? [String: Any]
         let code = body?["code"] as? String
@@ -416,34 +419,44 @@ public struct CleanupClient: CleanupProviding {
 
     public func clean(transcript: String, context: CleanupContext) async throws -> String {
         try executionPolicy?.check()
+        let system = PromptBuilder.system(context: context), user = PromptBuilder.user(transcript: transcript, context: context)
         if let executionPolicy {
-            guard PromptBuilder.system(context: context).utf8.count + PromptBuilder.user(transcript: transcript, context: context).utf8.count <= 16 * 1024 else { throw SegmentedRetryFailure.request }
+            guard system.utf8.count + user.utf8.count <= 16 * 1024 else { throw SegmentedRetryFailure.request }
             try executionPolicy.reserve(128 * 1024)
         }
         defer { executionPolicy?.release(128 * 1024) }
         try Task.checkCancellation()
-        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
-        req.httpMethod = "POST"
-        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
         // Idle timeout on a NON-streaming POST: no bytes arrive until the whole
         // completion exists, so this is really "how long may the model take".
         // ponytail: 15s can fail the polish on multi-minute dictations with slow
         // providers, but finish() awaits this call on the processTask chain, so
         // a longer timeout holds the NEXT dictation's landing hostage to a hung
         // provider. Raise it only after the polish leg is detached from the chain.
-        req.timeoutInterval = try executionPolicy?.remaining() ?? 15
-        let maxTokens = context.selection == nil ? 4096 : 8192
-        let system = PromptBuilder.system(context: context)
+        // Legacy-model ceiling for dictation; transforms accept the legacy incompatibility for double headroom.
+        return try await send(system: system, user: user, maxTokens: context.selection == nil ? 4096 : 8192,
+                              timeout: try executionPolicy?.remaining() ?? 15)
+    }
+
+    /// Any system and user text, with cleanup's request, headers and error mapping. For notes;
+    /// dictation never calls this, so its 15-second budget above is untouched.
+    public func complete(system: String, user: String, maxTokens: Int, timeout: TimeInterval) async throws -> String {
+        try await send(system: system, user: user, maxTokens: maxTokens, timeout: timeout)
+    }
+
+    private func send(system: String, user: String, maxTokens: Int, timeout: TimeInterval) async throws -> String {
+        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        req.httpMethod = "POST"
+        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.timeoutInterval = timeout
         var body: [String: Any] = [
             "model": model,
-            // Legacy-model ceiling for dictation; transforms accept the legacy incompatibility for double headroom.
             "max_tokens": maxTokens,
             "system": system,
             "messages": [[
                 "role": "user",
-                "content": PromptBuilder.user(transcript: transcript, context: context),
+                "content": user,
             ]],
         ]
         // The system prompt is the only part identical between requests (the
@@ -469,7 +482,7 @@ public struct CleanupClient: CleanupProviding {
         defer { executionPolicy?.release(data.count * 2) }
         guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw CleanupError.api(statusCode: code, data: data)
+            throw CleanupError.api(statusCode: code, data: data, key: apiKey)
         }
 
         struct Response: Decodable {

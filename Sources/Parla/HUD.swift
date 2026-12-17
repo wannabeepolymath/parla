@@ -41,6 +41,10 @@ final class HUD: @unchecked Sendable {
     private var actionNotice: (token: UUID, action: NoticeAction, expires: TimeInterval)?
     var canceledCaptureActions: CanceledCaptureHUDActions?
     var onCanceledCaptureDismiss: () -> Void = {}
+    /// The note pill's one control: Stop while recording, Open once saved.
+    var onNoteStop: () -> Void = {}
+    var onNoteOpen: () -> Void = {}
+    private let noteButton = HUDActionButton(frame: .zero)
     private var canceledCaptureView: CanceledCaptureView = .empty
     private var undoButton = CanceledCaptureButton(title: "Undo", target: nil, action: nil)
     private var copyButton = CanceledCaptureButton(title: "Copy", target: nil, action: nil)
@@ -58,6 +62,9 @@ final class HUD: @unchecked Sendable {
     }
     private func clearActions(notify: Bool) {
         actionNotice = nil
+        noteButton.isHidden = true
+        label.usesSingleLineMode = true; label.maximumNumberOfLines = 1 // a two-line note notice is over
+        label.font = .systemFont(ofSize: 13, weight: .medium); label.setAccessibilityLabel(nil)
         let hadOwner = canceledCaptureView != .empty
         canceledCaptureView = .empty
         for button in [undoButton, copyButton, discardButton] { button.isHidden = true; button.captureToken = nil }
@@ -292,6 +299,9 @@ final class HUD: @unchecked Sendable {
         pill.addSubview(label)
 
         installCanceledCaptureButtons()
+        noteButton.bezelStyle = .rounded; noteButton.isHidden = true
+        noteButton.frame = NSRect(x: 196, y: 8, width: 58, height: 28)
+        pill.addSubview(noteButton)
         canceledPreview.textColor = .white; canceledPreview.font = .systemFont(ofSize: 13)
         canceledPreview.maximumNumberOfLines = 7; canceledPreview.lineBreakMode = .byTruncatingTail
         canceledPreview.isSelectable = false; canceledPreview.isHidden = true
@@ -345,6 +355,7 @@ final class HUD: @unchecked Sendable {
         isIdle = true
         showSphere(false)
         label.isHidden = true
+        noteButton.isHidden = true
         let target = (screen ?? currentScreen()).map { dockOrigin(idle: true, on: $0) }
         let frame = idlePillFrame(for: dockEdge)
         let radius = min(idleBarSize.width, idleBarSize.height) / 2
@@ -473,6 +484,13 @@ final class HUD: @unchecked Sendable {
         case .listening, .handsFree, .preview, .speculativePreview:
             // Still recording: the sphere stays left of the label.
             label.frame = NSRect(x: 48, y: 12, width: 196, height: 20)
+        case .noteRecording:
+            // Sphere left, Stop on the right.
+            label.frame = NSRect(x: 48, y: 12, width: 142, height: 20)
+        case .noteSaved:
+            label.frame = NSRect(x: 16, y: 12, width: 174, height: 20)
+        case .noteNotice:
+            label.frame = NSRect(x: 16, y: 4, width: 236, height: 36)
         default:
             // No sphere in these states — let longer labels use the full pill.
             label.frame = NSRect(x: 16, y: 12, width: action == nil ? 228 : 152, height: 20)
@@ -484,7 +502,7 @@ final class HUD: @unchecked Sendable {
             label.lineBreakMode = .byTruncatingTail
         }
         switch state {
-        case .listening, .handsFree, .transcribing, .polishing, .speculativePreview, .progress: showingToast = false
+        case .listening, .handsFree, .transcribing, .polishing, .speculativePreview, .progress, .noteRecording: showingToast = false
         default: showingToast = true
         }
         switch state {
@@ -558,7 +576,44 @@ final class HUD: @unchecked Sendable {
             label.stringValue = msg
             panel.orderFrontRegardless()
             if showingToast { scheduleHide() }
+        case .noteRecording(let elapsed, let sources):
+            // No timer here: the note controls repaint once a second. Dictation is off, so no levels arrive.
+            showSphere(true)
+            sphereModel.level = 0
+            label.stringValue = Self.noteRecordingText(elapsed: elapsed, sources: sources)
+            showNoteButton("Stop", accessibility: "Stop and save", action: onNoteStop)
+            panel.orderFrontRegardless()
+        case .noteNotice(let text):
+            showSphere(false)
+            // Two lines: the first sentence, then the rest.
+            label.usesSingleLineMode = false; label.maximumNumberOfLines = 2
+            label.font = .systemFont(ofSize: 11, weight: .medium)
+            if let cut = text.range(of: ". "), cut.upperBound < text.endIndex {
+                label.stringValue = text[..<cut.lowerBound] + ".\n" + text[cut.upperBound...]
+            } else { label.stringValue = text }
+            panel.orderFrontRegardless()
+            scheduleHide(after: 6)
+        case .noteSaved(let title):
+            showSphere(false)
+            label.stringValue = "Note saved"
+            label.setAccessibilityLabel(title.isEmpty ? "Note saved" : "Note saved: \(title)")
+            showNoteButton("Open", accessibility: "Open the note", action: onNoteOpen)
+            panel.orderFrontRegardless()
+            scheduleHide(after: 6)
         }
+    }
+
+    /// Shown before capture begins (an earlier note's processing is letting go): no time yet.
+    static let noteStarting = "Starting"
+    static func noteRecordingText(elapsed: TimeInterval, sources: String) -> String {
+        guard sources != noteStarting else { return sources }
+        let seconds = max(0, Int(elapsed))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60) + "  " + sources
+    }
+
+    private func showNoteButton(_ title: String, accessibility: String, action: @escaping () -> Void) {
+        noteButton.title = title; noteButton.setAccessibilityLabel(accessibility)
+        noteButton.handler = action; noteButton.isHidden = false
     }
 
     func push(level: Float) { sphereModel.level = ParlaSphereMotion.level(rms: level) }
@@ -577,10 +632,10 @@ final class HUD: @unchecked Sendable {
         settle()
     }
 
-    private func scheduleHide() {
+    private func scheduleHide(after delay: TimeInterval? = nil) {
         let item = DispatchWorkItem { [weak self] in self?.settle() }
         hideItem = item
-        schedule(actionNotice?.action.lifetime ?? 1.2, item)
+        schedule(delay ?? actionNotice?.action.lifetime ?? 1.2, item)
     }
 
     /// Panel origin that docks the pill to `dockEdge` at `dockOffset` along it,
@@ -715,6 +770,14 @@ final class DraggablePill: NSView {
 
 private func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { min(hi, max(lo, v)) }
 
+/// A pill button that runs a closure; HUD is not an NSObject, so it can't be the target.
+final class HUDActionButton: NSButton {
+    var handler: () -> Void = {}
+    override init(frame: NSRect) { super.init(frame: frame); target = self; action = #selector(fire) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } // the pill's panel never becomes key
+    @objc private func fire() { handler() }
+}
 
 /// Hosts the sphere without catching clicks, so a press on it still drags the pill.
 final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {

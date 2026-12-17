@@ -60,7 +60,8 @@ enum DictationEngine {
         switch RecognitionRequest(settings: settings).selection {
         case .whisper(let path): FileManager.default.fileExists(atPath: path) ? nil : "Download and select a speech model in Models before dictating."
         case .appleSpeech: nil
-        case .parakeet, .invalid: "Choose a speech model in Models before dictating."
+        // ponytail: iOS has no Cloud transcription; a Cloud engine read from settings is refused like Parakeet.
+        case .parakeet, .cloud, .invalid: "Choose a speech model in Models before dictating."
         }
     }
     static func pipeline(_ settings: Settings, credentials: CredentialStore) -> Pipeline {
@@ -94,7 +95,7 @@ enum DictationEngine {
     /// One handle per dictation, released when the closure is (Android parity: no idle resident model).
     static func localRecognizer(_ settings: Settings, operation: PendingOperation) async throws -> Transcribe {
         let handle: RecognitionHandle
-        do { handle = try await factory.acquire(request: RecognitionRequest(settings: settings), shouldAbort: { operation.shouldAbort }, operation: operation) }
+        do { handle = try await factory.acquire(request: RecognitionRequest(settings: settings).onDevice, shouldAbort: { operation.shouldAbort }, operation: operation) }
         catch is CancellationError { throw CancellationError() }
         catch let refusal as AppleSpeechRefusal { throw ParlaError.message(refusal.message) }
         catch { throw ParlaError.message("The selected speech model is unavailable or failed verification. Open Models to download or select it.") }
@@ -139,13 +140,23 @@ enum AppleSpeechSetup {
 struct CleanupHTTP: HTTPPosting {
     static let maximumResponseBytes = 256 * 1024
     var configuration: () -> URLSessionConfiguration = { .ephemeral }
+    var limit: TimeInterval = 15
     func post(_ request: URLRequest) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         let transfer = CleanupTransfer()
-        var request = request; request.timeoutInterval = min(15, request.timeoutInterval)
+        var request = request; request.timeoutInterval = min(limit, request.timeoutInterval)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { transfer.start(request, configuration: configuration(), continuation: $0) }
         } onCancel: { transfer.cancel() }
+    }
+}
+
+/// Notes send a whole transcript window and may wait a minute for the reply: the same transfer (no redirects,
+/// cookies or caches, 256 KiB reply cap) with 90 seconds instead of 15.
+struct NotesHTTP: HTTPPosting {
+    var configuration: () -> URLSessionConfiguration = { .ephemeral }
+    func post(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try await CleanupHTTP(configuration: configuration, limit: NoteModels.providerTimeout).post(request)
     }
 }
 

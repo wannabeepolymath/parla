@@ -126,6 +126,24 @@ final class SettingsTests: XCTestCase {
         XCTAssertNotNil(store.lastError, "still blocked as unreadable, never treated as a fresh install")
     }
 
+    func testNotesFieldsRoundTripAndDefault() throws {
+        let fresh = Settings()
+        XCTAssertNil(fresh.notesAcknowledgedAt)
+        XCTAssertEqual(fresh.notesSource, .microphone)
+        let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"hudIdleSize": "large"}"#.utf8))
+        XCTAssertNil(old.notesAcknowledgedAt)
+        XCTAssertEqual(old.notesSource, .microphone)
+
+        let store = tempStore()
+        var s = Settings()
+        s.notesAcknowledgedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        s.notesSource = .application(bundleID: "us.zoom.xos", label: "Zoom")
+        try store.save(s)
+        XCTAssertEqual(store.load().notesAcknowledgedAt, s.notesAcknowledgedAt)
+        XCTAssertEqual(store.load().notesSource, .application(bundleID: "us.zoom.xos", label: "Zoom"))
+        XCTAssertNil(store.lastError)
+    }
+
     func testCorruptFileFallsBackToDefaultsAndReportsError() throws {
         let store = tempStore()
         try FileManager.default.createDirectory(

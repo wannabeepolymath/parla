@@ -41,6 +41,10 @@ data class Settings(
     val scratchpadSpelling: Boolean = false,
     /** Per-app nearby-text grants: package → reviewed NearbyText.signature. Empty = off everywhere. */
     val nearbyText: Map<String, String> = emptyMap(),
+    /** S1: wall-clock ms when the user accepted the one-time recording notice; null asks again. */
+    val notesAcknowledgedAt: Long? = null,
+    /** "provider" sends transcript text to the configured provider to write notes; "off" keeps the transcript only. */
+    val notesRoute: String = "off",
 )
 /** Consent counts only for the disclosure currently shown; an older agreement re-prompts. */
 fun Settings.accessibilityConsentCurrent(required: Int = CURRENT_A11Y_CONSENT) = accessibilityConsentGranted && accessibilityConsentVersion == required

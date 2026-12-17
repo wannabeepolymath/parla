@@ -60,6 +60,9 @@ import ParlaCore
         let recognition: RecognitionState, metadata: MeetingSessionStore.Metadata?, pendingStart: Bool, phaseActive: Bool
     }
     private(set) var metadata: MeetingSessionStore.Metadata?
+    /// Lane 04: chunks this owner wrote that are too short or silent for recognition (the FileRecognitionBatch
+    /// floor), so notes skip them before any attempt. Memory only; after a restart they take the attempt path.
+    private(set) var silentChunks: Set<UUID> = []
     var onChange: ((Snapshot) -> Void)?
     private var lastSnapshot: Snapshot?
     var snapshot: Snapshot { .init(state:state,projection:projection,concern:concern,recognition:recognitionState,metadata:metadata,pendingStart:pendingStart,phaseActive:phaseActive) }
@@ -118,6 +121,42 @@ import ParlaCore
         }
         guard parts > 0,bytes.count <= 1_049_054,let text = String(data:bytes,encoding:.utf8),authorized(),authority.allowed(),try store.metadata() == frozen else { throw MeetingSession.Failure.stale }
         return .init(metadata:frozen,text:text)
+    }
+    /// Lane 04: each accepted result on its own, in metadata order, for the transcript builder. The same state
+    /// checks and entered-read rule as `openAcceptedText`. It is app work, not a page read: leaving the page does not revoke it.
+    func acceptedTexts(authorized: @escaping @Sendable () -> Bool) async throws -> [(chunk: UUID, text: String)] {
+        guard state == .stopped,!pendingStart,!phaseActive,explicitOutput == nil,protectionOperation == nil,let frozen = metadata,
+              !frozen.expired,!frozen.deleting,!frozen.unavailable else { throw MeetingSession.Failure.held }
+        let store = store
+        var texts: [(chunk: UUID, text: String)] = [], rawCount = 0
+        for chunk in frozen.chunks {
+            guard let accepted = chunk.accepted else { continue }
+            guard authorized(),metadata == frozen else { throw MeetingSession.Failure.stale }
+            let next = try await io {
+                let entered = authorized()
+                guard entered else { throw CancellationError() }
+                return try store.readAccepted(session:frozen.session,chunk:chunk.id,result:accepted.id,authorized:{entered})
+            }
+            guard authorized(),metadata == frozen,next.count == accepted.bytes,rawCount <= 1_048_576-next.count,
+                  let text = String(data:next,encoding:.utf8) else { throw MeetingSession.Failure.stale }
+            rawCount += next.count; texts.append((chunk.id,text))
+        }
+        guard authorized(),try store.metadata() == frozen else { throw MeetingSession.Failure.stale }
+        return texts
+    }
+    /// Lane 07: one sealed chunk's verified WAV, for playing a proof. Authorization is captured once before the read
+    /// is entered (the `openAcceptedText` rule), so a page change during the read cannot fail the store.
+    func readSource(chunk: UUID,authorized: @escaping @Sendable () -> Bool) async throws -> Data {
+        guard state == .stopped,!pendingStart,!phaseActive,explicitOutput == nil,protectionOperation == nil,let frozen = metadata,
+              !frozen.expired,!frozen.deleting,!frozen.unavailable else { throw MeetingSession.Failure.held }
+        let store = store
+        let data = try await io {
+            let entered = authorized()
+            guard entered else { throw CancellationError() }
+            return try store.readSource(session:frozen.session,chunk:chunk,authorized:{entered})
+        }
+        guard authorized(),metadata == frozen else { throw MeetingSession.Failure.stale }
+        return data
     }
     func beginExplicitOutput(_ value: VerifiedText) throws -> OutputToken {
         guard state == .stopped,!quitIntent,!phaseActive,!pendingStart,explicitOutput == nil,protectionOperation == nil,
@@ -478,6 +517,9 @@ import ParlaCore
                     let b = try await io { try store.chunkB(a,bytes:input.bytes,authorized:authorized) }
                     if !deleteRequested { _ = try await io { try store.chunkC(b,authorized:authorized) } }
                 }
+                // ponytail: decodes the written chunk on the main actor, a few ms per 30 s chunk.
+                if let samples = try? ImportedAudio.decode(input.bytes).samples,
+                   !TextRules.audioWorthTranscribing(sampleCount:samples.count,rms:AudioRecorder.rms(samples)) { silentChunks.insert(input.id) }
                 if !deleteRequested { try await cache() }
                 if let writer { try store.actualExit(writer) }; return .success(())
             } catch {

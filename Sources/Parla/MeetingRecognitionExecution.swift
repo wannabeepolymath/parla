@@ -20,6 +20,7 @@ import ParlaCore
         let operation: PendingOperation, bytes: Data, context: Context, requested: MeetingSession.Provenance
         private let lock = NSLock()
         private var result: Result<(Data,RecognitionIdentity?),Error> = .failure(CancellationError())
+        private var cues: RecognitionSegments? // Whisper's timing, in memory beside the accepted bytes (lane 04)
         init(bytes: Data,context: Context,requested: MeetingSession.Provenance,diagnostics: DiagnosticStore) {
             self.bytes = bytes; self.context = context; self.requested = requested
             operation = PendingOperation(name:"Meeting transcription",origin:.fileImport,diagnostics:diagnostics)
@@ -27,8 +28,9 @@ import ParlaCore
             operation.diagnostics?.disposition(.previewOnly,delivery:.notAttempted)
         }
         func revoke() { context.authority.revoke(); operation.revoke(); operation.requestAbort() }
-        func put(_ value: Result<(Data,RecognitionIdentity?),Error>) { lock.withLock { result = value } }
+        func put(_ value: Result<(Data,RecognitionIdentity?),Error>,segments: RecognitionSegments? = nil) { lock.withLock { result = value; cues = segments } }
         func take() -> Result<(Data,RecognitionIdentity?),Error> { lock.withLock { result } }
+        var segments: RecognitionSegments? { lock.withLock { cues } }
     }
     typealias Enqueue = (Job) -> Task<Void,Never>?
     private var enqueue: Enqueue?, diagnostics: DiagnosticStore?
@@ -76,6 +78,8 @@ import ParlaCore
         }
         consumerExit = exit; return exit
     }
+    /// The cues of the job that just produced `chunk`'s accepted result; read before `settled()`.
+    func segments(chunk: UUID) -> RecognitionSegments? { job?.context.chunk == chunk ? job?.segments : nil }
     /// Called only after owner.transcribe joined the exact consumer and its storage cleanup.
     func settled() async {
         if let consumerExit { _ = await consumerExit.value }
@@ -98,9 +102,9 @@ import ParlaCore
             let result = try await FileRecognitionBatch.runResult(request:job.context.configuration.request,operation:job.operation,
                 samples:{ try ImportedAudio.decode(job.bytes,canceled:{!current()}).samples },
                 validate:{ guard authorize(),awaitAuthority(job) else { throw CancellationError() } },active:current,authorize:authorize,
-                rawOnly:true,timed:false,enter:enter,load:load)
+                rawOnly:true,timed:job.context.configuration.request.selection.engine == .whisper,typedNoSpeech:true,timedWhenSupported:true,enter:enter,load:load)
             guard authorize(),result.raw.utf8.count <= 65_536 else { throw MeetingSession.Failure.bounds }
-            job.put(.success((Data(result.raw.utf8),result.observedIdentity)))
+            job.put(.success((Data(result.raw.utf8),result.observedIdentity)),segments:result.segments)
         } catch { job.put(.failure(error)) }
     }
     nonisolated private static func awaitAuthority(_ job: Job) -> Bool { job.context.authority.current }

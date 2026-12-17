@@ -116,6 +116,7 @@ extension MeetingHubCompositionTests {
             r.controller.startConsentedRecording();guard await hubComplete({await r.controller.drainActions()}) else {return}
             guard await hubEntered([r.engine.started]) else {return}
             r.engine.emit([Float](repeating:0.5,count:8000));r.controller.stopAndSave();guard await hubComplete({await r.controller.drainActions()}) else {return}
+            if expiry {r.controller.keepMeeting(false);guard await hubComplete({await r.controller.drainActions()}) else {return}} // S2: Keep off to expire
             let entered = expectation(description:"bounded unlink actually entered")
             let held = HubCheckpointHold(entered:entered,match:{$0 == "unlink" && $1?.hasSuffix(".source.wav") == true});defer {held.latch.open()}
             r.bottom.observe = held.observe
@@ -179,11 +180,12 @@ extension MeetingHubCompositionTests {
     @MainActor func testR1RawReserveReleaseWithoutAnyDrainCallerObservesKnownClose() async throws {
         let r = try MeetingHubRig(); defer {r.release()}
         r.controller.openPage(); guard await hubComplete({await r.controller.drainActions()}) else {return}
+        // Lane 02: with no note there is no loaded owner to detach, and no store is counted.
         XCTAssertTrue(r.controller.reserveRestart()); r.controller.releaseRestart()
-        guard await hubModel(r.controller, {$0.state == .detached && !$0.busy}) else {return}
+        guard await hubModel(r.controller, {$0.state == .idle && !$0.busy}) else {return}
         XCTAssertTrue(r.bottom.descriptors.isEmpty); XCTAssertFalse(r.controller.restartReady())
         r.controller.openPage(); guard await hubComplete({await r.controller.drainActions()}) else {return}
-        XCTAssertEqual(r.meetingStores.count,2)
+        XCTAssertEqual(r.meetingStores.count,0)
         var wrote = false; try r.controller.withExportProtection(validateDestination:{_ in},perform:{wrote = true})
         XCTAssertTrue(wrote); XCTAssertEqual(r.engine.starts.value,0); XCTAssertEqual(r.enqueues,0)
     }
@@ -503,7 +505,7 @@ extension MeetingHubCompositionTests {
     @MainActor func testActualDeadlineExpiryKeepsDeletionAndEnteredRestartDrainPendingUntilUnlinkReturns() async throws {
         let r = try MeetingHubRig();defer {r.release()}
         // Expiry can unlink a sealed saved source; an unsubmitted live tail is deliberately discarded.
-        guard await hubSaved(r) else {return}
+        guard await hubSaved(r,keep:false) else {return}
         let saved = try XCTUnwrap(r.controller.model.metadata)
         XCTAssertEqual(saved.chunks.filter {$0.stage == .sealed}.count,1)
         XCTAssertTrue(r.controller.reserveRestart());let retirement = HubRestartDrain(r.controller)
@@ -533,7 +535,7 @@ extension MeetingHubCompositionTests {
     @MainActor func testActualDeadlineRevokesHeldAcceptedCopyBeforeReadReturnAndJoinsIt() async throws {
         for expireStoreDuringRead in [false,true] {
             let r = try MeetingHubRig();defer {r.release()}
-            guard await hubSaved(r) else {return}
+            guard await hubSaved(r,keep:false) else {return}
             r.controller.transcribeRemaining();guard await hubComplete({await r.controller.drainActions()}) else {return}
             r.clock = try XCTUnwrap(r.controller.model.metadata?.rawExpires)
             r.controller.openPage();guard await hubComplete({await r.controller.drainActions()}) else {return}
@@ -1014,24 +1016,18 @@ extension MeetingHubCompositionTests {
                 else {guard await r.drain(self),let backend = r.backends.first,await r.observe(self,[backend.entered]) else {return}}
                 let backend = try XCTUnwrap(r.backends.first)
                 XCTAssertFalse(r.controller.acceptSourceChoice(.microphone))
+                // Lane 02: leaving the page or closing the window no longer stops capture or cancels its start.
                 if window {r.controller.windowClosed()} else {r.controller.leavePage()}
                 XCTAssertNil(r.controller.prepareApplicationStart());r.controller.confirmApplicationStart(challengeID:challenge.id,affirmed:true)
-                if !validationHeld {
-                    guard await r.observe(self,[backend.stopRequested]) else {return}
-                    XCTAssertFalse(try XCTUnwrap(backend.ingress).facts.open);XCTAssertTrue(try XCTUnwrap(backend.ingress).facts.bodyEntered)
-                }
-                let drain = r.operation { [controller = r.controller] in await controller.drainActions();return true }
-                guard await r.observe(self,[drain.entered]) else {return};XCTAssertNil(drain.result)
-                if validationHeld {r.validation?.open()}
-                else {backend.bodyExit.open();backend.cleanup.open();guard await r.joinedActual(self,backend) else {return}}
-                guard await r.finish(self,drain) else {return}
-                XCTAssertEqual(backend.starts,validationHeld ? 0 : 1);XCTAssertEqual(r.factories,1)
+                if validationHeld {r.validation?.open();guard await r.drain(self),await r.observe(self,[backend.entered]) else {return}}
+                XCTAssertTrue(try XCTUnwrap(backend.ingress).facts.open);XCTAssertEqual(r.controller.model.state,.recording)
+                r.controller.stopAndSave();guard await r.observe(self,[backend.stopRequested]) else {return}
+                backend.bodyExit.open();backend.cleanup.open()
+                guard await r.joinedActual(self,backend),await r.drain(self) else {return}
+                XCTAssertEqual(backend.starts,1);XCTAssertEqual(r.factories,1)
                 guard await r.open(self) else {return}
                 r.controller.confirmApplicationStart(challengeID:challenge.id,affirmed:true);XCTAssertEqual(r.factories,1)
-                if validationHeld {
-                    let fresh = try XCTUnwrap(r.controller.prepareApplicationStart());XCTAssertNotEqual(fresh.pageLifetime,challenge.pageLifetime)
-                    r.controller.confirmApplicationStart(challengeID:fresh.id,affirmed:false)
-                } else {XCTAssertNil(r.controller.prepareApplicationStart());XCTAssertNotNil(r.controller.model.metadata)}
+                XCTAssertNotNil(r.controller.model.metadata)
                 guard await r.detach(self) else {return}
             }
         }
@@ -1102,7 +1098,7 @@ extension MeetingHubCompositionTests {
             }
             withExtendedLifetime(termination) {}
             r.controller.releaseRestart();guard await r.open(self) else {return}
-            XCTAssertNil(r.controller.prepareApplicationStart());XCTAssertEqual(r.factories,1)
+            XCTAssertNotNil(r.controller.prepareApplicationStart());XCTAssertEqual(r.factories,1) // lane 02: a saved note no longer blocks the next start
             guard await r.detach(self) else {return}
             XCTAssertFalse(writer.latch.timedOut)
         }
@@ -1115,11 +1111,14 @@ extension MeetingHubCompositionTests {
             let r = try HubApplicationRig();defer {r.release()};guard await r.start(self),let backend = r.backends.first else {return}
             r.controller.stopAndSave();backend.bodyExit.open();backend.cleanup.open()
             guard await r.joinedActual(self,backend),await r.drain(self),await r.detach(self),await r.open(self) else {return}
-            XCTAssertEqual(r.factories,1);XCTAssertNil(r.controller.prepareApplicationStart())
+            XCTAssertEqual(r.factories,1);XCTAssertNotNil(r.controller.prepareApplicationStart()) // lane 02: a saved note no longer blocks the next start
             let unlinked = expectation(description:"application saved source unlink actually entered")
             let held = HubCheckpointHold(entered:unlinked,match:{$0 == "unlink" && $1?.hasSuffix(".source.wav") == true})
             defer {held.latch.open();r.bottom.observe = nil};r.heldGates.append(held.latch);r.bottom.observe = held.observe
-            if expiry {r.clock = try XCTUnwrap(r.controller.model.metadata).expires;r.controller.openPage()}
+            if expiry {
+                r.controller.keepMeeting(false);guard await r.drain(self) else {return} // S2: notes keep audio; turn Keep off to expire
+                r.clock = try XCTUnwrap(r.controller.model.metadata).expires;r.controller.openPage()
+            }
             else {let deletion = try XCTUnwrap(r.controller.deleteConfirmation);r.controller.deleteConfirmed(session:deletion.session,intent:deletion.intent)}
             guard await r.observe(self,[unlinked]) else {return}
             XCTAssertTrue(r.bottom.events.contains {$0.0 == "intent-durable"})
@@ -1162,7 +1161,7 @@ extension MeetingHubCompositionTests {
         guard await r.joinedActual(self,backend),await r.drain(self) else {return}
         XCTAssertEqual(r.controller.applicationState,.retiredPermissionUnknown)
         r.controller.applicationSourceInvalidated(consent);XCTAssertEqual(r.factories,1)
-        XCTAssertNil(r.controller.prepareApplicationStart());XCTAssertEqual(backend.starts,1)
+        XCTAssertNotNil(r.controller.prepareApplicationStart());XCTAssertEqual(backend.starts,1) // lane 02: a saved note no longer blocks the next start
         guard await r.detach(self) else {return}
     }
 }
@@ -1250,7 +1249,8 @@ extension MeetingHubCompositionTests {
             XCTAssertFalse(terminal.latch.timedOut); XCTAssertEqual(r.controller.applicationState,.retiredPermissionUnknown)
             let metadata = try XCTUnwrap(r.controller.model.metadata)
             XCTAssertTrue(metadata.chunks.isEmpty); XCTAssertFalse(r.bottom.names.contains {$0.hasSuffix(".source.wav") || $0.hasSuffix(".source.pending")})
-            XCTAssertNil(r.controller.prepareApplicationStart()); XCTAssertNil(r.controller.prepareApplicationStart(purpose:.audioAccessAttemptContract))
+            // Lane 02: a saved note no longer blocks the next start.
+            XCTAssertNotNil(r.controller.prepareApplicationStart()); XCTAssertNotNil(r.controller.prepareApplicationStart(purpose:.audioAccessAttemptContract))
             XCTAssertEqual(r.factories,1); guard await r.accessDetach(self) else { return }
         }
     }
@@ -1276,8 +1276,9 @@ extension MeetingHubCompositionTests {
             let reply = trigger == .quit ? XCTestExpectation(description:"quit reply after actual ownership exit") : nil
             switch trigger {
             case .stop: r.controller.stopAndSave()
-            case .page: r.controller.leavePage()
-            case .window: r.controller.windowClosed()
+            // Lane 02: leaving the page or closing the window no longer stops capture; Stop then does.
+            case .page: r.controller.leavePage(); XCTAssertEqual(r.controller.model.state,.recording); r.controller.stopAndSave()
+            case .window: r.controller.windowClosed(); XCTAssertEqual(r.controller.model.state,.recording); r.controller.stopAndSave()
             case .quit,.canceledQuit:
                 let value = TerminationCoordinator(clipboard:{$0(true)},updater:{$0(trigger == .quit)},meeting:{r.controller.beginShutdown($0)},
                     cancelMeeting:{r.controller.cancelShutdown()},cancelClipboard:{},cancelUpdater:{},reply:{replies.append($0);reply?.fulfill()},failure:{},
@@ -1336,8 +1337,9 @@ extension MeetingHubCompositionTests {
         guard let backend = await r.accessBegin(self),await r.accessDisposition(self,backend),await r.accessFinish(self,backend) else { return }
         let old = try XCTUnwrap(r.attempts.first), oldOutcome = try XCTUnwrap(backend.accessOutcome)
         let empty = try XCTUnwrap(r.controller.model.metadata)
-        XCTAssertTrue(empty.chunks.isEmpty); XCTAssertNil(r.controller.prepareApplicationStart())
-        XCTAssertNil(r.controller.prepareApplicationStart(purpose:.audioAccessAttemptContract)); XCTAssertEqual(r.factories,1)
+        // Lane 02: a saved note no longer blocks the next start; the deletion below stays a separate explicit action.
+        XCTAssertTrue(empty.chunks.isEmpty); XCTAssertNotNil(r.controller.prepareApplicationStart())
+        XCTAssertNotNil(r.controller.prepareApplicationStart(purpose:.audioAccessAttemptContract)); XCTAssertEqual(r.factories,1)
         let deletion = AccessCheckpointHold(match:{ operation, _ in operation == "intent-durable" })
         defer { deletion.latch.open(); r.bottom.observe = nil }; r.heldGates.append(deletion.latch); r.bottom.observe = deletion.observe
         let confirmation = try XCTUnwrap(r.controller.deleteConfirmation)
@@ -1370,5 +1372,40 @@ extension MeetingHubCompositionTests {
         retained.bodyExit.open(); guard await r.observe(self,[retained.cleanupEntered]) else { return }
         retained.cleanup.open(); guard await r.joinedActual(self,retained),await r.state(self,{$0.state == .stopped && !$0.busy}) else { return }
         XCTAssertEqual(r.factories,2); guard await r.accessDetach(self) else { return }
+    }
+}
+
+/// Lane 02 composition.
+extension MeetingHubCompositionTests {
+    @MainActor func testLegacySlotAdoptedOnce() async throws {
+        let saved = try MeetingHubRig(); defer { saved.release() }
+        guard await hubSaved(saved) else { return }
+        saved.controller.reserveShutdown(); let drained = await saved.controller.drainRestart(); XCTAssertTrue(drained)
+        let notes = HubNoteFixture(bottom:saved.bottom); defer { notes.remove() }
+        for _ in 0..<2 {
+            let launch = try MeetingHubRig(notes:notes)
+            launch.controller.maintainSavedMeeting(); guard await hubComplete({await launch.controller.drainActions()}) else { return }
+            XCTAssertEqual(launch.controller.model.metadata?.chunks.count,1)
+            launch.controller.reserveShutdown(); let ready = await launch.controller.drainRestart(); XCTAssertTrue(ready)
+        }
+        let listed = try notes.library.list().notes
+        XCTAssertEqual(listed.count,1); XCTAssertEqual(listed.first?.legacyRecording,true); XCTAssertEqual(listed.first?.status,.saved)
+        XCTAssertEqual(try notes.library.recordingRoot(XCTUnwrap(listed.first?.id)),notes.legacy)
+    }
+    /// Every note's recording/, loaded or not, is refused by the export path check the Hub callers use
+    /// (`HubModel.withValidatedExportDestination` adds `exportProtectedRoots` to `additionalRoots`).
+    @MainActor func testExportDestinationInsideAnyNoteRecordingIsRefused() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        guard await hubSaved(r) else { return }
+        _ = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await hubComplete({await r.controller.drainActions()}) else { return }
+        r.controller.stopNote(); guard await hubComplete({await r.controller.drainActions()}) else { return }
+        let ids = try r.library.list().notes.map(\.id); XCTAssertEqual(ids.count,2)
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("Parla-export-"+UUID().uuidString,isDirectory:true)
+        let validate = { (url: URL) in try HistoryExportDestination.validate(url,fileExtension:"txt",settings:other.appendingPathComponent("settings.json"),
+            history:other.appendingPathComponent("history.json"),recordings:other.appendingPathComponent("recordings"),additionalRoots:r.controller.exportProtectedRoots) }
+        for id in ids { XCTAssertThrowsError(try validate(r.library.recordingRoot(id).appendingPathComponent("export.txt"))) }
+        XCTAssertThrowsError(try validate(r.notes.legacy.appendingPathComponent("export.txt")))
+        XCTAssertNoThrow(try validate(other.appendingPathComponent("safe.txt")))
     }
 }

@@ -682,7 +682,7 @@ final class DictationSessionTests: XCTestCase {
         case .handsFree: return .handsFreeLatched
         case .runSelectedPreset: return .startSavedPreset(settings: settings(), cleanupConfigured: true,
                                                         selection: "the cat", target: .init(focus: .editable))
-        case .pasteLast, .openScratchpad, .dismiss: return nil   // never touch dictation state
+        case .pasteLast, .openScratchpad, .toggleNote, .dismiss: return nil   // never touch dictation state
         }
     }
 

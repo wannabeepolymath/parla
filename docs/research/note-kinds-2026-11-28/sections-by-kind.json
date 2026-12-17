@@ -1,0 +1,2555 @@
+{
+  "fetched_at": "2026-11-28",
+  "matrix": [
+    {
+      "kind": "meeting",
+      "rows": [
+        {
+          "product": "Granola",
+          "template_or_output": "Auto",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.granola.ai/help-center/taking-notes/customise-notes-with-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "Weekly Team Meeting",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_15_PM.png"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "Requirements Gathering",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_33_PM.png"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "Troubleshooting",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_33_PM.png"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "All Hands Meeting",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_33_PM.png"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Intelligent generation",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/en-us/articles/63431072621081-Summary-templates-on-Plaud-Web-for-v4-0-x-or-later"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Adaptive Summary",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/58672729733273"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Reasoning Summary",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/58672729733273"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Meeting Secretary",
+          "role": "community",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/58672729733273"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "detailed summary",
+          "role": "community",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/58672729733273"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Key Points, Decisions, Tasks, Deadlines & Actions",
+          "role": "community",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/58672729733273"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Discussion",
+          "role": "marketing_template_label",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://uk.plaud.ai/products/plaud-ai-unlimited-plan?variant=46628032643330"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Meeting",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/features/productivity/templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Auto Detect",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/getting-started/day-1"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "General",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "Team Meeting",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "Configurable summary sections",
+          "role": "documented_section_inventory",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Overview",
+            "Action Items",
+            "Insights",
+            "Outline",
+            "Custom Prompt"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://help.otter.ai/hc/en-us/articles/31402572907415-Custom-Meeting-Type-Templates"
+          ],
+          "note": "Documented inventory/order, not a claim every preset enables every section. Reordering and toggling are supported."
+        },
+        {
+          "product": "Fireflies",
+          "template_or_output": "General Summary",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Meeting Keywords",
+            "Meeting Overview",
+            "Meeting Notes",
+            "Time-stamped Notes",
+            "Action Items"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://guide.fireflies.ai/articles/9547055509-Fireflies-AI-Meeting-Summaries%253A-View%252C-Customise%252C-Expand%252C-Regenerate"
+          ],
+          "note": "Exact labels in vendor documentation; article decorates them with icons."
+        },
+        {
+          "product": "Fireflies",
+          "template_or_output": "Team Meeting",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://guide.fireflies.ai/articles/9547055509-Fireflies-AI-Meeting-Summaries%253A-View%252C-Customise%252C-Expand%252C-Regenerate"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fireflies",
+          "template_or_output": "Team Meeting (documented partial)",
+          "role": "documented_partial_example",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Progress Review",
+            "Challenges",
+            "Upcoming Milestones"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://guide.fireflies.ai/articles/9547055509-Fireflies-AI-Meeting-Summaries%253A-View%252C-Customise%252C-Expand%252C-Regenerate"
+          ],
+          "note": "The article calls these examples, not the complete ordered schema."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "General/Enhanced",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Enhanced",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "General example",
+          "role": "third_party_example",
+          "template_evidence_type": "third_party",
+          "headings_in_order": [
+            "Meeting Purpose",
+            "Key Takeaways",
+            "Topics",
+            "Next Steps"
+          ],
+          "complete": false,
+          "evidence_type": "third_party",
+          "source_urls": [
+            "https://www.unite.ai/fathom-review/"
+          ],
+          "note": "Review describes this order. No vendor-published complete per-preset heading set was verified."
+        },
+        {
+          "product": "Jamie",
+          "template_or_output": "Default",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Executive Summary",
+            "Full Summary"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://docs.meetjamie.ai/getting-started/summary"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "General",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Summary",
+            "Chapters",
+            "Action Items"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37293298914331"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "Team Meeting",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Topics",
+            "Review",
+            "Progress"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37293298914331"
+          ],
+          "note": "Card shows these headings; lower content cut off."
+        },
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Meeting",
+          "role": "auto_detected_capture_kind",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/15391456-how-to-use-voicenotes-on-android"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Meeting report",
+          "role": "creation_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/12272619-tag-automations"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Notion AI Meeting Notes",
+          "template_or_output": "Auto",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.notion.com/help/ai-meeting-notes"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Notion AI Meeting Notes",
+          "template_or_output": "Sales call / standup / team meeting",
+          "role": "documented_kinds_not_exact_picker_labels",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.notion.com/help/ai-meeting-notes"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Meeting Takeaways",
+          "role": "rewrite_option",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.letterly.app/rewrite-options/"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Apple Notes / Voice Memos",
+          "template_or_output": "Transcript summary",
+          "role": "summary_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.apple.com/en-gb/guide/iphone/iph59143007d/ios"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Google Recorder (Pixel)",
+          "template_or_output": "Summarize",
+          "role": "fixed_summary_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.google.com/pixelphone/answer/16267698?hl=en"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "ChatGPT Record",
+          "template_or_output": "Recording summary canvas",
+          "role": "adaptive_summary",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.openai.com/en/articles/11487532-chatgpt-record"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Bee",
+        "Omi",
+        "AudioPen",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "one_on_one",
+      "rows": [
+        {
+          "product": "Granola",
+          "template_or_output": "1 to 1",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/granola-c3940166/oWemjRejdeXPUixm/help-center/assets/hca_01JZNN6324BB9MJTK6NGPQAYWM/wFile_01K2HZJ57RZCCA2YPYR7HW759X-11e66450dc.png?fit=max&auto=format&n=oWemjRejdeXPUixm&q=85&s=8b2135c879a81a9b6c9be52f327f7a14"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "1/1",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fireflies",
+          "template_or_output": "1:1",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://guide.fireflies.ai/articles/9547055509-Fireflies-AI-Meeting-Summaries%253A-View%252C-Customise%252C-Expand%252C-Regenerate"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "One-on-One",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Plaud (app and web)",
+        "Pocket",
+        "Jamie",
+        "Notta",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "sales_client",
+      "rows": [
+        {
+          "product": "Granola",
+          "template_or_output": "Customer: Discovery",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/granola-c3940166/oWemjRejdeXPUixm/help-center/assets/hca_01JZNN6324BB9MJTK6NGPQAYWM/wFile_01K2HZJ57RZCCA2YPYR7HW759X-11e66450dc.png?fit=max&auto=format&n=oWemjRejdeXPUixm&q=85&s=8b2135c879a81a9b6c9be52f327f7a14"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "Customer Onboarding",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_33_PM.png"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "Product Demo",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_33_PM.png"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "BANT",
+          "role": "marketing_template_label",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://uk.plaud.ai/products/plaud-ai-unlimited-plan?variant=46628032643330"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Discovery Call",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/getting-started/day-1"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Sales Discovery Call (documentation example)",
+          "role": "documented_custom_example",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Customer Pain Points",
+            "Decision Process",
+            "Next Steps"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/features/productivity/templates"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "Sales - BANT",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "Sales - Discovery",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "Sales - BANT (visible preview)",
+          "role": "screenshot_example",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Overview",
+            "Action Items",
+            "Insights"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Below Insights is cut off; do not infer remaining order or BANT subheadings."
+        },
+        {
+          "product": "Fireflies",
+          "template_or_output": "BANT",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://guide.fireflies.ai/articles/9547055509-Fireflies-AI-Meeting-Summaries%253A-View%252C-Customise%252C-Expand%252C-Regenerate"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fireflies",
+          "template_or_output": "Sales Call",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://guide.fireflies.ai/articles/9547055509-Fireflies-AI-Meeting-Summaries%253A-View%252C-Customise%252C-Expand%252C-Regenerate"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Sales",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Sales - SANDLER",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Sales - SPICED",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Sales - MEDDPICC",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Sales - BANT",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Demo",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Customer Success",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Customer Success - REACH",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Jamie",
+          "template_or_output": "Customer Discovery",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/jamie-9c8bb406/o5iSgY0whWFzjukb/images/getting-started/templateDropdown.png?fit=max&auto=format&n=o5iSgY0whWFzjukb&q=85&s=ff9b014515db2e95a2f659aeec72a4a5"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Jamie",
+          "template_or_output": "Sales Discovery",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/jamie-9c8bb406/o5iSgY0whWFzjukb/images/getting-started/templateDropdown.png?fit=max&auto=format&n=o5iSgY0whWFzjukb&q=85&s=ff9b014515db2e95a2f659aeec72a4a5"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "Sales Pitch",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Theme",
+            "Prospect Insights",
+            "Sales Proposal",
+            "Prospect Response"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328410638235"
+          ],
+          "note": "Visible card portion only."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "CHAMP",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Challenges",
+            "Authority",
+            "Money",
+            "Prioritization"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328388055707"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "ANUM",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Authority",
+            "Need",
+            "Urgency",
+            "Money"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328410638235"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "SPICED",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Situation",
+            "Pain",
+            "Impact",
+            "Critical Event"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328410638235"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "BANT",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Budget",
+            "Authority",
+            "Needs",
+            "Timeline"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328410638235"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "GPCT",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Goals",
+            "Plans",
+            "Challenges",
+            "Timeline"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328410638235"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "MEDDIC",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Metrics",
+            "Economic Buyer",
+            "Decision Criteria"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328410638235"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "FAINT",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Funds",
+            "Authority",
+            "Interest",
+            "Needs"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37328410638235"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "GTM",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Market Analysis and Product Fit",
+            "Positioning and Messaging"
+          ],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.notta.ai/hc/article_attachments/37293298914331"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notion AI Meeting Notes",
+          "template_or_output": "Sales call / standup / team meeting",
+          "role": "documented_kinds_not_exact_picker_labels",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.notion.com/help/ai-meeting-notes"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "interview",
+      "rows": [
+        {
+          "product": "Granola",
+          "template_or_output": "Hiring",
+          "role": "picker_item_origin_unconfirmed",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/granola-c3940166/oWemjRejdeXPUixm/help-center/assets/hca_01JZNN6324BB9MJTK6NGPQAYWM/wFile_01K811X95NGD0MT2D5856H2X0A-8fd86fa0ad.png?fit=max&auto=format&n=oWemjRejdeXPUixm&q=85&s=8bc0cc29e71f45b4f1dc583d867b8673"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "User interview",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": [
+            "User background",
+            "Current product usage",
+            "Positive feedback and pain points"
+          ],
+          "complete": false,
+          "evidence_type": "third_party",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_53_PM.png"
+          ],
+          "note": "Only the top of the finished note is visible; further sections are cut off. Template screenshot uses lower-case interview."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "Hiring (Advanced)",
+          "role": "built_in",
+          "template_evidence_type": "third_party",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.unite.ai/wp-content/uploads/2025/11/Edit-Post-Granola-Review-%E2%80%B9-Unite-AI-%E2%80%94-WordPress-11-05-2025_05_33_PM.png"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Granola",
+          "template_or_output": "User interview (marketing example)",
+          "role": "screenshot_example",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Onboarding friction",
+            "Core usage",
+            "Feature requests",
+            "Willingness to pay",
+            "Next steps"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://www.granola.ai/use-cases/product"
+          ],
+          "note": "A specific illustrated interview, not proof of the built-in User interview schema."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Intelligent generation",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/en-us/articles/63431072621081-Summary-templates-on-Plaud-Web-for-v4-0-x-or-later"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Interview",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/features/productivity/templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "Candidate Interview",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Otter",
+          "template_or_output": "User Research Interview",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.otter.ai/hc/article_attachments/39670212690455"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Q&A",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fathom",
+          "template_or_output": "Candidate Interview",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Jamie",
+          "template_or_output": "Interview",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/jamie-9c8bb406/o5iSgY0whWFzjukb/images/getting-started/templateDropdown.png?fit=max&auto=format&n=o5iSgY0whWFzjukb&q=85&s=ff9b014515db2e95a2f659aeec72a4a5"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Google Recorder (Pixel)",
+          "template_or_output": "Summarize",
+          "role": "fixed_summary_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.google.com/pixelphone/answer/16267698?hl=en"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Fireflies",
+        "Notta",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "lecture",
+      "rows": [
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Intelligent generation",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/en-us/articles/63431072621081-Summary-templates-on-Plaud-Web-for-v4-0-x-or-later"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Lecture example (template name not visible)",
+          "role": "screenshot_example",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "Theme",
+            "Takeaways",
+            "Highlights",
+            "Chapters & Topics"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/55624401842201"
+          ],
+          "note": "These are visible mind-map branches. They are not independently verified as the text summary headings or an exact template name."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "Training (custom-prompt example)",
+          "role": "documented_custom_example",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Training Summary",
+            "Core Knowledge Points",
+            "Practical Examples",
+            "Detailed Explanation of Key Tools/Methods",
+            "Action Proposals"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://support.notta.ai/hc/en-us/articles/21160589024667-Create-custom-templates"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "Lecture notes / brainstorming (names not exposed)",
+          "role": "announced_kinds_not_exact_template_names",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.notta.ai/en/changelog/"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Apple Notes / Voice Memos",
+          "template_or_output": "Transcript summary",
+          "role": "summary_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.apple.com/en-gb/guide/iphone/iph59143007d/ios"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Google Recorder (Pixel)",
+          "template_or_output": "Summarize",
+          "role": "fixed_summary_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.google.com/pixelphone/answer/16267698?hl=en"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "quick_idea",
+      "rows": [
+        {
+          "product": "Granola",
+          "template_or_output": "Auto",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.granola.ai/help-center/taking-notes/customise-notes-with-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Intelligent generation",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/en-us/articles/63431072621081-Summary-templates-on-Plaud-Web-for-v4-0-x-or-later"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Adaptive Summary",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/58672729733273"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Casual Talk",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/features/productivity/templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Auto Detect",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/getting-started/day-1"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Memo",
+          "role": "auto_detected_capture_kind",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/15391456-how-to-use-voicenotes-on-android"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Clean Up",
+          "role": "creation_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/10371248-how-to-use-create-to-make-ai-creations-in-voicenotes"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Bee",
+          "template_or_output": "Voice notes / journal entries",
+          "role": "documented_entity_not_template",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.bee.computer/docs/api"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Clear & Simple",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Descriptive",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "List",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Write like me",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Simple and clear",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Formal",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Email",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Bullet points",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Personal idea (published example)",
+          "role": "screenshot_example",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/note.webp"
+          ],
+          "note": "Visible content is continuous prose under its generated title, with no section headings in the shown portion; full offscreen note not known."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Slightly",
+          "role": "rewrite_option",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.letterly.app/rewrite-options/"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Magic",
+          "role": "rewrite_option",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.letterly.app/rewrite-options/"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Apple Notes / Voice Memos",
+          "template_or_output": "Transcript summary",
+          "role": "summary_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.apple.com/en-gb/guide/iphone/iph59143007d/ios"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "ChatGPT Record",
+          "template_or_output": "Recording summary canvas",
+          "role": "adaptive_summary",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.openai.com/en/articles/11487532-chatgpt-record"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Notta",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "Google Recorder (Pixel)",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "journal",
+      "rows": [
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Intelligent generation",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/en-us/articles/63431072621081-Summary-templates-on-Plaud-Web-for-v4-0-x-or-later"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Pocket",
+          "template_or_output": "Journaling",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.heypocketai.com/docs/features/productivity/templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Memo",
+          "role": "auto_detected_capture_kind",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/15391456-how-to-use-voicenotes-on-android"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Bee",
+          "template_or_output": "Daily Memory",
+          "role": "screenshot_example",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [
+            "The plan",
+            "Morning",
+            "Afternoon",
+            "Evening"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://cdn.prod.website-files.com/69dd7236d0d093258455ae93/6ac980122f98710c933dd2b0_bd-live-room.png"
+          ],
+          "note": "The plan is content-dependent in this example; this daily aggregate contains several conversations, not one recording."
+        },
+        {
+          "product": "Bee",
+          "template_or_output": "Voice notes / journal entries",
+          "role": "documented_entity_not_template",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://docs.bee.computer/docs/api"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Personal idea (published example)",
+          "role": "screenshot_example",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": [],
+          "complete": false,
+          "evidence_type": "vendor_screenshot",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/note.webp"
+          ],
+          "note": "Visible content is continuous prose under its generated title, with no section headings in the shown portion; full offscreen note not known."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Journal Entry",
+          "role": "rewrite_option",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.letterly.app/rewrite-options/"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Notta",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "appointment",
+      "rows": [
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Intelligent generation",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/en-us/articles/63431072621081-Summary-templates-on-Plaud-Web-for-v4-0-x-or-later"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "SOAP",
+          "role": "marketing_template_label",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://uk.plaud.ai/products/plaud-ai-unlimited-plan?variant=46628032643330"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "SOAP",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": [
+            "Subjective",
+            "Objective",
+            "Assessment",
+            "Plan"
+          ],
+          "complete": true,
+          "evidence_type": "vendor_doc",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8984082-what-are-the-different-note-templates"
+          ],
+          "note": "Transcribed exactly; applies to this documented or pictured output, not a guaranteed invariant."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "SOAP (Issues)",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8984082-what-are-the-different-note-templates"
+          ],
+          "note": "Adds an issue/problem list within Assessment and Plan; exact complete headings not shown."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "H & P",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8984082-what-are-the-different-note-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "ADIME",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8984082-what-are-the-different-note-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "IMIST-AMBO",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8984082-what-are-the-different-note-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "referral letters",
+          "role": "document_type",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8974437-get-started-with-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "discharge summaries",
+          "role": "document_type",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8974437-get-started-with-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "medical certificates",
+          "role": "document_type",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8974437-get-started-with-templates"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Heidi (specialized clinical example)",
+          "template_or_output": "patient explainers",
+          "role": "document_type",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.heidihealth.com/en/articles/8974437-get-started-with-templates"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Notta",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "brainstorm",
+      "rows": [
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Intelligent generation",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/en-us/articles/63431072621081-Summary-templates-on-Plaud-Web-for-v4-0-x-or-later"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Notta",
+          "template_or_output": "Lecture notes / brainstorming (names not exposed)",
+          "role": "announced_kinds_not_exact_template_names",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.notta.ai/en/changelog/"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Notion AI Meeting Notes",
+          "template_or_output": "Auto",
+          "role": "adaptive_default",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.notion.com/help/ai-meeting-notes"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "ChatGPT Record",
+          "template_or_output": "Recording summary canvas",
+          "role": "adaptive_summary",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.openai.com/en/articles/11487532-chatgpt-record"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "todo",
+      "rows": [
+        {
+          "product": "Plaud (app and web)",
+          "template_or_output": "Key Points, Decisions, Tasks, Deadlines & Actions",
+          "role": "community",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://support.plaud.ai/hc/article_attachments/58672729733273"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Voicenotes",
+          "template_or_output": "To-do List",
+          "role": "creation_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/10371248-how-to-use-create-to-make-ai-creations-in-voicenotes"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "List",
+          "role": "rewrite_option",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.letterly.app/rewrite-options/"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Notta",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "standup",
+      "rows": [
+        {
+          "product": "Granola",
+          "template_or_output": "Stand-Up",
+          "role": "picker_item_origin_unconfirmed",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/granola-c3940166/oWemjRejdeXPUixm/help-center/assets/hca_01JZNN6324BB9MJTK6NGPQAYWM/wFile_01K811X95NGD0MT2D5856H2X0A-8fd86fa0ad.png?fit=max&auto=format&n=oWemjRejdeXPUixm&q=85&s=8bc0cc29e71f45b4f1dc583d867b8673"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Fireflies",
+          "template_or_output": "Standup",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://guide.fireflies.ai/articles/9547055509-Fireflies-AI-Meeting-Summaries%253A-View%252C-Customise%252C-Expand%252C-Regenerate"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Jamie",
+          "template_or_output": "Daily Standup",
+          "role": "built_in",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://mintcdn.com/jamie-9c8bb406/o5iSgY0whWFzjukb/images/getting-started/templateDropdown.png?fit=max&auto=format&n=o5iSgY0whWFzjukb&q=85&s=ff9b014515db2e95a2f659aeec72a4a5"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Notion AI Meeting Notes",
+          "template_or_output": "Sales call / standup / team meeting",
+          "role": "documented_kinds_not_exact_picker_labels",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.notion.com/help/ai-meeting-notes"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Plaud (app and web)",
+        "Pocket",
+        "Otter",
+        "Fathom",
+        "Notta",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "project_update",
+      "rows": [
+        {
+          "product": "Fathom",
+          "template_or_output": "Project Update",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "ChatGPT Record",
+          "template_or_output": "Project plan",
+          "role": "chat_transform",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.openai.com/en/articles/11487532-chatgpt-record"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Plaud (app and web)",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Jamie",
+        "Notta",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "project_kickoff",
+      "rows": [
+        {
+          "product": "Fathom",
+          "template_or_output": "Project Kick-Off",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Plaud (app and web)",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Jamie",
+        "Notta",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "retrospective",
+      "rows": [
+        {
+          "product": "Fathom",
+          "template_or_output": "Retrospective",
+          "role": "built_in",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.fathom.video/en/articles/640768"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Plaud (app and web)",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Jamie",
+        "Notta",
+        "Voicenotes",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "email",
+      "rows": [
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Email",
+          "role": "creation_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/10371248-how-to-use-create-to-make-ai-creations-in-voicenotes"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Email",
+          "role": "rewrite_option",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.letterly.app/rewrite-options/"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "ChatGPT Record",
+          "template_or_output": "Follow-up email",
+          "role": "chat_transform",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.openai.com/en/articles/11487532-chatgpt-record"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Plaud (app and web)",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Notta",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "writing",
+      "rows": [
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Blog Post",
+          "role": "creation_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/10371248-how-to-use-create-to-make-ai-creations-in-voicenotes"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Clear & Simple",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Descriptive",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "List",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Write like me",
+          "role": "writing_style",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/images/hero-v2/styles.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Simple and clear",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Formal",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Email",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "AudioPen",
+          "template_or_output": "Bullet points",
+          "role": "web_demo_style",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://www.audiopen.ai/voice-to-text-app"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Significantly",
+          "role": "rewrite_option",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.letterly.app/rewrite-options/"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Fix Grammar",
+          "role": "gallery_rewrite_option",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://letterly.app/images/blog/rewrite-options-gallery.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Newsletter",
+          "role": "gallery_rewrite_option",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://letterly.app/images/blog/rewrite-options-gallery.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Clear & Concise",
+          "role": "gallery_rewrite_option",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://letterly.app/images/blog/rewrite-options-gallery.webp"
+          ],
+          "note": "Exact headings and order not established."
+        },
+        {
+          "product": "Letterly",
+          "template_or_output": "Podcast Intro Script",
+          "role": "gallery_rewrite_option",
+          "template_evidence_type": "vendor_screenshot",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://letterly.app/images/blog/rewrite-options-gallery.webp"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Plaud (app and web)",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Notta",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    },
+    {
+      "kind": "social",
+      "rows": [
+        {
+          "product": "Voicenotes",
+          "template_or_output": "Tweet",
+          "role": "creation_action",
+          "template_evidence_type": "vendor_doc",
+          "headings_in_order": null,
+          "complete": false,
+          "evidence_type": "not_found",
+          "source_urls": [
+            "https://help.voicenotes.com/en/articles/10371248-how-to-use-create-to-make-ai-creations-in-voicenotes"
+          ],
+          "note": "Exact headings and order not established."
+        }
+      ],
+      "no_kind_specific_template_verified": [
+        "Granola",
+        "Plaud (app and web)",
+        "Pocket",
+        "Otter",
+        "Fireflies",
+        "Fathom",
+        "Jamie",
+        "Notta",
+        "Bee",
+        "Omi",
+        "Notion AI Meeting Notes",
+        "AudioPen",
+        "Letterly",
+        "Apple Notes / Voice Memos",
+        "Google Recorder (Pixel)",
+        "ChatGPT Record",
+        "Heidi (specialized clinical example)"
+      ],
+      "warning": "A matching kind is a research classification. It is not an exact product label. Null headings are not_found; incomplete lists must not be treated as full schemas."
+    }
+  ],
+  "notes": [
+    "Generic fixed/adaptive summaries may work for additional kinds; no unobserved per-kind schema is implied.",
+    "Appointment includes clinician-facing Heidi; do not treat SOAP as an appropriate patient-facing personal appointment template without further design work.",
+    "Lecture and journal evidence remains thinner than meeting/sales evidence."
+  ]
+}
