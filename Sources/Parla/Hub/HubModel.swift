@@ -490,8 +490,10 @@ final class HubModel: ObservableObject {
             let scope = row.provider == "anthropic" ? CredentialScope.anthropic : try CredentialScope.compatible(row.baseURL)
             // ponytail: not changeCredential, which would flush the owed settings save; same Keychain slots, so Witty still hears of it.
             let key = remove ? nil : failoverKeyDraft(index)
+            let removed = remove ? removedKeyFingerprint(scope) : nil
             try store.changeCredential(scope: scope, replacement: key)
             if key != nil { providerKeySaved(scope) }
+            if let removed, let provider = linkProvider(scope) { onProviderKeyRemoved(provider, removed) }
             failoverKeyDrafts.removeValue(forKey: scope); failoverMessage = "Key updated."
         } catch { failoverMessage = "Couldn't update the key. Check the server and try again." }
     }
@@ -580,20 +582,35 @@ final class HubModel: ObservableObject {
         flushPendingSave()
         guard saveError == nil || store.migrationError != nil else { throw CredentialFailure("Fix the settings error before changing keys.") }
         defer { refreshCredentialStatus() }
+        let removed = replacement == nil ? removedKeyFingerprint(scope) : nil
         let note = try store.saveCredential(scope: scope, replacement: replacement)
         // Same rule as the store's on-disk strip. Never rehydrate a secret or replace unsaved endpoint/model drafts.
         if scope == .anthropic { settings.anthropicApiKey = nil }
         else if (try? CredentialScope.compatible(settings.cleanup.baseURL)) == scope { settings.cleanup.apiKey = nil }
         if replacement != nil { providerKeySaved(scope) }
+        if let removed, let provider = linkProvider(scope) { onProviderKeyRemoved(provider, removed) }
         return note
     }
 
-    /// A saved key in a slot Witty shares goes to Witty (removals never do). Tests replace it.
+    /// A saved key in a slot Witty shares goes to Witty. Tests replace it.
     var onProviderKeySaved: (LinkProvider) -> Void = { p in
         onMainActor { WittyKeySync.shared.localSaved(p) } // skips keys Witty just sent
     }
+    /// A removed key in a slot Witty shares: Witty removes its copy when it is the same key (`fp`, read before removal).
+    /// Tests replace both.
+    var onProviderKeyRemoved: (LinkProvider, String) -> Void = { p, fp in
+        onMainActor { WittyKeySync.shared.localRemoved(p, fp: fp) } // skips a removal Witty just sent
+    }
+    /// Whether removals reach Witty (sharing is on); the Keychain is read for a fingerprint only then. Tests replace it.
+    var sharesKeysWithWitty: () -> Bool = { Thread.isMainThread && MainActor.assumeIsolated { WittyKeySync.shared.sharing } }
+    private func removedKeyFingerprint(_ scope: CredentialScope) -> String? {
+        guard linkProvider(scope) != nil, sharesKeysWithWitty(),
+              case let .value(key) = store.credentials.read(scope, interactive: false) else { return nil }
+        return LinkKeyFingerprint.of(key)
+    }
+    private func linkProvider(_ scope: CredentialScope) -> LinkProvider? { LinkProvider.allCases.first { $0.scope == scope } }
     private func providerKeySaved(_ scope: CredentialScope) {
-        if let provider = LinkProvider.allCases.first(where: { $0.scope == scope }) { onProviderKeySaved(provider) }
+        if let provider = linkProvider(scope) { onProviderKeySaved(provider) }
     }
 
     @Published var words: [WordRow] = [] { didSet { if !loading { surroundingDraftChanged(); templates.relevantDraftChanged(); onScratchpadDictionaryDraftChanged(); audioImport.invalidate("Dictionary changed. Choose the file again.") }; touch() } }

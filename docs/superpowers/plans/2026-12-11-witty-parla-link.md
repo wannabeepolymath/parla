@@ -179,7 +179,7 @@ func testSocketFileIs0600AndDirectory0700() { /* stat both */ }
   - On `share on` and on reconnect while sharing: send `keyIndex` of saved providers (`read(_, interactive: false)`; skip ones that need a prompt).
   - On `keyIndex` from Witty: providers only Witty has → `keyWant`; only Parla has → `keyPut`; both, same fp → nothing; both, different fp → add to `conflicts`, copy nothing.
   - On `keyWant` → `keyPut` for each held key. On `keyPut` → `CredentialStore.replace`, then remove from `conflicts`.
-  - Removals are never sent.
+  - Removals are sent as `keyRemove` with the removed key's fingerprint (added after this plan; see the spec).
 
 - [ ] **Step 1: Write the failing tests**: `testNotSharingSendsNothing`, `testMissingKeysFlowBothWays`, `testDifferentFingerprintsBecomeConflictAndCopyNothing`, `testResolveUseParlaSendsKeyPut`, `testLocalSaveSendsKeyPutOnlyWhenSharing`, `testKeyPutNeverLogged` (capture `Diagnostics` output; assert key absent).
 - [ ] **Step 2: Run** `swift test --filter WittyKeySyncTests` — FAIL.

@@ -131,18 +131,39 @@ extension HubCleanupFailoverTests {
 }
 
 extension HubCleanupFailoverTests {
-    /// A failover row on a shared slot (here OpenAI) is a save Witty hears about; a removal isn't.
+    /// A failover row on a shared slot (here OpenAI) is a save Witty hears about, and so is its removal (with the
+    /// removed key's fingerprint, read before it went).
     @MainActor func testFailoverKeySaveOnSharedSlotSendsKeyPutWhileSharing() throws {
         let d=try B21AppDocument();_=try d.enable();let h=hub(d)
         var sent:[ParlaLinkOutgoing]=[]
         let sync=WittyKeySync(credentials:d.store.credentials,send:{sent.append($0)},linkReady:{true})
         sync.handle(.share(on:true));sent=[]
         h.onProviderKeySaved={sync.localSaved($0)}
+        h.onProviderKeyRemoved={sync.localRemoved($0,fp:$1)};h.sharesKeysWithWitty={sync.sharing}
         h.failoverBackups=[.init(baseURL:"https://api.openai.com/v1",model:"gpt",source:.scopedKeychain)]
         h.setFailoverKeyDraft(0,"sk-failover");h.changeFailoverKey(0)
         XCTAssertEqual(sent,[.keyPut(provider:"openai",key:"sk-failover")])
-        sent=[];h.changeFailoverKey(0,remove:true);XCTAssertEqual(sent,[])
+        sent=[];h.changeFailoverKey(0,remove:true)
+        XCTAssertEqual(sent,[.keyRemove(provider:"openai",fp:LinkKeyFingerprint.of("sk-failover"))])
+        sync.setSharing(false);sent=[]
+        h.setFailoverKeyDraft(0,"sk-two");h.changeFailoverKey(0);h.changeFailoverKey(0,remove:true)
+        XCTAssertEqual(sent,[]) // not sharing: Witty hears nothing
         h.failoverMessage=nil;h.setFailoverKeyDraft(0,"   ");h.changeFailoverKey(0)
         XCTAssertEqual(sent,[]);XCTAssertNil(h.failoverMessage)
+    }
+
+    /// The Keys page's Remove on a shared slot tells Witty, with the fingerprint of the key that was there.
+    @MainActor func testKeysPageRemovalSendsKeyRemoveWhileSharing() throws {
+        let d=try B21AppDocument();_=try d.enable();let h=hub(d)
+        var sent:[ParlaLinkOutgoing]=[]
+        let sync=WittyKeySync(credentials:d.store.credentials,send:{sent.append($0)},linkReady:{true})
+        sync.handle(.share(on:true))
+        h.onProviderKeySaved={sync.localSaved($0)}
+        h.onProviderKeyRemoved={sync.localRemoved($0,fp:$1)};h.sharesKeysWithWitty={sync.sharing}
+        try h.changeCredential(scope:.anthropic,replacement:"sk-ant-page");sent=[]
+        try h.changeCredential(scope:.anthropic,replacement:nil)
+        XCTAssertEqual(sent,[.keyRemove(provider:"anthropic",fp:LinkKeyFingerprint.of("sk-ant-page"))])
+        sent=[];try h.changeCredential(scope:.anthropic,replacement:nil) // nothing left to remove: nothing sent
+        XCTAssertEqual(sent,[])
     }
 }

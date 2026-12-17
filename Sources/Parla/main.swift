@@ -913,6 +913,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let hub = self.hubBootstrap.existingHub { try hub.changeCredential(scope: scope, replacement: key) }
             else { try self.store.saveCredential(scope: scope, replacement: key) }
         }
+        WittyKeySync.shared.remove = { [weak self] scope in
+            guard let self else { return }
+            if let hub = self.hubBootstrap.existingHub { try hub.changeCredential(scope: scope, replacement: nil) }
+            else { _ = try self.store.saveCredential(scope: scope, replacement: nil) }
+        }
         WittyLink.shared.start() // after `hud` exists; Witty connects as a client
         // No proven intent-specific launch discriminator exists. All launches
         // register passively; setup/model+mic warmup starts at explicit user entry.

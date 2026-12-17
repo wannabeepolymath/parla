@@ -18,6 +18,8 @@ final class WittyLinkProtocolTests: XCTestCase {
                        .keyIndex([LinkKeyFingerprint(p: "openai", fp: "0123456789abcdef")]))
         XCTAssertEqual(WittyLinkMessage.decode(Data(#"{"t":"keyWant","p":["openai","deepgram"]}"#.utf8)), .keyWant(["openai", "deepgram"]))
         XCTAssertEqual(WittyLinkMessage.decode(Data(#"{"t":"keyPut","p":"openai","key":"sk-x"}"#.utf8)), .keyPut(provider: "openai", key: "sk-x"))
+        XCTAssertEqual(WittyLinkMessage.decode(Data(#"{"t":"keyRemove","p":"openai","fp":"0123456789abcdef"}"#.utf8)), .keyRemove(provider: "openai", fp: "0123456789abcdef"))
+        XCTAssertNil(WittyLinkMessage.decode(Data(#"{"t":"keyRemove","p":"openai"}"#.utf8)))
         XCTAssertNil(WittyLinkMessage.decode(Data(#"{"t":"hello","v":1}"#.utf8)))
         XCTAssertNil(WittyLinkMessage.decode(Data("not json".utf8)))
     }
@@ -43,6 +45,8 @@ final class WittyLinkProtocolTests: XCTestCase {
                        #"{"ready":false,"reason":"model","t":"hello","v":1}"# + "\n")
         XCTAssertEqual(String(decoding: ParlaLinkOutgoing.keyPut(provider: "openai", key: "sk-x").encoded(), as: UTF8.self),
                        #"{"key":"sk-x","p":"openai","t":"keyPut"}"# + "\n")
+        XCTAssertEqual(String(decoding: ParlaLinkOutgoing.keyRemove(provider: "openai", fp: "ff").encoded(), as: UTF8.self),
+                       #"{"fp":"ff","p":"openai","t":"keyRemove"}"# + "\n")
     }
 
     func testPrintingMessagesRedactsKeysAndText() {
