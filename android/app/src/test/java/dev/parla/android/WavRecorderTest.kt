@@ -28,7 +28,7 @@ class WavRecorderTest {
     @Test fun emptyAndMaximumSessionRemainValidAndBelowUploadLimit() {
         assertEquals(36, ByteBuffer.wrap(WavHeader.create(0)).order(ByteOrder.LITTLE_ENDIAN).getInt(4))
         val maximum = WavRecorder.MAX_DATA_BYTES
-        assertEquals(9_600_000L, maximum)
+        assertEquals(19_200_000L, maximum)
         assertEquals(maximum.toInt(), ByteBuffer.wrap(WavHeader.create(maximum)).order(ByteOrder.LITTLE_ENDIAN).getInt(40))
         assertTrue(maximum + 44 < 25_000_000)
     }
@@ -38,4 +38,18 @@ class WavRecorderTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun rejectsRiffOverflow() { WavHeader.create(0x1_0000_0000L) }
+
+    @Test fun ownSessionSilencingFailsTheSessionAndLatches() {
+        val watch = SilenceWatch(sessionId = 7)
+        watch.observe(7, clientSilenced = false)
+        watch.observe(9, clientSilenced = true) // Another app's session never affects this one.
+        watch.check()
+        watch.observe(7, clientSilenced = true)
+        val failure = runCatching { watch.check() }.exceptionOrNull()
+        assertTrue(failure is MicrophoneSilencedException)
+        assertEquals("Another app is using the microphone. Stop it (for example the screen recorder) and try again.", failure?.message)
+        watch.observe(7, clientSilenced = false) // Audio already has a gap; un-silencing cannot rescue it.
+        assertTrue(runCatching { watch.check() }.exceptionOrNull() is MicrophoneSilencedException)
+        SilenceWatch(sessionId = 7).check() // A new session starts clean.
+    }
 }

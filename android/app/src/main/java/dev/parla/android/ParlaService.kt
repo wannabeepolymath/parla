@@ -11,7 +11,16 @@ import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import java.io.File
+
+/**
+ * [cleanup] always runs to the end. A canceled caller's withContext still throws on return (prompt cancellation),
+ * so [reset] sits in a finally: otherwise Finish → cancel left `stopping` set and every later tap was refused.
+ */
+internal suspend fun finishSession(cleanup: suspend () -> Unit, reset: () -> Unit) {
+    try { withContext(NonCancellable + Dispatchers.IO) { cleanup() } } finally { reset() }
+}
 
 /** One foreground service owns the overlay and one cancellable session at a time. */
 class ParlaService : Service() {
@@ -27,18 +36,26 @@ class ParlaService : Service() {
     private var stopping = false
     private var anchorOwner: ParlaAccessibilityService? = null
     private var capturedAnchor: EditorAnchor? = null
+    // Only this service creates the kept original, so it owns its suspend-safe expiry (see OriginalCopyOwner.screenChanged).
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { OriginalCopy.screenChanged(intent.action == Intent.ACTION_SCREEN_OFF) }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        SafeStart.get(this) // Counts a native attempt an earlier process never finished, before any new one.
         // Orphaned private audio can remain only after OS/process termination.
         CaptureAudio.sweep(File(cacheDir, "audio"))
         CaptureAudio.sweep(File(cacheDir, "keyboard-audio")) // Previous keyboard cache; never active owners.
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "parla dictation controls", NotificationManager.IMPORTANCE_LOW)
         )
+        registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }, RECEIVER_NOT_EXPORTED)
+        OriginalCopy.interactive = getSystemService(android.os.PowerManager::class.java).isInteractive
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action != HIDE && intent?.action != CANCEL && !requireAccessibilityConsent()) return START_NOT_STICKY
         when (intent?.action) {
             HIDE -> { cancelSession(); stopSelf() }
             CANCEL -> cancelSession()
@@ -59,15 +76,32 @@ class ParlaService : Service() {
             return false
         }
         return try {
-            // Armed while the activity is visible. AudioRecord exists only during an explicit session.
+            // Armed by the visible activity after setup. AudioRecord exists only during an explicit session.
             val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
                 (if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
             startForeground(NOTIFICATION, notification(), types)
-            bubble = BubbleWindow(this, ::toggle, ::beginRecording, ::stopRecording, ::cancelSession)
-            bubble?.show()
-            mutableVisible.value = true
+            bubble = BubbleWindow(this, ::toggle, { beginRecording() }, ::stopRecording, ::cancelSession, ::action)
+            mutableArmed.value = true
             scope.launch { store.data.collect { bubble?.configure(it.settings) } }
-            scope.launch { ParlaAccessibilityService.keyboardBounds.collect { bubble?.placeNearKeyboard(it) } }
+            scope.launch {
+                combine(ParlaAccessibilityService.editActions, store.data, status) { edits, data, state ->
+                    if (state.phase == Phase.RECORDING || state.phase == Phase.PROCESSING) emptyList() else listOfNotNull(
+                        BubbleAction.COMMAND.takeIf { edits.selection },
+                        BubbleAction.PRESET.takeIf { edits.selection && data.presets.any { it.id == data.settings.selectedPresetID } })
+                }.collect { bubble?.setActions(it) }
+            }
+            scope.launch {
+                // Armed is service readiness; attached is whether the control is on screen right now.
+                combine(ParlaAccessibilityService.keyboardBounds, ParlaAccessibilityService.connected, ::Pair).collect { (keyboard, connected) ->
+                    bubble?.placeNearKeyboard(keyboard)
+                    val attach = BubbleVisibility.attached(keyboard, store.accessibilityConsentGranted, connected,
+                        AndroidSettings.canDrawOverlays(this@ParlaService),
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                    // No keyboard means no target: cancel capture. Processing keeps its captured field and never retargets.
+                    if (!attach && status.value.phase == Phase.RECORDING) cancelSession()
+                    bubble?.setVisible(attach)
+                }
+            }
             scope.launch { status.collect { bubble?.render(it); updateNotification() } }
             true
         } catch (_: Exception) {
@@ -85,8 +119,68 @@ class ParlaService : Service() {
         }
     }
 
-    private fun beginRecording() {
-        if (session?.isCompleted == false || stopping) return
+    private fun action(action: BubbleAction) {
+        when (action) {
+            BubbleAction.COMMAND -> beginRecording(command = true)
+            BubbleAction.PRESET -> runPreset()
+        }
+    }
+
+    /** The anchor for a capture, or null after reporting why. Selected-text changes need a non-empty selection. */
+    private fun capture(owner: ParlaAccessibilityService, selected: Boolean): EditorAnchor? {
+        val anchor = owner.captureAnchor({ pkg -> !selected && NearbyText.granted(store.data.value, pkg) }, selected) { cancelSession() }
+        if (anchor == null) fail(if (selected) "Select text in a non-sensitive field, keep your keyboard open, then try again."
+            else "Tap a non-sensitive text field, keep your keyboard open, then try again.")
+        return anchor
+    }
+
+    /** Mac runSelectedPreset: the selected preset's exact intent applied to the frozen selection, no microphone. */
+    private fun runPreset() {
+        if (!requireAccessibilityConsent() || busy()) return
+        if (!store.ready) { fail("Reload or repair local data in Settings → Data recovery."); openApp("Data recovery"); return }
+        val owner = ParlaAccessibilityService.instance ?: run { fail("Enable parla text insertion in accessibility settings, then return to your text field."); return }
+        val anchor = capture(owner, selected = true) ?: return
+        val effective = store.data.value.forApp(anchor.snapshot.packageName)
+        val frozen = if (anchor.privateEditor) effective.copy(settings = effective.settings.copy(noHistory = true, keepLastOriginal = false)) else effective
+        val instruction = runCatching { Pipeline().selectedIntent(frozen) }.getOrElse {
+            owner.release(anchor); fail(it.message ?: "Choose a saved preset in Output settings."); return
+        }
+        val selection = anchor.snapshot.text.substring(minOf(anchor.snapshot.selectionStart, anchor.snapshot.selectionEnd), maxOf(anchor.snapshot.selectionStart, anchor.snapshot.selectionEnd))
+        val op = PendingOperation(); operation = op; anchorOwner = owner; capturedAnchor = anchor
+        mutableStatus.value = DictationStatus(Phase.PROCESSING, "Changing selected text…")
+        session = scope.launch {
+            try {
+                op.advance(PendingOperation.Stage.recognizing)
+                transformFlow(op, owner, anchor, frozen, selection, 0) { instruction }
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) { if (!op.revoked) fail(error.message?.take(250) ?: "Couldn’t change the selected text.")
+            } finally {
+                owner.release(anchor)
+                if (operation === op) { operation = null; capturedAnchor = null; anchorOwner = null }
+                clearBusy()
+            }
+        }
+    }
+
+    private suspend fun transformFlow(op: PendingOperation, owner: ParlaAccessibilityService, anchor: EditorAnchor, frozen: LocalData,
+                                      selection: String, duration: Long, instruction: suspend () -> String) {
+        var spoken = ""
+        DictationFlow().run(op, frozen, TextRules.category(anchor.snapshot.packageName), anchor.snapshot.inputType and 0x20000 == 0, duration,
+            transcribe = { spoken = instruction(); selection },
+            key = store::readKey, save = ::saveHistory,
+            deliver = { text, authorize -> owner.insert(anchor, text, authorize, learn = frozen.dictionary.takeUnless { anchor.privateEditor }) },
+            stage = { stage, message -> if (!op.revoked) mutableStatus.value = DictationStatus(if (stage == PendingOperation.Stage.finished) Phase.IDLE else Phase.PROCESSING, message) },
+            app = anchor.snapshot.packageName,
+            transform = { source, key -> Pipeline().transform(source, spoken, frozen, key) })
+    }
+
+    private fun saveHistory(entry: HistoryEntry, existing: Boolean) = store.update { local ->
+        if (existing) local.copy(history = local.history.map { if (it.id == entry.id) entry else it })
+        else if (local.settings.noHistory) local else local.copy(history = listOf(entry) + local.history)
+    }
+
+    private fun beginRecording(command: Boolean = false) {
+        if (!requireAccessibilityConsent() || busy()) return
         val snapshot = store.data.value
         if (!store.ready) { fail("Reload or repair local data in Settings → Data recovery."); openApp("Data recovery"); return }
         val manager = ModelManager.get(this)
@@ -97,18 +191,26 @@ class ParlaService : Service() {
         if (owner == null) {
             fail("Enable parla text insertion in accessibility settings, then return to your text field."); return
         }
-        val anchor = owner.captureAnchor(false) { cancelSession() }
-        if (anchor == null) { fail("Tap a non-sensitive text field, keep your keyboard open, then try again."); return }
+        val anchor = capture(owner, command) ?: return
         anchorOwner = owner
         capturedAnchor = anchor
         val effective = snapshot.forApp(anchor.snapshot.packageName)
-        val settings = if (anchor.privateEditor) effective.settings.copy(noHistory = true) else effective.settings
+        val settings = if (anchor.privateEditor) effective.settings.copy(noHistory = true, keepLastOriginal = false) else effective.settings
         val frozen = effective.copy(settings = settings)
         val model = manager.selected(settings)
         if (model == null || !manager.file(model).isFile) {
             owner.release(anchor); capturedAnchor = null; anchorOwner = null
             fail("Your speech model is missing. Download it in Models."); openApp(); return
         }
+        OriginalCopy.clear() // a new capture replaces the previous dictation's original
+        if (SafeStart.get(this).paused(model)) {
+            // Refuse before listening, so no speech is recorded only to be refused.
+            owner.release(anchor); capturedAnchor = null; anchorOwner = null
+            fail(SafeStart.PAUSED); openApp(); return
+        }
+        LocalSpeech().warm(manager.file(model), model) // load overlaps recording; the final recognition queues behind it
+        val previewModel = PreviewPolicy.model
+        val preview = PreviewPolicy.active(settings, PreviewPolicy.device(this), manager.file(previewModel).isFile)
         val op = PendingOperation(); operation = op
         op.advance(PendingOperation.Stage.recording)
         val file = CaptureAudio.reserve(File(cacheDir, "audio"))
@@ -119,34 +221,57 @@ class ParlaService : Service() {
         val capture = WavRecorder(this)
         recorder = capture
         startedAt = SystemClock.elapsedRealtime()
-        mutableStatus.value = DictationStatus(Phase.RECORDING, "Listening · tap to finish")
+        mutableStatus.value = DictationStatus(Phase.RECORDING, if (command) "Say how to change the selected text · tap to finish" else "Listening · tap to finish")
         val entered = java.util.concurrent.atomic.AtomicBoolean(false)
+        val timing = TimingSession()
         session = scope.launch {
             entered.set(true)
             try {
-                capture.record(file) { level ->
-                    scope.launch {
-                        if (recorder === capture && mutableStatus.value.phase == Phase.RECORDING) {
-                            mutableStatus.value = mutableStatus.value.copy(level = level)
+                check(MicrophoneOwner.acquire(coroutineContext.job)) { "Finish the microphone test in parla, then try again." }
+                // The draft ends with the recording on every path, before the final recognition is queued behind it.
+                val draft: (suspend () -> Unit)? = if (preview) ({
+                    RecognitionPreview().run(file, manager.file(previewModel), previewModel, frozen.dictionary) { text ->
+                        if (recorder === capture && mutableStatus.value.phase == Phase.RECORDING) mutableStatus.value = mutableStatus.value.copy(draft = text.takeLast(200))
+                    }
+                }) else null
+                recordWithDraft(draft) {
+                    timing.span(TimingStage.record_start, TimingStage.record_stop) {
+                        capture.record(file) { level ->
+                            scope.launch {
+                                if (recorder === capture && mutableStatus.value.phase == Phase.RECORDING) {
+                                    mutableStatus.value = mutableStatus.value.copy(level = level)
+                                }
+                            }
                         }
                     }
                 }
                 ensureActive()
-                recovery.prepare(file,anchor.privateEditor) { op.revoked }
+                // A spoken command is an instruction, not dictation: its audio is never kept for recovery.
+                recovery.prepare(file,anchor.privateEditor || command) { op.revoked }
                 ensureActive()
                 val category = TextRules.category(anchor.snapshot.packageName)
                 val singleLine = anchor.snapshot.inputType and 0x20000 == 0
-                DictationFlow().run(op,frozen,category,singleLine,SystemClock.elapsedRealtime()-startedAt,
-                    transcribe = {
-                        LocalSpeech().transcribe(file,manager.file(model),model,frozen.dictionary,settings.language).also(recovery::recognized)
-                    },
-                    key = { store.readKey(settings) },
-                    save = { entry, existing -> store.update { local ->
-                        if(existing) local.copy(history = local.history.map { if(it.id == entry.id) entry else it })
-                        else if(local.settings.noHistory) local else local.copy(history = listOf(entry)+local.history)
-                    } },
-                    deliver = { text, authorize -> owner.insert(anchor,text,authorize) },
-                    stage = { stage, message -> if(!op.revoked) mutableStatus.value = DictationStatus(if(stage == PendingOperation.Stage.finished) Phase.IDLE else Phase.PROCESSING,message) })
+                val speech: suspend () -> String = {
+                    LocalSpeech().transcribe(file,manager.file(model),model,frozen.dictionary,settings.language,timing = timing).also(recovery::recognized)
+                }
+                val elapsed = SystemClock.elapsedRealtime()-startedAt
+                val editor = anchor.snapshot
+                if (command) transformFlow(op, owner, anchor, frozen,
+                    editor.text.substring(minOf(editor.selectionStart, editor.selectionEnd), maxOf(editor.selectionStart, editor.selectionEnd)), elapsed, speech)
+                else {
+                    // Re-checked against live settings before sending and before accepting the reply.
+                    val nearby = anchor.context.takeIf { it.isNotEmpty() }?.let { prefix ->
+                        NearbyContext(prefix) { anchor.valid && NearbyText.granted(store.data.value, editor.packageName) }
+                    }
+                    DictationFlow().run(op,frozen,category,singleLine,elapsed,
+                        transcribe = speech,
+                        key = store::readKey, failover = store.data, save = ::saveHistory,
+                        deliver = { text, authorize -> owner.insert(anchor,text,authorize,
+                            // Mac no-learning: a capture that read nearby text never teaches the dictionary.
+                            learn = frozen.dictionary.takeIf { !anchor.privateEditor && anchor.context.isEmpty() }) },
+                        stage = { stage, message -> if(!op.revoked) mutableStatus.value = DictationStatus(if(stage == PendingOperation.Stage.finished) Phase.IDLE else Phase.PROCESSING,message) },
+                        timing = timing, app = editor.packageName, nearby = nearby)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -154,18 +279,20 @@ class ParlaService : Service() {
             } finally {
                 capture.stop()
                 owner.release(anchor)
-                withContext(NonCancellable + Dispatchers.IO) {
+                finishSession({
                     // LocalSpeech cancellation revokes immediately; its serial barrier proves actual JNI exit.
-                    recovery.finish(op.revoked || anchor.privateEditor)
+                    recovery.finish(op.revoked || anchor.privateEditor || command)
                     CaptureAudio.release(file)
+                }) {
+                    recorder = null
+                    audio = null
+                    stopping = false
+                    capturedAnchor = null
+                    anchorOwner = null
+                    if (operation === op) { operation = null }
+                    if(recoveryCapture === recovery) recoveryCapture = null
+                    clearBusy()
                 }
-                recorder = null
-                audio = null
-                stopping = false
-                capturedAnchor = null
-                anchorOwner = null
-                if (operation === op) { operation = null }
-                if(recoveryCapture === recovery) recoveryCapture = null
             }
         }
         session?.invokeOnCompletion {
@@ -179,7 +306,7 @@ class ParlaService : Service() {
     private fun stopRecording() {
         if (status.value.phase != Phase.RECORDING || stopping) return
         stopping = true
-        mutableStatus.value = status.value.copy(phase = Phase.PROCESSING, message = "Finishing recording…", level = 0f)
+        mutableStatus.value = status.value.copy(phase = Phase.PROCESSING, message = "Finishing recording…", level = 0f, draft = "")
         recorder?.stop()
     }
 
@@ -198,6 +325,22 @@ class ParlaService : Service() {
     }
 
     private fun fail(message: String) { mutableStatus.value = DictationStatus(Phase.ERROR, message) }
+    /** The previous session is still releasing the microphone/model. An idle-looking control says so instead of ignoring the tap. */
+    private fun busy(): Boolean {
+        if (session?.isCompleted != false && !stopping) return false
+        if (status.value.phase == Phase.IDLE || status.value.phase == Phase.ERROR) mutableStatus.value = BUSY
+        return true
+    }
+    /** The busy notice is transient: once the session it waited for is done, only that exact notice is cleared. */
+    private fun clearBusy() { if (status.value == BUSY) mutableStatus.value = DictationStatus() }
+    private fun requireAccessibilityConsent(): Boolean {
+        if (store.accessibilityConsentGranted) return true
+        cancelSession()
+        fail("Allow text insertion in parla setup first.")
+        openApp("Setup")
+        stopSelf()
+        return false
+    }
     private fun openApp(route: String = "Models") { runCatching { startActivity(Intent(this, MainActivity::class.java).putExtra("route",route).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) } }
     private fun pending(action: String, code: Int) = PendingIntent.getService(this, code, Intent(this, ParlaService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun notification(): Notification {
@@ -214,14 +357,18 @@ class ParlaService : Service() {
     private fun updateNotification() { if (bubble != null) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification()) }
     override fun onBind(intent: Intent?) = null
     override fun onDestroy() {
+        unregisterReceiver(screen)
+        OriginalCopy.clear() // nothing would observe screen-off any more
         cancelSession()
         scope.cancel()
         bubble?.close()
         bubble = null
-        mutableVisible.value = false
+        mutableArmed.value = false
         stopForeground(STOP_FOREGROUND_REMOVE)
+        ResidentSpeech.releaseLater()
         super.onDestroy()
     }
+    override fun onTrimMemory(level: Int) { super.onTrimMemory(level); if (ResidentSpeech.releaseOnTrim(level)) ResidentSpeech.releaseLater() }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -236,11 +383,18 @@ class ParlaService : Service() {
         const val HIDE = "dev.parla.HIDE"
         private const val CHANNEL = "parla_dictation"
         private const val NOTIFICATION = 10
+        private val BUSY = DictationStatus(Phase.ERROR, "Still finishing the last recording. Try again in a moment.")
         private val mutableStatus = MutableStateFlow(DictationStatus())
         val status = mutableStatus.asStateFlow()
-        private val mutableVisible = MutableStateFlow(false)
-        val visible = mutableVisible.asStateFlow()
+        private val mutableArmed = MutableStateFlow(false)
+        /** The service is running and ready; the control itself appears only while a keyboard is open. */
+        val armed = mutableArmed.asStateFlow()
         fun command(context: Context, action: String) {
+            if ((action == SHOW || action == TOGGLE) && !Store.get(context).accessibilityConsentGranted) {
+                context.startActivity(Intent(context, MainActivity::class.java).putExtra("route", "Setup")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                return
+            }
             val intent = Intent(context, ParlaService::class.java).setAction(action)
             if (action == SHOW || action == TOGGLE) context.startForegroundService(intent) else context.startService(intent)
         }

@@ -24,14 +24,11 @@ internal fun presetLabel(value: String) = if(value == "translation") "Translate"
 internal fun speechModelLabel(value: String) = when(value) {
     "" -> "Use default model"
     "base.en" -> "Base · English"
+    "base.en-q8_0" -> "Base · English · compact"
     "small.en-q5_1" -> "Small · English"
     "large-v3-turbo-q5_0" -> "Large v3 Turbo · Multilingual"
+    SpeechModel.IMPORTED_ID -> "Your imported model · Not verified"
     else -> "Choose a speech model"
-}
-internal fun providerLabel(value: String) = when(value) {
-    "anthropic" -> "Anthropic"
-    "openai-compatible" -> "OpenAI compatible"
-    else -> "Choose a provider"
 }
 internal fun screenLabel(route: String) = when(route) {
     "Practice" -> "Try it here"

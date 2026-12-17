@@ -38,6 +38,21 @@ internal object RecoveryVault {
     @Synchronized fun clear() { expiry?.cancel(); mutable.value = null }
     fun current(now: Long = System.currentTimeMillis()) = mutable.value?.takeIf { it.expiresAt > now }
 }
+/**
+ * Mac pendingHistory: rows whose history write failed, kept in memory until parla closes (newest 10).
+ * Retry only writes the kept row; it never recognizes, cleans or sends anything again.
+ */
+internal object PendingHistory {
+    const val MAX = 10
+    private val mutable = MutableStateFlow<List<HistoryEntry>>(emptyList())
+    val value = mutable.asStateFlow()
+    @Synchronized fun put(entry: HistoryEntry) { mutable.value = (listOf(entry) + mutable.value.filterNot { it.id == entry.id }).take(MAX) }
+    @Synchronized fun discard(id: String) { mutable.value = mutable.value.filterNot { it.id == id } }
+    @Synchronized fun retry(id: String, write: (HistoryEntry) -> Boolean): Boolean {
+        val entry = mutable.value.firstOrNull { it.id == id } ?: return false
+        return write(entry).also { if(it) discard(id) }
+    }
+}
 internal data class RetryProposal(val token: String, val source: HistoryEntry, val result: String, val summary: String)
 internal class HistoryRetry {
     private val owners = mutableMapOf<String,String>()
@@ -45,15 +60,11 @@ internal class HistoryRetry {
     @Synchronized fun invalidate(id: String) { owners.remove(id) }
     @Synchronized fun clear() { owners.clear() }
     @Synchronized fun valid(token: String, source: HistoryEntry, rows: List<HistoryEntry>) = owners[source.id] == token && rows.any { it == source }
-    suspend fun propose(token: String, source: HistoryEntry, frozen: LocalData, key: () -> String, applyPreset: Boolean = false, pipeline: Pipeline = Pipeline()): RetryProposal {
+    suspend fun propose(token: String, source: HistoryEntry, frozen: LocalData, key: (String) -> String, applyPreset: Boolean = false, pipeline: Pipeline = Pipeline()): RetryProposal {
         require(source.raw.isNotEmpty()) { "There is no original text to retry." }
         val settings = frozen.settings.copy(outputMode = if(applyPreset) "selectedPreset" else "cleanup")
         val result = pipeline.clean(source.raw,frozen.copy(settings = settings),key = key)
         require(result.warning == null) { result.warning.orEmpty() }
         return RetryProposal(token,source,result.text,"Uses your current settings for general text. Nothing inserted into an app. Style: ${styleLabel(settings.style)}." )
     }
-}
-internal fun exportHistory(rows: List<HistoryEntry>, markdown: Boolean): String = rows.joinToString("\n\n") { row ->
-    if(markdown) "## ${java.util.Date(row.createdAt)}\n\n${row.text}\n\n### Original\n\n${row.raw}\n\n${row.note}"
-    else "${java.util.Date(row.createdAt)}\n${row.text}\nOriginal:\n${row.raw}\n${row.note}"
 }
