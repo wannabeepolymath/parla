@@ -1,10 +1,12 @@
 package dev.parla.android
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
 import android.os.Handler
 import android.os.Looper
 import android.view.*
+import android.view.animation.DecelerateInterpolator
 import kotlin.math.abs
 
 /** Idle shortcuts beside the control: selected-text changes. */
@@ -27,6 +29,8 @@ class BubbleWindow(
     private var scale = 1f
     private var requestedScale = 1f
     private var docked = true
+    private var right = false
+    private var snap: ValueAnimator? = null
     private var keyboard: ScreenRect? = null
     private var shown = false
     private val params = WindowManager.LayoutParams(dp(56f), dp(56f), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -66,6 +70,7 @@ class BubbleWindow(
         view.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    snap?.cancel()
                     downX = event.rawX; downY = event.rawY; originX = params.x; originY = params.y
                     dragging = false; holding = false
                     if (idle() && event.x < dp(56f * scale)) handler.postDelayed(hold, 350)
@@ -81,9 +86,11 @@ class BubbleWindow(
                 MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(hold)
                     if (dragging) {
+                        right = BubblePlacement.nearestRight(params.x, params.width, safeArea())
                         docked = false
                         dragging = false
-                        Store.get(context).update { it.copy(settings = it.settings.copy(bubbleX = params.x, bubbleY = params.y, bubbleDocked = false)) }
+                        snapToSide()
+                        Store.get(context).update { it.copy(settings = it.settings.copy(bubbleRight = right, bubbleY = params.y, bubbleDocked = false)) }
                     }
                     else if (holding) onRelease()
                     else if (idle() && event.x >= dp(56f * scale)) actionAt(event.x)?.let(onAction)
@@ -91,7 +98,10 @@ class BubbleWindow(
                     else if (state.phase != Phase.PROCESSING) { holdMode = false; view.performClick() }
                     holding = false
                 }
-                MotionEvent.ACTION_CANCEL -> { handler.removeCallbacks(hold); if (holding) onCancel(); holding = false }
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(hold); if (holding) onCancel(); holding = false
+                    if (dragging) { dragging = false; applyPlacement() } // abandoned drag: back to the saved side
+                }
             }
             true
         }
@@ -104,7 +114,7 @@ class BubbleWindow(
             // Overlay permission can be revoked at any time; stay detached rather than crash the service.
             shown = runCatching { wm.addView(view, params) }.isSuccess
         } else {
-            handler.removeCallbacks(hold); dragging = false; holding = false
+            handler.removeCallbacks(hold); snap?.end(); dragging = false; holding = false
             runCatching { wm.removeView(view) }; shown = false
         }
     }
@@ -120,8 +130,9 @@ class BubbleWindow(
     fun configure(settings: Settings) {
         requestedScale = settings.bubbleSize.coerceIn(.7f, 1.5f)
         docked = settings.bubbleDocked
+        right = settings.bubbleRight
         updateSize()
-        if (!dragging) { params.x = settings.bubbleX; params.y = settings.bubbleY }
+        if (!dragging) params.y = settings.bubbleY
         view.alpha = settings.bubbleOpacity.coerceIn(.2f, 1f)
         applyPlacement()
         view.invalidate()
@@ -147,9 +158,20 @@ class BubbleWindow(
         val relativeKeyboard = if (followKeyboard) keyboard?.let {
             ScreenRect(it.left - origin.left, it.top - origin.top, it.right - origin.left, it.bottom - origin.top)
         } else null
-        val position = BubblePlacement.place(params.x, params.y, params.width, params.height, safeArea(), relativeKeyboard, dp(8f))
+        val side = if (dragging || snap?.isRunning == true) null else right
+        val position = BubblePlacement.place(params.x, params.y, params.width, params.height, safeArea(), relativeKeyboard, dp(8f), side)
         params.x = position.x; params.y = position.y
         if (shown) wm.updateViewLayout(view, params)
+    }
+    /** Desktop parity: after a drop, glide to the chosen edge; later width changes stay pinned to it. */
+    private fun snapToSide() {
+        val to = BubblePlacement.place(params.x, params.y, params.width, params.height, safeArea(), null, dp(8f), right).x
+        snap?.cancel()
+        snap = ValueAnimator.ofInt(params.x, to).apply {
+            duration = 250; interpolator = DecelerateInterpolator()
+            addUpdateListener { params.x = it.animatedValue as Int; applyPlacement() }
+            start()
+        }
     }
     private fun dp(value: Float) = (value * density).toInt()
     private companion object {

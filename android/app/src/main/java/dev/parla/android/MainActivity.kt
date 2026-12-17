@@ -695,9 +695,9 @@ private fun PositionScreen(settings: Settings, onChange: (Settings) -> Unit) {
                 Text("Follow keyboard", modifier = Modifier.weight(1f))
                 Switch(settings.bubbleDocked, { onChange(settings.copy(bubbleDocked = it)) })
             }
-            Text("The voice control appears only while your keyboard is open. Follow keyboard keeps it just above the keyboard; drag it to place it manually. Floating or split keyboards may need manual adjustment.", color = Muted, style = BodyStyle)
+            Text("The voice control appears only while your keyboard is open. It sits against the left or right edge of the screen. Follow keyboard keeps it just above the keyboard. Drag it to move it: it snaps to the nearer edge and stays at the height you drop it. Floating or split keyboards may need manual adjustment.", color = Muted, style = BodyStyle)
         }
-        OutlinedButton(onClick = { onChange(settings.copy(bubbleX = 16, bubbleY = 280, bubbleDocked = true)) }) { Text("Reset position") }
+        OutlinedButton(onClick = { onChange(settings.copy(bubbleRight = false, bubbleY = 280, bubbleDocked = true)) }) { Text("Reset position") }
     }
 }
 @Composable

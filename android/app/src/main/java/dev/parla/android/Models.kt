@@ -31,7 +31,8 @@ data class Settings(
     val historyLimit: Int = 50,
     val bubbleSize: Float = .85f,
     val bubbleOpacity: Float = .8f,
-    val bubbleX: Int = 16,
+    /** Side edge the control sticks to; false = left. */
+    val bubbleRight: Boolean = false,
     val bubbleY: Int = 280,
     val bubbleDocked: Boolean = true,
     /** Desktop keepLastOriginalEnabled: last original in RAM for 30 s, independent of history. */

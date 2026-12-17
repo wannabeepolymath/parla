@@ -90,7 +90,7 @@ internal object LocalDataCodec {
             .put("historyLimit", s.historyLimit)
             .put("bubbleSize", s.bubbleSize.toDouble())
             .put("bubbleOpacity", s.bubbleOpacity.toDouble())
-            .put("bubbleX", s.bubbleX)
+            .put("bubbleRight", s.bubbleRight)
             .put("bubbleY", s.bubbleY)
             .put("bubbleDocked", s.bubbleDocked)
             .put("keepLastOriginal", s.keepLastOriginal)
@@ -133,7 +133,7 @@ internal object LocalDataCodec {
         require(!s.has("historyLimit") || s.get("historyLimit") is Number)
         require(!s.has("bubbleSize") || s.get("bubbleSize") is Number)
         require(!s.has("bubbleOpacity") || s.get("bubbleOpacity") is Number)
-        require(!s.has("bubbleX") || s.get("bubbleX") is Number)
+        require(!s.has("bubbleRight") || s.get("bubbleRight") is Boolean)
         require(!s.has("bubbleY") || s.get("bubbleY") is Number)
         require(!s.has("bubbleDocked") || s.get("bubbleDocked") is Boolean)
         require(!s.has("backupReview") || s.get("backupReview") is String)
@@ -174,7 +174,7 @@ internal object LocalDataCodec {
             historyLimit = if(s.has("historyLimit")) s.getInt("historyLimit") else if(version == 1) maxOf(50,root.optJSONArray("history")?.length() ?: 0).coerceAtMost(1000) else d.historyLimit,
             bubbleSize = if(s.has("bubbleSize")) s.getDouble("bubbleSize").toFloat() else d.bubbleSize,
             bubbleOpacity = if(s.has("bubbleOpacity")) s.getDouble("bubbleOpacity").toFloat() else d.bubbleOpacity,
-            bubbleX = if(s.has("bubbleX")) s.getInt("bubbleX") else d.bubbleX,
+            bubbleRight = if(s.has("bubbleRight")) s.getBoolean("bubbleRight") else d.bubbleRight,
             bubbleY = if(s.has("bubbleY")) s.getInt("bubbleY") else d.bubbleY,
             bubbleDocked = if(s.has("bubbleDocked")) s.getBoolean("bubbleDocked") else d.bubbleDocked,
             keepLastOriginal = if(s.has("keepLastOriginal")) s.getBoolean("keepLastOriginal") else d.keepLastOriginal,
