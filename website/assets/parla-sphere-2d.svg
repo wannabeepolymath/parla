@@ -3,7 +3,7 @@
   <!-- The icon's pills on the equator of a ball turning about its vertical axis.
        One 30° step per loop: each pill moves into the next one's place.
        Drawn back to front; the stroke is the gap between pills, so set
-       --parla-bg to the colour behind the mark. Geometry: ParlaSphere.pill(). -->
+       the background variable to the colour behind the mark. Geometry: ParlaSphere.pill(). -->
   <ellipse cx="-235.00" rx="0.00" ry="65.93">
     <animate attributeName="cx" dur="2s" repeatCount="indefinite" values="-235.00;-234.96;-234.86;-234.68;-234.43;-234.11;-233.71;-233.25;-232.71;-232.11;-231.43;-230.68;-229.86;-228.98;-228.02;-226.99;-225.90;-224.73;-223.50;-222.20;-220.83;-219.39;-217.89;-216.32;-214.68;-212.98;-211.22;-209.39;-207.49;-205.54;-203.52"/>
     <animate attributeName="rx" dur="2s" repeatCount="indefinite" values="0.00;1.07;2.18;3.32;4.49;5.70;6.94;8.22;9.53;10.88;12.26;13.68;15.13;16.62;18.15;19.71;21.31;22.94;24.62;26.33;28.08;29.86;31.68;33.54;35.44;35.98;36.42;36.86;37.31;37.75;38.20"/>
