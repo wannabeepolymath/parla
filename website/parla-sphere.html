@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parla 2D voice sphere</title>
+  <script src="assets/parla-sphere.js"></script>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; font: 14px var(--font-sans, system-ui, sans-serif) }
+    main { max-width: 760px; margin-inline: auto }
+    .stage {
+      position: relative;
+      padding: 16px 16px 36px;
+      border-radius: var(--radius, 18px);
+      color: #faf9ff;
+      background: #1a1a1a;
+      color-scheme: dark;
+    }
+    .scene { display: grid; place-items: center; height: 310px }
+    .pill { display: flex; align-items: center; justify-content: center; gap: 10px }
+    .pill span { display: none }
+    parla-sphere { width: min(292px, 82vw) }
+    .compact .pill {
+      height: 44px;
+      padding: 0 18px 0 9px;
+      border-radius: 22px;
+      border: 1px solid #a26ec199;
+      background: #1a1a1a;
+    }
+    .compact .pill span { display: inline; font: 500 13px system-ui, sans-serif }
+    .compact parla-sphere { width: 34px }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 24px;
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      color: #d3d2d9;
+      font: 500 13px var(--font-sans, system-ui, sans-serif);
+      transition: background-color 140ms, transform 130ms;
+    }
+    button:hover { background: #ffffff12; color: white }
+    button:active { transform: scale(.97) }
+    button:focus-visible { outline: 2px solid #d3bbf1; outline-offset: 2px }
+    svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+    .controls { display: flex; justify-content: center; gap: 6px; padding-top: 4px }
+    #demo { background: #ffffff10; box-shadow: inset 0 0 0 1px #ffffff13; min-width: 125px; color: #faf9ff }
+    #demo:hover { background: #ffffff1c }
+    #mic[aria-pressed=true] { color: #ffaaa9; background: #f4777717 }
+    #size { position: absolute; top: 10px; right: 10px; width: 40px; padding: 0; color: #b2b1bd }
+    #size[aria-pressed=false] .expand, #size[aria-pressed=true] .shrink,
+    #demo[aria-pressed=true] .play, #demo[aria-pressed=false] .pause,
+    #mic[aria-pressed=true] .mic, #mic[aria-pressed=false] .stop { display: none }
+    #status { position: absolute; inset: auto 12px 6px; margin: 0; color: #ceccd7; text-align: center; font-size: 12px; line-height: 14px }
+    @media (max-width: 320px) { button { padding-inline: 8px } #demo { min-width: 110px } }
+    @media (prefers-reduced-motion: reduce) { button { transition: none } }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Parla voice sphere">
+      <div class="scene">
+        <div class="pill">
+          <parla-sphere aria-hidden="true"></parla-sphere>
+          <span>Listening…</span>
+        </div>
+      </div>
+      <button id="size" aria-pressed="false" title="Show dictation size" aria-label="Show dictation size">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path class="shrink" d="M9 3v6H3m12 12v-6h6M3 3l6 6m6 6 6 6"/>
+          <path class="expand" d="M15 3h6v6M9 21H3v-6M3 21l7-7m4-4 7-7"/>
+        </svg>
+      </button>
+      <div class="controls">
+        <button id="demo" aria-pressed="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true" style="fill:currentColor;stroke:none">
+            <path class="pause" d="M6 4h4v16H6zm8 0h4v16h-4z"/>
+            <path class="play" d="M6 3.8a1 1 0 0 1 1.5-.9L21 11a1.15 1.15 0 0 1 0 2L7.5 21.1a1 1 0 0 1-1.5-.9Z"/>
+          </svg>
+          <span>Pause demo</span>
+        </button>
+        <button id="mic" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <g class="mic"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 19v3"/></g>
+            <rect class="stop" x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/>
+          </svg>
+          <span>Use mic</span>
+        </button>
+      </div>
+      <p id="status" role="status"></p>
+    </section>
+  </main>
+  <script>
+    const sphere = document.querySelector('parla-sphere');
+    const demo = document.querySelector('#demo');
+    const mic = document.querySelector('#mic');
+    const size = document.querySelector('#size');
+    const message = document.querySelector('#status');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    let mode, frame, audio, stream;
+
+    size.onclick = () => {
+      const small = document.querySelector('.scene').classList.toggle('compact');
+      size.setAttribute('aria-pressed', small);
+      size.title = small ? 'Enlarge sphere' : 'Show dictation size';
+      size.setAttribute('aria-label', size.title);
+    };
+
+    // A silent sequence of syllables, with space between phrases.
+    const pattern = [0, .4, .14, .93, .26, .53, .06, .68, .25, .9, .34, .1, 0, 0, 0,
+      .16, .69, .3, .84, .24, .65, .13, .5, .3, .75, .04, 0, 0, 0, 0];
+    let beat = 0, last;
+    function simulate(time) {
+      beat = (beat + Math.max(0, Math.min(100, time - last)) / 155) % pattern.length;
+      last = time;
+      sphere.level = pattern[Math.floor(beat)];
+      frame = requestAnimationFrame(simulate);
+    }
+
+    function setMode(next, note = '') {
+      cancelAnimationFrame(frame);
+      stream?.getTracks().forEach(track => track.stop());
+      audio?.close();
+      stream = audio = null;
+      mode = next;
+      message.textContent = note;
+      demo.setAttribute('aria-pressed', mode === 'demo');
+      demo.querySelector('span').textContent = mode === 'demo' ? 'Pause demo' : 'Play demo';
+      mic.setAttribute('aria-pressed', mode === 'mic');
+      mic.querySelector('span').textContent = mode === 'mic' ? 'Stop mic' : 'Use mic';
+      sphere.level = 0;
+      sphere.toggleAttribute('play', mode !== 'paused');
+      sphere.toggleAttribute('paused', mode === 'paused');
+      if (mode === 'demo') {
+        last = performance.now();
+        frame = requestAnimationFrame(simulate);
+      }
+    }
+
+    async function listen() {
+      const previous = mode;
+      setMode('mic', 'Waiting for microphone access…');
+      let context;
+      try {
+        context = audio = new AudioContext();
+        await context.resume();
+        if (audio !== context) return;
+        const input = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // The user may have stopped or switched modes during the permission prompt.
+        if (audio !== context) {
+          input.getTracks().forEach(track => track.stop());
+          return;
+        }
+        stream = input;
+        stream.getAudioTracks()[0].onended = () => {
+          if (audio === context) setMode('paused', 'Microphone disconnected.');
+        };
+        const meter = context.createAnalyser();
+        meter.fftSize = 1024;
+        context.createMediaStreamSource(input).connect(meter);
+        const samples = new Float32Array(meter.fftSize);
+        message.textContent = 'Live mic · Audio stays on this device';
+        function measure() {
+          meter.getFloatTimeDomainData(samples);
+          let sum = 0;
+          for (const sample of samples) sum += sample * sample;
+          const rms = Math.sqrt(sum / samples.length);
+          sphere.level = (20 * Math.log10(Math.max(rms, .001)) + 50) / 33;
+          frame = requestAnimationFrame(measure);
+        }
+        measure();
+      } catch {
+        if (audio === context || !context) {
+          setMode(previous, 'No mic access. Open the preview in a browser and allow access.');
+        }
+      }
+    }
+
+    demo.onclick = () => setMode(mode === 'demo' ? 'paused' : 'demo');
+    mic.onclick = () => mode === 'mic' ? setMode('paused') : listen();
+    const stopMic = () => { if (mode === 'mic') setMode('paused'); };
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopMic(); });
+    addEventListener('pagehide', stopMic);
+    reduced.addEventListener('change', () => { if (reduced.matches) setMode('paused'); });
+    setMode(reduced.matches ? 'paused' : 'demo');
+  </script>
+</body>
+</html>
