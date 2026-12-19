@@ -296,12 +296,26 @@ struct HubTemplatesView: View {
         let key = derivedKey(label, avoiding: others)
         if inStep, !key.isEmpty, key != field.key {
             if !field.key.isEmpty {
-                editor.body = editor.body.replacingOccurrences(of: "{{\(field.key)}}", with: "{{\(key)}}")
+                editor.body = renamingPlaceholder(editor.body, from: field.key, to: key)
             }
             editor.fields[index].key = key
         }
         editor.fields[index].label = label
         return editor
+    }
+
+    /// Rewrites real `{{old}}` placeholders only. `{{{{` and `}}}}` escapes are copied first, in the
+    /// same byte order GuidedTemplateProgram scans, so escaped literal markers stay byte-identical.
+    static func renamingPlaceholder(_ body: String, from old: String, to new: String) -> String {
+        let bytes = Array(body.utf8), target = Array("{{\(old)}}".utf8)
+        var output: [UInt8] = [], index = 0
+        while index < bytes.count {
+            let rest = bytes[index...]
+            if rest.starts(with: "{{{{".utf8) || rest.starts(with: "}}}}".utf8) { output += rest.prefix(4); index += 4 }
+            else if rest.starts(with: target) { output += "{{\(new)}}".utf8; index += target.count }
+            else { output.append(bytes[index]); index += 1 }
+        }
+        return String(decoding: output, as: UTF8.self)
     }
 
     /// "Steps to reproduce" → "steps_to_reproduce": lowercase letters, digits and _,
