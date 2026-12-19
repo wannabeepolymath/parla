@@ -98,6 +98,26 @@ final class CleanupTests: XCTestCase {
         XCTAssertTrue(prompt.contains("Do not add an email greeting, body structure"))
     }
 
+    // "Keep the same language" is honoured by online providers too, which build
+    // their prompt from the same PromptBuilder; without it, nothing is added.
+    func testSameLanguageRewriteIsStatedInTheProviderPrompt() async throws {
+        struct Capture: CleanupProviding {
+            let prompts: (String) -> Void
+            func clean(transcript: String, context: CleanupContext) async throws -> String {
+                prompts(PromptBuilder.system(context: context)); return "Done."
+            }
+        }
+        var settings = Settings(); settings.cleanup.provider = "openai-compatible"
+        var prompts: [String] = []
+        for keep in [true, false] {
+            let preset = TransformPreset(name: "Friendly", instruction: "Make it friendlier", localPreserveSourceLanguage: keep)
+            _ = try await IntentionalTransform(source: "Send the report today.", instruction: preset.intent, settings: settings, preset: preset)
+                .run { _ in Capture(prompts: { prompts.append($0) }) }
+        }
+        XCTAssertTrue(prompts[0].contains("Keep the text in its original language. Never translate it."))
+        XCTAssertFalse(prompts[1].contains("original language"))
+    }
+
     func testTransformPromptBranch() {
         let ctx = CleanupContext(
             dictionary: ["Kubernetes"],
