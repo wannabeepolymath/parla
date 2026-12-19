@@ -1454,6 +1454,34 @@ final class AudioImportPageControlTests: XCTestCase {
         }
         XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, engine: .whisper))
     }
+    func testByteLimitMessageSaysHowLongA48kHzWAVCanBe() throws {
+        let physical = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil)); defer { free(physical) }
+        let directory = URL(fileURLWithPath: String(cString: physical)).appendingPathComponent("parla-limits-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Selection checks only the size, so a sparse file of the right length is enough.
+        func sized(_ name: String, seconds: Int, rate: Int) throws -> URL {
+            let url = directory.appendingPathComponent(name)
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+            let handle = try FileHandle(forWritingTo: url); try handle.truncate(atOffset: UInt64(44 + seconds * rate * 2)); try handle.close()
+            return url
+        }
+        let owner = AudioImportOwner()
+        owner.select(try sized("four-minutes-48k.wav", seconds: 240, rate: 48_000))
+        XCTAssertNil(owner.source)
+        XCTAssertEqual(owner.message, "Choose a WAV file under 20 MB. At 48 kHz that’s about 3½ minutes.")
+        // Ten minutes at 16 kHz fits the byte limit; one frame more is still refused.
+        owner.select(try sized("ten-minutes-16k.wav", seconds: 600, rate: 16_000))
+        XCTAssertNotNil(owner.source)
+        func le32(_ value: Int) -> Data { withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) } }
+        let pcm = 2 * (600 * 16_000 + 1)
+        var wav = Data("RIFF".utf8); wav += le32(36 + pcm); wav += Data("WAVEfmt ".utf8)
+        wav += Data([16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0x3E, 0, 0, 0, 0x7D, 0, 0, 2, 0, 16, 0])
+        wav += Data("data".utf8); wav += le32(pcm); wav += Data(count: pcm)
+        XCTAssertThrowsError(try ImportedAudio.decode(wav)) {
+            XCTAssertEqual($0 as? ImportedAudio.Failure, .duration)
+        }
+    }
 }
 
 extension AudioImportTests {
