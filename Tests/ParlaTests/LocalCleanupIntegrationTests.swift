@@ -472,8 +472,8 @@ extension LocalCleanupIntegrationTests {
         r.hub.discardHistoryRetry(entry.id); try await r.close()
     }
 
-    @MainActor func testSegmentedLocalPreflightRefusesWholeOrAnyShortSegmentBeforeGeneration() async throws {
-        for text in [String(repeating: "word ", count: 1800), String(repeating: "Please review all complete details before the meeting tomorrow ", count: 65) + String(repeating: "x", count: 100)] {
+    @MainActor func testSegmentedLocalPreflightRefusesWholeOrAnyOtherScriptSegmentBeforeGeneration() async throws {
+        for text in [String(repeating: "word ", count: 1800), String(repeating: "Please review all complete details before the meeting tomorrow ", count: 65) + String(repeating: "न", count: 100)] {
             let r = try LocalAppRig(); let row = HistoryEntry(raw: text); XCTAssertTrue(r.history.append(row))
             r.hub.segmentedRetryFactory = { settings, _, access, policy, usage in
                 try ParlaCore.makeCleanupClient(settings: settings, env: LocalAppRig.forbiddenEnvironment(), credentials: LocalAppRig.forbiddenCredentials(),
