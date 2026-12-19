@@ -1436,6 +1436,18 @@ final class AudioImportPageControlTests: XCTestCase {
         // Saved imports are raw text only, whatever the timestamps toggle says.
         XCTAssertEqual(AudioImportOwner.keepDetail, "Saves the chosen file, then transcribes it without timestamps")
     }
+    func testTimestampsAndKeepAreUnavailableForFilesThatCannotUseThem() {
+        for format in [ImportedAudio.SourceFormat.m4a, .mp3, .mov] {
+            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(format, engine: .whisper), "Timestamps need a 16 kHz mono WAV.")
+        }
+        for format in [ImportedAudio.SourceFormat.m4a, .mp3] {
+            XCTAssertEqual(AudioImportOwner.keepUnavailable(format), "M4A and MP3 files can’t be kept yet.")
+        }
+        // An eligible WAV with Whisper still offers timestamps; WAV and MOV can still be kept.
+        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, engine: .whisper))
+        XCTAssertNil(AudioImportOwner.keepUnavailable(.wav)); XCTAssertNil(AudioImportOwner.keepUnavailable(.mov))
+        XCTAssertNil(AudioImportOwner.keepUnavailable(nil))
+    }
 }
 
 extension AudioImportTests {
