@@ -96,6 +96,17 @@ public struct Pipeline {
             }.first?.value
     }
 
+    /// The snippets whose trigger was spoken somewhere in the transcript, folded
+    /// by the same normalizer as `snippetExpansion`. Only these reach a provider:
+    /// the rest have nothing to do with this dictation.
+    public static func spokenSnippets(transcript: String, snippets: [String: String]) -> [String: String] {
+        let spoken = " " + Eval.normalizeForWER(transcript) + " "
+        return snippets.filter {
+            let key = Eval.normalizeForWER($0.key)
+            return !key.isEmpty && spoken.contains(" " + key + " ")
+        }
+    }
+
     /// LLM cleanup, sanitized. Never throws — cleanup must never kill a
     /// dictation, so failures hand back the raw transcript and a safe message
     /// so the caller can tell the user why nothing changed.
@@ -132,7 +143,7 @@ public struct Pipeline {
     }
 
     private func cleanWithProvider(transcript: String, settings s: Settings) async -> (text: String, failure: String?) {
-        let ctx = CleanupContext(dictionary: s.dictionary, snippets: s.snippets,
+        let ctx = CleanupContext(dictionary: s.dictionary, snippets: Pipeline.spokenSnippets(transcript: transcript, snippets: s.snippets),
                                  appName: nil, bundleID: frontBundleID(),
                                  browserURL: frontBrowserURL(), singleLine: singleLine, style: s.cleanupStyle)
         do {

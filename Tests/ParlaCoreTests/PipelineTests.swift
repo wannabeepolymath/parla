@@ -183,6 +183,21 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    // Only snippets whose trigger was spoken reach the provider, matched by the
+    // same case/punctuation folding as the exact-match fast path.
+    func testOnlySpokenSnippetsReachTheProvider() async {
+        let snippets = ["my address": "1 Main Street", "cal one": "URL", "sign off": "Best, Sam"]
+        var sent: [[String: String]] = []
+        let p = makePipeline(transcript: "x", snippets: snippets) { t, ctx in sent.append(ctx.snippets); return t }
+        for spoken in ["please send it to my address", "Please send it to My Address.", "send it to my address, then cal one"] {
+            _ = await p.clean(transcript: spoken)
+        }
+        _ = await p.clean(transcript: "please send it to myaddress")
+        _ = await p.clean(transcript: "nothing to expand here")
+        XCTAssertEqual(sent, [["my address": "1 Main Street"], ["my address": "1 Main Street"],
+                              ["my address": "1 Main Street", "cal one": "URL"], [:], [:]])
+    }
+
     func testRepeatedSnippetExpansionsRaiseAllowancePerOccurrence() async {
         let expansion = String(repeating: "x", count: 260)
         let cleaned = expansion + expansion

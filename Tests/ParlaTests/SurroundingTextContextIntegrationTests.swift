@@ -609,7 +609,7 @@ extension SurroundingTextContextIntegrationTests {
     @MainActor func testA22LargePromptRefusesBeforeCredentialsWithoutTruncatingOrRetrying() async throws {
         for rules in [false, true] {
             let d = try B26AppDocument(history: false)
-            if rules { try d.patch { $0["snippets"] = ["unmatched trigger": String(repeating: "r", count: 17 * 1024)] } }
+            if rules { try d.patch { $0["snippets"] = ["dictated": String(repeating: "r", count: 17 * 1024)] } }
             let r = try B26AppRig(d), s = try r.start(), f = B26AppField(), h = B26AppHTTP()
             if !rules { r.raw = String(repeating: "s", count: 17 * 1024) }
             await r.work(s, field: f, http: h).value
