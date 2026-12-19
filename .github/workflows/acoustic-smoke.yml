@@ -10,7 +10,8 @@ on:
 
 jobs:
   smoke:
-    runs-on: macos-15
+    # Same pinned image as ci.yml: the sources need the macOS 26 SDK.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
