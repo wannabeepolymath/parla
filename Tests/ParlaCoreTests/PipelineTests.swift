@@ -288,4 +288,27 @@ final class PipelineTests: XCTestCase {
                                  settings: { settings }, frontBundleID: { nil }).clean(transcript: "send it to my address")
         XCTAssertEqual(raw.text, "send it to my address")
     }
+
+    // One decision: a trigger counts as spoken exactly when it would expand.
+    func testSpokenSnippetsAgreeWithLocalExpansion() {
+        let cases: [(text: String, trigger: String, spoken: Bool)] = [
+            ("Please use cal twenty. One more time.", "cal twenty", true),
+            ("Please use cal 20 today", "cal twenty", true),
+            ("Please use cal twenty today", "cal 20", true),
+            ("I write C++ every day", "C++", true),
+            ("My address is below", "my address", true),
+            ("send it to my address", "my address", true),
+            ("send it to my, uh, address", "my address", false),
+            ("Let's party tonight", "art", false),
+            ("Nothing to expand here.", "sign off", false),
+        ]
+        for c in cases {
+            let spoken = !Pipeline.spokenSnippets(transcript: c.text, snippets: [c.trigger: "\u{1}"]).isEmpty
+            let expanded = Pipeline.expandingSpokenSnippets(in: c.text, snippets: [c.trigger: "\u{1}"]).contains("\u{1}")
+            XCTAssertEqual(spoken, expanded, c.text)
+            XCTAssertEqual(spoken, c.spoken, c.text)
+        }
+        XCTAssertEqual(Pipeline.expandingSpokenSnippets(in: "Please use cal twenty. One more time.", snippets: ["cal twenty": "<URL>"]),
+                       "Please use <URL>. One more time.")
+    }
 }
