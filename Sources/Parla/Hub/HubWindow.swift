@@ -118,7 +118,8 @@ final class HubWindowController: NSObject, NSWindowDelegate {
         model.leaveAudioImport()
         model.microphoneTestLifecycle(.windowClose); model.stopRecoveryPlayback()
     }
-    func windowDidResignKey(_ notification: Notification) { model.templates.cancel("Form canceled."); model.cancelTemplateEditor(); model.microphoneTestLifecycle(.resign) }
+    // An unsaved template draft is plain text with no capture; it survives focus loss.
+    func windowDidResignKey(_ notification: Notification) { model.templates.cancel("Form canceled."); model.microphoneTestLifecycle(.resign) }
 
     private func makeWindow() -> NSWindow {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
