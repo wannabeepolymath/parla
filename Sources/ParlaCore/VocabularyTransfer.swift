@@ -62,16 +62,30 @@ public struct VocabularyDocument: Codable, Equatable, Sendable {
         guard words.count + snippets.count + replacements.count <= Self.maxEntries else {
             throw VocabularyTransferError.invalid("This file has more than 10,000 entries.")
         }
-        guard words.allSatisfy({ !VocabularyHints.normalized($0).isEmpty && $0.utf8.count <= VocabularyHints.maxHintBytes }) else {
-            throw VocabularyTransferError.invalid("A word in this file is empty or too long.")
+        if let word = words.first(where: { !Self.wordFits($0) }) {
+            throw VocabularyTransferError.invalid("The word “\(Self.label(word))” is empty or too long.")
         }
-        guard snippets.allSatisfy({ !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && $0.key.utf8.count <= VocabularyHints.maxHintBytes && $0.value.utf8.count <= Self.maxTextBytes }),
-              replacements.allSatisfy({ !$0.source.isEmpty && $0.source.utf8.count <= VocabularyHints.maxHintBytes
-                  && $0.replacement.utf8.count <= Self.maxTextBytes }) else {
-            throw VocabularyTransferError.invalid("A snippet in this file is too long.")
+        if let trigger = snippets.keys.sorted().first(where: { !Self.snippetFits(trigger: $0, expansion: snippets[$0]!) }) {
+            throw VocabularyTransferError.invalid("The snippet “\(Self.label(trigger))” is empty or too long.")
+        }
+        if let rule = replacements.first(where: { !Self.replacementFits($0) }) {
+            throw VocabularyTransferError.invalid("The replacement “\(Self.label(rule.source))” is empty or too long.")
         }
     }
+
+    // Per-entry limits, shared by export, import and the Hub editors.
+    public static func wordFits(_ word: String) -> Bool {
+        !VocabularyHints.normalized(word).isEmpty && word.utf8.count <= VocabularyHints.maxHintBytes
+    }
+    public static func snippetFits(trigger: String, expansion: String) -> Bool {
+        !trigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && trigger.utf8.count <= VocabularyHints.maxHintBytes && expansion.utf8.count <= maxTextBytes
+    }
+    public static func replacementFits(_ rule: LiteralReplacement) -> Bool {
+        !rule.source.isEmpty && rule.source.utf8.count <= VocabularyHints.maxHintBytes
+            && rule.replacement.utf8.count <= maxTextBytes
+    }
+    private static func label(_ text: String) -> String { text.count > 24 ? text.prefix(24) + "…" : text }
 
     public func applying(to settings: Settings) -> Settings {
         var next = settings
@@ -95,7 +109,7 @@ public struct VocabularyImportPreview {
         var document = try VocabularyDocument.decode(data)
         var seen = Set<String>()
         let count = document.words.count
-        document.words = document.words.map(VocabularyHints.normalized).filter { seen.insert($0.lowercased()).inserted }
+        document.words = document.words.map(VocabularyHints.normalized).filter { seen.insert(VocabularyHints.key($0)).inserted }
         duplicateWords = count - document.words.count
         let original = VocabularyDocument(settings: settings)
         self.original = original
@@ -104,10 +118,12 @@ public struct VocabularyImportPreview {
         guard Set(document.replacements.map(\.source)).count == document.replacements.count else {
             throw VocabularyTransferError.invalid("This file has the same replacement twice.")
         }
-        let words = Set(original.words.map { VocabularyHints.normalized($0).lowercased() })
+        let words = Set(original.words.map(VocabularyHints.key))
+        // Snippets collide when dictation hears them alike (Pipeline.snippetExpansion's key).
+        let spoken = Set(original.snippets.keys.map(Eval.normalizeForWER))
         let rules = Dictionary(original.replacements.map { ($0.source, $0.replacement) }, uniquingKeysWith: { a, _ in a })
-        conflictKeys = document.words.filter { words.contains($0.lowercased()) }.map { "Word: " + $0 }
-            + document.snippets.keys.sorted().filter { original.snippets[$0] != nil }.map { "Snippet: " + $0 }
+        conflictKeys = document.words.filter { words.contains(VocabularyHints.key($0)) }.map { "Word: " + $0 }
+            + document.snippets.keys.sorted().filter { spoken.contains(Eval.normalizeForWER($0)) }.map { "Snippet: " + $0 }
             + document.replacements.filter { rules[$0.source] != nil }.map { "Replacement: " + $0.source }
         incoming = document
     }
@@ -115,9 +131,11 @@ public struct VocabularyImportPreview {
     public func result(mode: VocabularyImportMode) -> VocabularyDocument {
         guard mode == .merge else { return incoming }
         var result = original
-        var seen = Set(result.words.map { VocabularyHints.normalized($0).lowercased() })
-        result.words += incoming.words.filter { seen.insert($0.lowercased()).inserted }
-        result.snippets.merge(incoming.snippets, uniquingKeysWith: { old, _ in old })
+        var seen = Set(result.words.map(VocabularyHints.key))
+        result.words += incoming.words.filter { seen.insert(VocabularyHints.key($0)).inserted }
+        let spoken = Set(result.snippets.keys.map(Eval.normalizeForWER))
+        result.snippets.merge(incoming.snippets.filter { !spoken.contains(Eval.normalizeForWER($0.key)) },
+                              uniquingKeysWith: { old, _ in old })
         var sources = Set(result.replacements.map(\.source))
         result.replacements += incoming.replacements.filter { sources.insert($0.source).inserted }
         return result

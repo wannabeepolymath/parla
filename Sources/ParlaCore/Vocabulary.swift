@@ -21,13 +21,16 @@ public enum VocabularyHints {
         word.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
+    /// Words recognition treats as the same term; `select` keeps only the first.
+    public static func key(_ word: String) -> String { normalized(word).lowercased() }
+
     public static func select(_ words: [String], byteLimit: Int) -> [String] {
         var seen = Set<String>()
         var used = 0
         return words.compactMap { word in
             let word = normalized(word)
             guard !word.isEmpty, word.utf8.count <= maxHintBytes,
-                  seen.insert(word.lowercased()).inserted else { return nil }
+                  seen.insert(key(word)).inserted else { return nil }
             let cost = word.utf8.count + (used == 0 ? 0 : 2)
             guard used + cost <= byteLimit else { return nil }
             used += cost
@@ -59,7 +62,7 @@ public enum VocabularyHints {
 }
 
 /// Exact, case-sensitive literals. Array order breaks equal-length ties.
-public struct LiteralReplacement: Codable, Equatable, Sendable {
+public struct LiteralReplacement: Codable, Hashable, Sendable {
     public var source: String
     public var replacement: String
     public init(source: String = "", replacement: String = "") {
