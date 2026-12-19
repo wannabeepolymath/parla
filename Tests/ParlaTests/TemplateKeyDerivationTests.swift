@@ -59,5 +59,7 @@ final class TemplateKeyDerivationTests: XCTestCase {
         XCTAssertEqual(editor.fields[0].key, "steps_to_reproduce")
         editor = HubTemplatesView.renamingField(editor, at: 0, to: "")
         XCTAssertEqual(editor.fields[0].key, "steps_to_reproduce")
+        editor = HubTemplatesView.renamingField(editor, at: 0, to: "चरण")
+        XCTAssertEqual(editor.fields[0].key, "steps_to_reproduce", "an existing marker is never swapped for fieldN")
     }
 }

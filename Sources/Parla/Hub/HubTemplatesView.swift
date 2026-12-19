@@ -284,7 +284,7 @@ struct HubTemplatesView: View {
         })
     }
 
-    /// A question that's cleared (or has no letters yet) keeps its last key, so the
+    /// A question that's cleared (or has no Latin letters) keeps its last key, so the
     /// rename resumes once a new question is typed and `{{}}` never appears.
     static func renamingField(_ editor: GuidedTemplateDefinition, at index: Int, to label: String) -> GuidedTemplateDefinition {
         guard editor.fields.indices.contains(index) else { return editor }
@@ -293,7 +293,11 @@ struct HubTemplatesView: View {
         let others = Set(editor.fields.enumerated().filter { $0.offset != index }.map(\.element.key))
         let previous = derivedKey(field.label, avoiding: others)
         let inStep = field.key.isEmpty || previous.isEmpty || field.key == previous
-        let key = derivedKey(label, avoiding: others)
+        var key = derivedKey(label, avoiding: others)
+        // A question with no Latin letters or digits (Hindi, Japanese…) still needs a marker: field1, field2…
+        if key.isEmpty, field.key.isEmpty, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            key = (1...).lazy.map { "field\($0)" }.first { !others.contains($0) }!
+        }
         if inStep, !key.isEmpty, key != field.key {
             if !field.key.isEmpty {
                 editor.body = renamingPlaceholder(editor.body, from: field.key, to: key)
