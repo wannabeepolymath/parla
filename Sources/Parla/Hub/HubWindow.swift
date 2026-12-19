@@ -115,7 +115,7 @@ final class HubWindowController: NSObject, NSWindowDelegate {
         }
         MainActor.assumeIsolated { model.meetingHub?.windowClosed() }
         model.leaveTemplates()
-        model.leaveAudioImport()
+        // An unsaved import transcript lives on the app's owner, not the window; it survives close.
         model.microphoneTestLifecycle(.windowClose); model.stopRecoveryPlayback()
     }
     // An unsaved template draft is plain text with no capture; it survives focus loss.
@@ -177,11 +177,11 @@ struct HubRootView: View {
             if value == .notes { model.meetingHub?.openPage() } else { model.meetingHub?.leavePage() }
             if value != .templates { model.leaveTemplates() }
             else { model.templatesPageActive = true; model.refreshTemplates() }
-            model.discardAudioImport(); model.audioImportPageActive = value == .audioImport
+            model.audioImportPageActive = value == .audioImport
             if value == .audioImport { model.refreshAudioImportConfiguration() }
             model.stopRecoveryPlayback(); model.microphoneTestLifecycle(.pageLeave)
         }
-        .onDisappear { model.meetingHub?.leavePage(); model.leaveTemplates(); model.discardAudioImport(); model.microphoneTestLifecycle(.pageLeave) }
+        .onDisappear { model.meetingHub?.leavePage(); model.leaveTemplates(); model.microphoneTestLifecycle(.pageLeave) }
         .onChange(of: model.requestedPage) { requested in
             if let requested { model.requestedPage = nil; go(requested) }
         }

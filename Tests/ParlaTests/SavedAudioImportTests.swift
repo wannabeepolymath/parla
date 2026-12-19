@@ -441,7 +441,7 @@ extension SavedAudioImportTests {
                 case 2: rig.transient.security = {true}
                 case 3: rig.transient.observe(.focusSampled(gen:-1,focus:.secure))
                 case 4: preparation = UUID()
-                case 5: rig.hub.leaveAudioImport()
+                case 5: rig.hub.discardAudioImport()
                 case 6: rig.hub.selectAudioImport(rig.root.appendingPathComponent("original.wav"))
                 case 7: rig.now = now.addingTimeInterval(604_800)
                 default: rig.hub.openSavedAudioImport(old.jobID)
@@ -771,7 +771,7 @@ extension SavedAudioImportTests {
             case 0: epoch = UUID(); rig.transient.preparationChanged(epoch)
             case 1: rig.hub.settings.language = "en"; rig.hub.settings.language = "hi"
             case 2: rig.hub.selectAudioImport(rig.root.appendingPathComponent("original.wav"))
-            case 3: rig.hub.leaveAudioImport()
+            case 3: rig.hub.discardAudioImport()
             default: rig.transient.observe(.focusSampled(gen:-1,focus:.secure))
             }
             gate.signal(); await rig.saved.drain()

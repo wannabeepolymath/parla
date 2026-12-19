@@ -46,7 +46,6 @@ extension HubModel {
         audioImport.invalidate()
         savedAudioImport?.notice("Transcript closed. Saved files are kept until they expire.")
     }
-    func leaveAudioImport() { discardAudioImport() }
     func copyAudioImport() {
         audioImport.preparationChanged(audioImportPreparationEpoch())
         guard audioImport.boundaryIsSafe(), audioImportSettings() != nil else { return }
