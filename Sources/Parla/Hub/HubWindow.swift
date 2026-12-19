@@ -102,6 +102,7 @@ final class HubWindowController: NSObject, NSWindowDelegate {
     var isKey: Bool { window?.isKeyWindow == true }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        _ = model.audioImport.boundaryIsSafe() // a retained import closes if a password field is active
         if model.meetingPageActive { return }
         if model.templatesPageActive { model.refreshTemplates() }
         else if model.audioImportPageActive { model.refreshAudioImportConfiguration() }

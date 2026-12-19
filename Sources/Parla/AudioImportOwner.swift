@@ -1,5 +1,5 @@
+import AppKit
 import Combine
-import Foundation
 import ParlaCore
 
 /// Main-thread review owner, created by the app before its lazy Hub. Execution
@@ -67,6 +67,7 @@ final class AudioImportOwner: ObservableObject {
     private(set) var job: Job?
     private var observed: Configuration?
     private var observer: NSObjectProtocol?
+    private var privacyObservers: [(NotificationCenter, NSObjectProtocol)] = []
     var clock: () -> Date = Date.init
     var sourceAccess = FileImportSource.Access()
     var security: () -> Bool = { AppDelegate.automationSecureEvidence() }
@@ -83,6 +84,15 @@ final class AudioImportOwner: ObservableObject {
         format == .m4a || format == .mp3 ? "M4A and MP3 files can’t be kept yet." : nil
     }
     func notice(_ text: String) { message = text }
+    /// Screen lock, a switched-out user session and sleep close a retained transcript and chosen
+    /// file in both owners, as a password field does. Public notifications; no entitlement.
+    func observeLockAndSleep(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+                             distributed: NotificationCenter = DistributedNotificationCenter.default()) {
+        let close: (Notification) -> Void = { [weak self] _ in self?.invalidate("Import canceled because your Mac locked or went to sleep.") }
+        privacyObservers = [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification].map {
+            (workspace, workspace.addObserver(forName: $0, object: nil, queue: .main, using: close))
+        } + [(distributed, distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: close))]
+    }
     func bind(_ store: SettingsStore) {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observeSaved(store)
@@ -226,7 +236,11 @@ final class AudioImportOwner: ObservableObject {
         if let error = error as? RecordingStore.Failure { return error.message }
         return "Couldn’t finish. Choose the file again to retry."
     }
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) }; source?.cancel(); job?.revoke() }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        for (center, token) in privacyObservers { center.removeObserver(token) }
+        source?.cancel(); job?.revoke()
+    }
 }
 
 /// The same queue/admission bridge is used by AppDelegate and native-bottom tests.

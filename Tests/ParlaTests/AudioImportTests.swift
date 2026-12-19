@@ -1530,3 +1530,40 @@ extension AudioImportTests {
         try await r.close()
     }
 }
+
+extension AudioImportTests {
+    private func becomeKey(_ r: ImportRig) {
+        HubWindowController(model: r.hub).windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+    }
+    @MainActor func testScreenLockSessionSwitchAndSleepCloseTheRetainedImport() async throws {
+        let names: [(workspace: Bool, name: Notification.Name)] = [(false, .init("com.apple.screenIsLocked")),
+            (true, NSWorkspace.sessionDidResignActiveNotification), (true, NSWorkspace.willSleepNotification)]
+        for event in names {
+            let r = try ImportRig(), url = try r.file(), workspace = NotificationCenter(), distributed = NotificationCenter()
+            r.owner.observeLockAndSleep(workspace: workspace, distributed: distributed)
+            let center = event.workspace ? workspace : distributed
+            await r.run(url); let token = try XCTUnwrap(r.owner.review?.entry.id)
+            // Unrelated events and an ordinary Hub close/reopen keep it.
+            workspace.post(name: NSWorkspace.didWakeNotification, object: nil); await settle()
+            HubWindowController(model: r.hub).windowWillClose(Notification(name: NSWindow.willCloseNotification))
+            r.hub.audioImportPageActive = true; becomeKey(r)
+            XCTAssertEqual(r.owner.review?.entry.id, token)
+            center.post(name: event.name, object: nil); await settle()
+            XCTAssertNil(r.owner.review, event.name.rawValue)
+            XCTAssertEqual(r.owner.message, "Import canceled because your Mac locked or went to sleep.")
+            r.hub.selectAudioImport(url); XCTAssertNotNil(r.owner.source)
+            center.post(name: event.name, object: nil); await settle(); XCTAssertNil(r.owner.source, event.name.rawValue)
+            try await r.close()
+        }
+    }
+    @MainActor func testHubActivationDuringSecureInputClosesTheRetainedTranscript() async throws {
+        let r = try ImportRig(), url = try r.file()
+        await r.run(url); let token = try XCTUnwrap(r.owner.review?.entry.id)
+        // Other pages' activation refresh reads credentials, which this rig forbids; the probe precedes the page branch.
+        r.hub.audioImportPageActive = true; becomeKey(r); XCTAssertEqual(r.owner.review?.entry.id, token)
+        r.owner.security = { true }; becomeKey(r)
+        XCTAssertNil(r.owner.review); XCTAssertEqual(r.owner.message, "Import canceled because a password field was active.")
+        r.owner.security = { false }
+        try await r.close()
+    }
+}
