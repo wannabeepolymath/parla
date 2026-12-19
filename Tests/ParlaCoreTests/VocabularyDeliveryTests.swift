@@ -27,6 +27,15 @@ final class VocabularyDeliveryTests: XCTestCase {
         XCTAssertFalse(effects.contains { if case .polish = $0 { return true }; return false })
     }
 
+    func testProviderOffMidSentenceSnippetExpandsAndStaysLockedFromReplacements() {
+        let machine = DictationSession()
+        let session = start(machine, settings: settings, cleanup: false)
+        let effects = machine.handle(.transcribed(session, raw: "cat, then Shortcut.", probe: LandingProbe(
+            focus: .editable, bundleID: "com.apple.TextEdit", appName: "Editor", deferInsertionUntilClean: true)))
+        XCTAssertTrue(effects.contains(.insertText("dog\nnext, then cat\n$1\\literal.", original: OriginalDictationContext(raw: "cat, then Shortcut.", generation: session.gen, operationID: session.operation.id))))
+        XCTAssertTrue(effects.contains(.appendHistory(raw: "cat, then Shortcut.", cleaned: "dog\nnext, then cat\n$1\\literal.", appName: "Editor")))
+    }
+
     func testProviderOffExactSnippetLockedAndDestinationFlatteningRetained() {
         for singleLine in [false, true] {
             let machine = DictationSession()
@@ -58,6 +67,21 @@ final class VocabularyDeliveryTests: XCTestCase {
         XCTAssertTrue(output.contains(.insertText("dog next", original: OriginalDictationContext(raw: "cat", generation: session.gen, operationID: session.operation.id))))
         XCTAssertTrue(output.contains(.appendHistory(raw: "cat", cleaned: "dog\nnext", appName: nil)))
         XCTAssertTrue(output.contains(.hud(.rawFallback("cleanup timed out"))))
+    }
+
+    func testProviderFailureKeepsMidSentenceSnippetInHistoryWithoutReplacements() async {
+        let machine = DictationSession()
+        var s = settings; s.replacements = []
+        let session = start(machine, settings: s, cleanup: true)
+        let effects = machine.handle(.transcribed(session, raw: "use shortcut", probe: LandingProbe(
+            focus: .editable, bundleID: "com.apple.TextEdit", deferInsertionUntilClean: true)))
+        guard case .polish(_, let landed)? = effects.first(where: { if case .polish = $0 { return true }; return false }) else {
+            return XCTFail("production handoff must request polish")
+        }
+        let result = await Pipeline(transcribe: { _, _ in nil }, cleanup: { _, _ in throw URLError(.timedOut) },
+                                    settings: { s }, frontBundleID: { nil }).clean(transcript: landed.raw)
+        let output = machine.handle(.cleanReady(session, landed, text: result.text, failure: result.failure, focus: .editable))
+        XCTAssertTrue(output.contains(.appendHistory(raw: "use shortcut", cleaned: "use cat\n$1\\literal", appName: nil)))
     }
 
     func testCommandSelectionOutputDoesNotApplyDictationReplacements() {

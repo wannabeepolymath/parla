@@ -15,7 +15,8 @@ final class LocalAppBottom: @unchecked Sendable {
     var counts: (generation: Int, availability: Int, watchdog: Int) { lock.withLock { (calls, checks, joins) } }
     var runtime: LocalCleanupRuntime {
         LocalCleanupRuntime(availability: { _ in self.lock.withLock { self.checks += 1 }; return nil },
-            language: { _ in ["en": 0.99] }, generate: { _, attempted in
+            // Like the real detector, Devanagari long enough to classify is not English.
+            language: { $0.unicodeScalars.contains { $0.properties.name?.hasPrefix("DEVANAGARI") == true } ? ["hi": 0.99] : ["en": 0.99] }, generate: { _, attempted in
                 self.lock.withLock { self.calls += 1 }; try attempted()
                 if self.hold {
                     return try await withCheckedThrowingContinuation { continuation in
@@ -472,8 +473,8 @@ extension LocalCleanupIntegrationTests {
         r.hub.discardHistoryRetry(entry.id); try await r.close()
     }
 
-    @MainActor func testSegmentedLocalPreflightRefusesWholeOrAnyShortSegmentBeforeGeneration() async throws {
-        for text in [String(repeating: "word ", count: 1800), String(repeating: "Please review all complete details before the meeting tomorrow ", count: 65) + String(repeating: "x", count: 100)] {
+    @MainActor func testSegmentedLocalPreflightRefusesWholeOrAnyOtherScriptSegmentBeforeGeneration() async throws {
+        for text in [String(repeating: "word ", count: 1800), String(repeating: "Please review all complete details before the meeting tomorrow ", count: 65) + String(repeating: "न", count: 100)] {
             let r = try LocalAppRig(); let row = HistoryEntry(raw: text); XCTAssertTrue(r.history.append(row))
             r.hub.segmentedRetryFactory = { settings, _, access, policy, usage in
                 try ParlaCore.makeCleanupClient(settings: settings, env: LocalAppRig.forbiddenEnvironment(), credentials: LocalAppRig.forbiddenCredentials(),

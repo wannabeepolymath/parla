@@ -954,7 +954,7 @@ public final class DictationSession {
     private func cleanReady(_ s: Session, _ landed: Landed, text: String, failure: String?,
                             focus: Inserter.FocusTarget, metrics: PipelineMetrics?) -> [Effect] {
         let contextRevoked = s.surroundingTextRun.insertionOnly && (try? s.surroundingTextRun.check()) == nil
-        let text = contextRevoked ? LiteralReplacement.apply(s.effectiveSettings.replacements, to: landed.raw) : text
+        let text = contextRevoked ? LocalVocabulary.finalize(landed.raw, settings: s.effectiveSettings) : text
         let failure = contextRevoked ? "cleanup failed" : failure
         if contextRevoked { s.surroundingTextRun.discardAcceptedOutput() } // Only the proven raw fallback remains.
         if s.gen != gen { s.operation.diagnostics?.update { $0.staleCompletion = true } }
@@ -985,8 +985,9 @@ public final class DictationSession {
         }
         let historyEnabled = s.settings.historyEnabled
         // On provider failure Pipeline returns raw plus any explicitly configured
-        // local rules. Keep that local result without retaining failed model output.
-        let retainFinal = !s.surroundingTextRun.insertionOnly && (failure == nil || !s.settings.replacements.isEmpty)
+        // local rules (replacements, spoken snippets). Keep that local result without retaining failed model output.
+        let retainFinal = !s.surroundingTextRun.insertionOnly
+            && (failure == nil || !s.settings.replacements.isEmpty || !s.settings.snippets.isEmpty)
         if landed.landing == .pending {
             // Nothing has been written yet. Never send late text into a newer
             // session or a changed target. A secure destination drops the result
@@ -1100,25 +1101,26 @@ public final class DictationSession {
     private func dictatedPresetReady(_ s: Session, _ landed: Landed, text: String, failure: String?,
                                      focus: Inserter.FocusTarget, metrics: PipelineMetrics?) -> [Effect] {
         let result = failure == nil ? try? IntentionalTransform.result(text, source: landed.raw) : nil
+        // Like cleanup: a failed preset still types what was said, and says why.
+        let output = result ?? landed.raw
         let safe = s.gen == gen && landed.landing == .pending && (focus == .editable || focus == .unknown)
         if !safe { s.operation.diagnostics?.disposition(s.gen != gen ? .staleGeneration : .noDestination) }
         if result == nil { s.operation.diagnostics?.disposition(.resultUnavailable) }
         var fx: [Effect] = []
-        if let result, safe {
+        if safe {
             let category = TextRules.category(bundleID: landed.bundleID, browserURL: landed.browserURL)
             let flatten = landed.singleLine || category == .terminal || category == .chat
-            fx += [.insertText(flatten ? TextRules.flattenForTerminal(result) : result, historyEnabled: s.settings.historyEnabled), .playSound(.finish), .hud(.done)]
-        } else if s.gen == gen, result == nil {
-            fx.append(.hud(.error(failure ?? "Transform failed")))
+            fx += [.insertText(flatten ? TextRules.flattenForTerminal(output) : output, historyEnabled: s.settings.historyEnabled), .playSound(.finish),
+                   .hud(result == nil ? .rawFallback(failure ?? "Transform failed") : .done)]
         }
         if s.settings.historyEnabled {
             let record = Effect.appendTransformHistory(raw: landed.raw, cleaned: result, appName: landed.appName,
                 operation: TransformProvenance(origin: .dictation, preset: try? s.settings.selectedTransformPreset(),
                                               outcome: result == nil ? .failed : safe ? .completed : .parked), metrics: metrics)
-            fx.insert(record, at: result != nil && safe ? 1 : fx.count)
+            fx.insert(record, at: safe ? 1 : fx.count)
         }
-        if let result, !safe { fx += undelivered(s, text: result, focus: focus) }
-        fx += terminal(s, result.map { .text($0, .final) } ?? .failure(.unavailable))
+        if !safe { fx += undelivered(s, text: output, focus: focus) }
+        fx += terminal(s, .text(output, result == nil ? .localFallback : .final))
         return fx + finishTail(s)
     }
 }

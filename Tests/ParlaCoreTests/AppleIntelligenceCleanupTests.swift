@@ -131,7 +131,7 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         XCTAssertNil(second.failure); XCTAssertEqual(bottom.generations, 1)
     }
 
-    func testDeclaredDetectedInstructionHintSnippetOutputAndTailLanguageRefuseWholeRequest() async {
+    func testDeclaredDetectedSourceOutputAndTailLanguageRefuseWholeRequest() async {
         var settings = settings(); let bottom = LocalBottom()
         settings.language = "invalid!"
         let checked1 = (await pipeline(settings, bottom).clean(transcript: localSource))
@@ -140,7 +140,8 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         let checked2 = (await pipeline(settings, bottom).clean(transcript: localSource))
         XCTAssertNotNil(checked2.failure)
         settings.language = "en"
-        for source in ["Hi", "John Smith", "let foo = bar", "namaste dosto", localSource + ". Hi"] {
+        // Short same-script text is admitted (see the short-text test); code and another script are not.
+        for source in ["let foo = bar", "नमस्ते दोस्तो", localSource + ". नमस्ते"] {
             let checked3 = (await pipeline(settings, bottom).clean(transcript: source))
             XCTAssertNotNil(checked3.failure)
         }
@@ -151,34 +152,87 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         let tail = String(repeating: localSource + " ", count: 40) + "MIXED " + localSource
         let checked5 = (await pipeline(settings, bottom).clean(transcript: tail))
         XCTAssertNotNil(checked5.failure)
-        // Short Latin hints are admitted (see the dictionary-hint test); a hint in another script is not.
-        settings.dictionary = ["सिनेड"]
-        let checked6 = (await pipeline(settings, bottom).clean(transcript: localSource))
-        XCTAssertNotNil(checked6.failure)
-        settings.dictionary = []; settings.snippets = ["short": localSource]
-        let checked7 = (await pipeline(settings, bottom).clean(transcript: localSource))
-        XCTAssertNotNil(checked7.failure)
         XCTAssertEqual(bottom.generations, 0)
-        settings.snippets = [:]; bottom.output = "MIXED " + localSource
+        bottom.output = "MIXED " + localSource
         let checked8 = (await pipeline(settings, bottom).clean(transcript: localSource))
         XCTAssertNotNil(checked8.failure)
         XCTAssertEqual(bottom.generations, 1)
     }
 
-    func testDictionaryHintsUseScriptAdmissionInsteadOfSentenceLanguageEvidence() async {
+    private let devanagariIsHindi: (String) -> [String: Double] = {
+        $0.unicodeScalars.contains { $0.properties.name?.hasPrefix("DEVANAGARI") == true } ? ["hi": 0.99] : ["en": 0.99]
+    }
+
+    func testContextEntriesThatFailTheCheckAreLeftOutInsteadOfRefusingTheDictation() async {
+        var settings = settings(); let bottom = LocalBottom(); bottom.languages = devanagariIsHindi
+        let spoken = "Please send the complete proposal to my address before the meeting tomorrow"
+        settings.dictionary = ["Sinead", "नाम", "List<T>", String(repeating: "q", count: VocabularyHints.maxHintBytes + 1)]
+        settings.snippets = ["my address": "1 Main Street, Springfield", "proposal": "प्रस्ताव", "the meeting": "{agenda}", "cal one": "unrelated"]
+        let result = await pipeline(settings, bottom).clean(transcript: spoken)
+        XCTAssertNil(result.failure); XCTAssertEqual(bottom.generations, 1)
+        let system = bottom.prompts.first?.system ?? ""
+        XCTAssertTrue(system.contains("Sinead"))
+        XCTAssertTrue(system.contains("\"my address\" -> 1 Main Street, Springfield"))
+        for left in ["नाम", "List<T>", "qqqq", "प्रस्ताव", "{agenda}", "cal one"] { XCTAssertFalse(system.contains(left), left) }
+        // The dictated text itself is still checked.
+        let hindi = await pipeline(settings, bottom).clean(transcript: "कृपया कल की बैठक से पहले इस पूरे प्रस्ताव की समीक्षा करें")
+        XCTAssertEqual(hindi.failure, LocalCleanupReason.mixedLanguage.message)
+        XCTAssertEqual(bottom.generations, 1)
+    }
+
+    func testTextTooShortToClassifyIsJudgedByTheLocaleScriptInsteadOfRefused() async throws {
+        var settings = settings(); let bottom = LocalBottom(); bottom.languages = devanagariIsHindi
+        let friendlier = TransformPreset(name: "Friendly", instruction: "Make it friendlier", localPreserveSourceLanguage: true)
+        let concise = TransformPreset(name: "Concise", instruction: "Please rewrite this text more concisely while preserving its meaning", localPreserveSourceLanguage: true)
+        func rewrite(_ source: String, _ preset: TransformPreset) async throws -> String {
+            try await IntentionalTransform(source: source, instruction: preset.intent, settings: settings, preset: preset).run { try self.client($0, bottom) }
+        }
+        _ = try await rewrite(localSource + ". Thanks!", friendlier)
+        _ = try await rewrite("See you at noon", concise)
+        bottom.output = "See you at noon!"
+        _ = try await rewrite("see u at noon", friendlier)
+        bottom.output = localOutput
+        for spoken in ["Hi", "John Smith", localSource + ". Thanks!"] {
+            let result = await pipeline(settings, bottom).clean(transcript: spoken)
+            XCTAssertNil(result.failure, spoken)
+        }
+        XCTAssertEqual(bottom.generations, 6)
+        // Still refused: another script, code-like text, and short text with no language to compare to.
+        for (spoken, reason) in [("नमस्ते", LocalCleanupReason.mixedLanguage), (localSource + ". नमस्ते दोस्तो", .mixedLanguage), ("let foo = bar", .unknownLanguage)] {
+            let result = await pipeline(settings, bottom).clean(transcript: spoken)
+            XCTAssertEqual(result.failure, reason.message, spoken)
+        }
+        for (source, preset) in [("नमस्ते दोस्तो", friendlier), (localSource, TransformPreset(name: "Hindi", instruction: "इसे छोटा करो", localPreserveSourceLanguage: true))] {
+            do { _ = try await rewrite(source, preset); XCTFail("refusal expected") }
+            catch { XCTAssertTrue(String(describing: error).contains("mixedLanguage"), String(describing: error)) }
+        }
+        settings.language = nil
+        let auto = await pipeline(settings, bottom).clean(transcript: "Hi")
+        XCTAssertEqual(auto.failure, LocalCleanupReason.unknownLanguage.message)
+        bottom.output = "Hi."
+        let short = await pipeline(self.settings(), bottom).clean(transcript: "Hi")
+        XCTAssertNil(short.failure, "same-script short output is admitted")
+        bottom.output = "नमस्ते"
+        let translated = await pipeline(self.settings(), bottom).clean(transcript: "Hi")
+        XCTAssertEqual(translated.failure, LocalCleanupReason.mixedLanguage.message)
+        XCTAssertEqual(bottom.generations, 8)
+    }
+
+    func testDictionaryHintsUseScriptAdmissionAndFailingHintsAreLeftOut() async {
         var settings = settings(); let bottom = LocalBottom()
         settings.dictionary = ["Sinead"]
         let name = await pipeline(settings, bottom).clean(transcript: localSource)
         XCTAssertNil(name.failure); XCTAssertEqual(bottom.generations, 1)
         for hint in ["सिनेड", "Sineadー", "Sinead々", "Sinead {x}", "`rm`", "<tag>", "two\nlines", String(repeating: "a", count: VocabularyHints.maxHintBytes + 1)] {
-            settings.dictionary = [hint]
-            let refused = await pipeline(settings, bottom).clean(transcript: localSource)
-            XCTAssertNotNil(refused.failure, hint)
+            settings.dictionary = ["Sinead", hint]
+            let omitted = await pipeline(settings, bottom).clean(transcript: localSource)
+            XCTAssertNil(omitted.failure, hint)
+            XCTAssertEqual(bottom.prompts.last?.system.contains("exact spellings when the words occur: Sinead."), true, hint)
         }
         settings.dictionary = ["Sinead"]; bottom.languages = { $0.contains("namaste") ? ["hi": 0.99] : ["en": 0.99] }
         let hindi = await pipeline(settings, bottom).clean(transcript: "namaste dosto aap sab kaise hain aaj kal")
         XCTAssertNotNil(hindi.failure)
-        XCTAssertEqual(bottom.generations, 1)
+        XCTAssertEqual(bottom.generations, 9)
     }
 
     func testFixedAndDetectedHindiUseTheSameScriptAndOutputChecksDespiteLegacyLocale() async {
@@ -195,9 +249,10 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
             XCTAssertNil(accepted.failure)
             XCTAssertTrue(bottom.prompts.first?.system.contains("locale is hi. Never translate.") == true)
             settings.dictionary = ["London"]
-            let refused = await pipeline(settings, bottom).clean(transcript: hindi)
-            XCTAssertEqual(refused.failure, LocalCleanupReason.mixedLanguage.message)
-            XCTAssertEqual(bottom.generations, 1)
+            let omitted = await pipeline(settings, bottom).clean(transcript: hindi)
+            XCTAssertNil(omitted.failure)
+            XCTAssertEqual(bottom.prompts.last?.system.contains("London"), false)
+            XCTAssertEqual(bottom.generations, 2)
             settings.dictionary = []
             bottom.output = localOutput
             let translated = await pipeline(settings, bottom).clean(transcript: hindi)
@@ -232,6 +287,34 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         }
     }
 
+    // Long text without spaces has enough letters to classify, so the detector
+    // judges it; only letter count, not word count, sends text to the script check.
+    func testLongUnspacedTextIsJudgedByTheDetectorNotTheScript() async {
+        var settings = settings(); settings.language = "ja"
+        let bottom = LocalBottom()
+        bottom.languages = { text in
+            if text.unicodeScalars.contains(where: { ($0.properties.name ?? "").hasPrefix("HIRAGANA") || ($0.properties.name ?? "").hasPrefix("KATAKANA") }) { return ["ja": 0.99] }
+            return text.unicodeScalars.contains(where: { ($0.properties.name ?? "").hasPrefix("CJK") }) ? ["zh-Hans": 0.99] : ["en": 0.99]
+        }
+        let chinese = "这是用于测试的很长一段中文句子这里没有任何空格但是内容确实不是日语"
+        let japanese = "荷物はマイ住所に送ってください明日の午前中に届くととても助かります"
+        bottom.output = japanese
+        let refused = await pipeline(settings, bottom).clean(transcript: chinese)
+        XCTAssertEqual(refused.failure, LocalCleanupReason.mixedLanguage.message)
+        XCTAssertEqual(bottom.generations, 0)
+        let accepted = await pipeline(settings, bottom).clean(transcript: japanese)
+        XCTAssertNil(accepted.failure); XCTAssertEqual(accepted.text, japanese)
+        let short = await pipeline(settings, bottom).clean(transcript: "住所")
+        XCTAssertNil(short.failure, "short text keeps the script check")
+        bottom.output = chinese
+        let output = await pipeline(settings, bottom).clean(transcript: "こんにちは")
+        XCTAssertEqual(output.failure, LocalCleanupReason.mixedLanguage.message)
+        XCTAssertEqual(bottom.generations, 3)
+        settings.language = "en"; bottom.output = localOutput
+        let english = await pipeline(settings, bottom).clean(transcript: localSource)
+        XCTAssertNil(english.failure)
+    }
+
     func testConfirmedSavedRewriteUsesSharedTrimOnlyPolicyWhileOtherActionsNeverGenerate() async throws {
         var settings = settings(); let bottom = LocalBottom()
         var preset = TransformPreset(name: "Concise", instruction: "Please rewrite this text more concisely while preserving its meaning", localPreserveSourceLanguage: true)
@@ -258,7 +341,7 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
             let checked9 = (await pipeline(settings, bottom).clean(transcript: source))
             XCTAssertEqual(checked9.failure, LocalCleanupReason.inputTooLarge.message)
         }
-        settings.snippets = [String(repeating: "b", count: 13 * 1024): localSource]
+        settings.snippets = ["proposal": String(repeating: "b", count: 13 * 1024)]
         let checked10 = (await pipeline(settings, bottom).clean(transcript: localSource))
         XCTAssertEqual(checked10.failure, LocalCleanupReason.inputTooLarge.message)
         XCTAssertEqual(bottom.generations, 0)
@@ -274,7 +357,7 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         XCTAssertEqual(checked12.failure, LocalCleanupReason.unavailable.message)
         XCTAssertFalse(logs.joined().contains("canary"))
         bottom.error = nil
-        for (output, reason) in [("", LocalCleanupReason.empty), (String(repeating: "a", count: 32769), .oversized), ("short", .unknownLanguage)] {
+        for (output, reason) in [("", LocalCleanupReason.empty), (String(repeating: "a", count: 32769), .oversized), ("नमस्ते", .mixedLanguage)] {
             bottom.output = output
             let checked13 = (await pipeline(settings, bottom).clean(transcript: localSource))
             XCTAssertEqual(checked13.failure, reason.message)

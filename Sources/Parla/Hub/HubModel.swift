@@ -964,8 +964,15 @@ final class HubModel: ObservableObject {
 
     func deletePreset(_ id: UUID) {
         guard loadError == nil else { return }
-        settings.transformPresets.removeAll { $0.id == id }
-        // Keep a missing selection visible and refuse it; never select a neighbor.
+        var next = settings
+        next.transformPresets.removeAll { $0.id == id }
+        // The chosen preset moves to one that exists, or output returns to cleanup,
+        // so no dictation is refused for pointing at a deleted preset.
+        if next.selectedPresetID == id {
+            next.selectedPresetID = next.transformPresets.first { $0.validationError == nil }?.id
+            if next.selectedPresetID == nil, next.outputMode == .selectedPreset { next.outputMode = .cleanup }
+        }
+        settings = next
         presetError = nil
     }
 
@@ -1032,8 +1039,13 @@ final class HubModel: ObservableObject {
         lastOutputProfile = session.output?.name ?? "Global settings"
     }
 
+    /// Tester input: a bare host ("docs.google.com", as the field suggests) reads as
+    /// https, and a web address with no app is tested as if open in Safari.
     func profilePreview(bundleID: String, browserURL: String) -> ProfileResolution {
-        ProfileResolver.resolve(settings, at: ProfileDestination(bundleID: bundleID, browserURL: browserURL))
+        let typed = browserURL.trimmingCharacters(in: .whitespaces)
+        let url = typed.isEmpty || typed.contains("://") ? typed : "https://" + typed
+        let app = bundleID.isEmpty && !url.isEmpty ? "com.apple.Safari" : bundleID
+        return ProfileResolver.resolve(settings, at: ProfileDestination(bundleID: app, browserURL: url))
     }
 
     @discardableResult

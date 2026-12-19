@@ -120,9 +120,11 @@ public struct LiteralReplacement: Codable, Equatable, Sendable {
 }
 
 public enum LocalVocabulary {
-    /// Whole-utterance snippets are locked: replacements never touch expansions.
+    /// Snippets are locked, whole-utterance or mid-sentence: replacements never touch expansions.
     public static func finalize(_ text: String, settings: Settings) -> String {
         Pipeline.snippetExpansion(transcript: text, snippets: settings.snippets)
-            ?? LiteralReplacement.apply(settings.replacements, to: text)
+            ?? Pipeline.expandingSpokenSnippets(in: text, snippets: settings.snippets) {
+                LiteralReplacement.apply(settings.replacements, to: $0)
+            }
     }
 }

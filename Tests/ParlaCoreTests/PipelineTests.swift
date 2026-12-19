@@ -183,6 +183,21 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    // Only snippets whose trigger was spoken reach the provider, matched by the
+    // same case/punctuation folding as the exact-match fast path.
+    func testOnlySpokenSnippetsReachTheProvider() async {
+        let snippets = ["my address": "1 Main Street", "cal one": "URL", "sign off": "Best, Sam"]
+        var sent: [[String: String]] = []
+        let p = makePipeline(transcript: "x", snippets: snippets) { t, ctx in sent.append(ctx.snippets); return t }
+        for spoken in ["please send it to my address", "Please send it to My Address.", "send it to my address, then cal one"] {
+            _ = await p.clean(transcript: spoken)
+        }
+        _ = await p.clean(transcript: "please send it to myaddress")
+        _ = await p.clean(transcript: "nothing to expand here")
+        XCTAssertEqual(sent, [["my address": "1 Main Street"], ["my address": "1 Main Street"],
+                              ["my address": "1 Main Street", "cal one": "URL"], [:], [:]])
+    }
+
     func testRepeatedSnippetExpansionsRaiseAllowancePerOccurrence() async {
         let expansion = String(repeating: "x", count: 260)
         let cleaned = expansion + expansion
@@ -241,5 +256,79 @@ final class PipelineTests: XCTestCase {
         let result = await p.clean(transcript: "raw words")
         XCTAssertEqual(result.text, "raw words")
         XCTAssertEqual(result.failure, "cleanup returned no text")
+    }
+
+    // Cleanup off or failed: a trigger spoken inside a sentence still expands,
+    // folded exactly as spokenSnippets folds it; the rest stays byte-for-byte.
+    func testMidSentenceSnippetsExpandLocallyWhenCleanupIsOffOrFails() async {
+        let snippets = ["my address": "1 Main Street", "address": "WRONG", "sign off": "Best, Sam"]
+        let expand = { Pipeline.expandingSpokenSnippets(in: $0, snippets: snippets) }
+        XCTAssertEqual(expand("Please send it to My Address, then sign off."), "Please send it to 1 Main Street, then Best, Sam.")
+        XCTAssertEqual(expand("“my address” — thanks"), "“1 Main Street” — thanks")
+        for text in ["Nothing to expand here.", "please send it to myaddress", "  spaced\tout  "] {
+            XCTAssertEqual(expand(text), text)
+            XCTAssertEqual(Pipeline.spokenSnippets(transcript: text, snippets: snippets), [:])
+        }
+        XCTAssertEqual(Pipeline.spokenSnippets(transcript: "sign-off now", snippets: snippets), ["sign off": "Best, Sam"])
+        XCTAssertEqual(expand("sign-off now"), "Best, Sam now")
+        var settings = Settings(); settings.snippets = snippets
+        settings.replacements = [.init(source: "send", replacement: "mail")]
+        for fail in [true, false] {
+            let p = Pipeline(transcribe: { _, _ in nil }, cleanup: { t, _ in if fail { throw URLError(.timedOut) }; return "cleaned " + t },
+                             settings: { settings }, frontBundleID: { nil })
+            let result = await p.clean(transcript: "send it to my address")
+            XCTAssertEqual(result.text, fail ? "mail it to 1 Main Street" : "cleaned mail it to my address")
+        }
+        settings.cleanupEnabled = false
+        let off = await Pipeline(transcribe: { _, _ in nil }, cleanup: { _, _ in XCTFail("off"); return "" },
+                                 settings: { settings }, frontBundleID: { nil }).clean(transcript: "send it to my address")
+        XCTAssertEqual(off.text, "mail it to 1 Main Street")
+        settings.outputMode = .raw
+        let raw = await Pipeline(transcribe: { _, _ in nil }, cleanup: { _, _ in "" },
+                                 settings: { settings }, frontBundleID: { nil }).clean(transcript: "send it to my address")
+        XCTAssertEqual(raw.text, "send it to my address")
+    }
+
+    // Han, kana and Thai have no spaces between words: their triggers match
+    // anywhere. Space-delimited triggers still need word boundaries.
+    func testSnippetsInUnspacedScriptsMatchWithoutWordBoundaries() {
+        let cases: [(text: String, trigger: String, expanded: String?)] = [
+            ("请发送到地址谢谢", "地址", "请发送到<A>谢谢"),
+            ("荷物はマイ住所に送ってください", "マイ住所", "荷物は<A>に送ってください"),
+            ("กรุณาส่งไปที่อยู่ของฉันครับ", "ที่อยู่ของฉัน", "กรุณาส่งไป<A>ครับ"),
+            ("スーパーで買い物", "スーパー", "<A>で買い物"),
+            ("住所はmy addressです", "my address", nil),
+            ("Let's party tonight", "art", nil),
+            ("art住所に送って", "art", nil),
+            ("請求書を送ってください", "住所", nil),
+        ]
+        for c in cases {
+            XCTAssertEqual(Pipeline.spokenSnippets(transcript: c.text, snippets: [c.trigger: "<A>"]).isEmpty, c.expanded == nil, c.text)
+            XCTAssertEqual(Pipeline.expandingSpokenSnippets(in: c.text, snippets: [c.trigger: "<A>"]), c.expanded ?? c.text, c.text)
+        }
+    }
+
+    // One decision: a trigger counts as spoken exactly when it would expand.
+    func testSpokenSnippetsAgreeWithLocalExpansion() {
+        let cases: [(text: String, trigger: String, spoken: Bool)] = [
+            ("Please use cal twenty. One more time.", "cal twenty", true),
+            ("Please use cal 20 today", "cal twenty", true),
+            ("Please use cal twenty today", "cal 20", true),
+            ("I write C++ every day", "C++", true),
+            ("My address is below", "my address", true),
+            ("send it to my address", "my address", true),
+            ("send it to my, uh, address", "my address", false),
+            ("Let's party tonight", "art", false),
+            ("Nothing to expand here.", "sign off", false),
+            ("请发送到地址谢谢", "地址", true),
+        ]
+        for c in cases {
+            let spoken = !Pipeline.spokenSnippets(transcript: c.text, snippets: [c.trigger: "\u{1}"]).isEmpty
+            let expanded = Pipeline.expandingSpokenSnippets(in: c.text, snippets: [c.trigger: "\u{1}"]).contains("\u{1}")
+            XCTAssertEqual(spoken, expanded, c.text)
+            XCTAssertEqual(spoken, c.spoken, c.text)
+        }
+        XCTAssertEqual(Pipeline.expandingSpokenSnippets(in: "Please use cal twenty. One more time.", snippets: ["cal twenty": "<URL>"]),
+                       "Please use <URL>. One more time.")
     }
 }

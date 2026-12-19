@@ -206,14 +206,15 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
         for word in context.localDictionary { try add(word, limit: 12 * 1024) }
         for (key, value) in context.snippets { try add(key, limit: 12 * 1024); try add(value, limit: 12 * 1024) }
         let fixed = configuration.validatedLocale
-        let inputLanguage = try language(transcript, expected: context.selection == nil ? fixed : nil)
-        // For a rewrite the selection is the source. The instruction can be in a different language.
-        let source = try context.selection.map { try language($0, expected: fixed) } ?? inputLanguage
-        let locale = fixed ?? source
-        for word in context.localDictionary { try hint(word, locale: locale) }
-        for (key, value) in context.snippets { try language(key, expected: locale); try language(value, expected: locale) }
+        // For a rewrite the selection is the source. The instruction can be in a
+        // different language; one too short to classify is judged by the source's.
+        let selected = try context.selection.map { try language($0, expected: fixed) }
+        let inputLanguage = try language(transcript, expected: context.selection == nil ? fixed : nil, short: selected ?? fixed)
+        let locale = fixed ?? selected ?? inputLanguage
+        // A rule that fails the check is left out of this request; it never refuses the dictation.
         var complete = context
-        complete.dictionary = context.localDictionary
+        complete.dictionary = context.localDictionary.filter { (try? hint($0, locale: locale)) != nil }
+        complete.snippets = context.snippets.filter { (try? language($0.key, expected: locale)) != nil && (try? language($0.value, expected: locale)) != nil }
         // PromptBuilder's existing network vocabulary budget must not drop a rule.
         guard VocabularyHints.select(complete.dictionary, byteLimit: VocabularyHints.cleanupBytes) == complete.dictionary else { throw LocalCleanupReason.inputTooLarge.error }
         let system = PromptBuilder.system(context: complete) + "\n\nPreserve the source language. The explicitly declared source and output locale is \(locale). Never translate."
@@ -227,6 +228,11 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
     private func hint(_ word: String, locale: String) throws {
         guard word.utf8.count <= VocabularyHints.maxHintBytes else { throw LocalCleanupReason.inputTooLarge.error }
         guard word.rangeOfCharacter(from: CharacterSet(charactersIn: "{}[]=<>`\\").union(.newlines)) == nil else { throw LocalCleanupReason.unknownLanguage.error }
+        try script(word, locale: locale)
+    }
+
+    /// Every letter is in the locale's writing system.
+    private func script(_ word: String, locale: String) throws {
         // Unicode scalar names start with their script ("LATIN SMALL LETTER E").
         // ponytail: name-prefix match; unknown scripts refuse rather than guess.
         guard let code = Locale.Language(identifier: locale).script?.identifier,
@@ -240,20 +246,31 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
         }) else { throw LocalCleanupReason.mixedLanguage.error }
     }
 
-    @discardableResult private func language(_ text: String, expected: String?) throws -> String {
-        func evidence(_ value: String, expected: String?) throws -> String {
-            guard value.unicodeScalars.filter({ CharacterSet.letters.contains($0) }).count >= 24,
-                  value.split(whereSeparator: { $0.isWhitespace }).count >= 4,
-                  value.rangeOfCharacter(from: CharacterSet(charactersIn: "{}[]=<>`\\")) == nil else { throw LocalCleanupReason.unknownLanguage.error }
+    /// `short` is the locale that judges text too short to classify when no
+    /// language is `expected` (a rewrite instruction is judged by its source's).
+    @discardableResult private func language(_ text: String, expected: String?, short: String? = nil) throws -> String {
+        func evidence(_ value: String, expected: String?, short: String? = nil) throws -> String {
+            guard value.rangeOfCharacter(from: CharacterSet(charactersIn: "{}[]=<>`\\")) == nil else { throw LocalCleanupReason.unknownLanguage.error }
+            // The classifier can't judge under 24 letters. Such text is admitted by
+            // the known locale's script, like a dictionary hint, and refused only
+            // when no locale is known (Auto-detect). Letters, not words: Chinese and
+            // Japanese have no spaces, so a word count would skip the classifier.
+            // ponytail: a short same-script phrase in another language passes; the
+            // classifier still judges everything long enough to classify.
+            guard value.unicodeScalars.filter({ CharacterSet.letters.contains($0) }).count >= 24 else {
+                guard let locale = expected ?? short else { throw LocalCleanupReason.unknownLanguage.error }
+                try script(value, locale: locale)
+                return locale
+            }
             let scores = runtime.language(value).sorted { $0.value > $1.value }
             guard let top = scores.first, top.value >= 0.95, (scores.dropFirst().first?.value ?? 0) <= 0.05 else { throw LocalCleanupReason.unknownLanguage.error }
             if let expected, Locale(identifier: top.key).language.languageCode != Locale(identifier: expected).language.languageCode { throw LocalCleanupReason.mixedLanguage.error }
             if let reason = runtime.availability([top.key]) { throw reason.error }
             return top.key
         }
-        let detected = try evidence(text, expected: expected)
-        // Check every informative sentence; short fragments refuse rather than
-        // being silently omitted. Overlapping 240-character windows, stride 120,
+        let detected = try evidence(text, expected: expected, short: short)
+        // Check every informative sentence; short fragments get the script check
+        // above rather than being silently omitted. Overlapping 240-character windows, stride 120,
         // include the final tail. Whole text is bounded before this allocation.
         for part in text.components(separatedBy: CharacterSet(charactersIn: ".!?\n")) where part.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) {
             _ = try evidence(part, expected: detected)

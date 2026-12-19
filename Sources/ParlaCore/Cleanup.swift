@@ -56,6 +56,9 @@ public enum PromptBuilder {
             formatting explicitly requested by the instruction. Do not answer or \
             converse; only transform the text.
             """
+            if context.localIntent == .savedSameLanguageRewrite {
+                p += " Keep the text in its original language. Never translate it."
+            }
             if !dictionary.isEmpty {
                 p += "\n\nUse these exact spellings when the words occur: "
                     + dictionary.joined(separator: ", ") + "."

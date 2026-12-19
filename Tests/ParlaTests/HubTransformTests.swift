@@ -36,7 +36,7 @@ final class HubTransformTests: XCTestCase {
         try recordWave4BFixture(directory, "removed")
     }
 
-    func testReachablePresetCRUDSelectionRoundtripAndDeletedSelectionStaysMissing() throws {
+    func testReachablePresetCRUDSelectionRoundtripAndDeletedSelectionMovesOn() throws {
         XCTAssertTrue(HubPage.allCases.contains(.transforms)); XCTAssertTrue(hub.settings.transformPresets.isEmpty)
         let first = TransformPreset(name: "Shorten", instruction: "Make concise")
         let second = TransformPreset(name: "Hindi", kind: .translation, targetLanguage: "Hindi")
@@ -51,11 +51,16 @@ final class HubTransformTests: XCTestCase {
         XCTAssertTrue(hub.savePreset(edit, replacing: first.id))
         hub.flushPendingSave(); hub.refresh(); XCTAssertEqual(store.load().transformPresets[0], edit)
         hub.deletePreset(first.id); hub.flushPendingSave(); hub.refresh()
-        XCTAssertEqual(store.load().selectedPresetID, first.id); XCTAssertNotNil(hub.selectedPresetError)
-        XCTAssertEqual(store.load().transformPresets, [second])
+        // Deleting the chosen preset moves the choice to one that exists; dictation never points at nothing.
+        XCTAssertEqual(store.load().selectedPresetID, second.id); XCTAssertNil(hub.selectedPresetError)
+        XCTAssertEqual(store.load().outputMode, .selectedPreset); XCTAssertEqual(store.load().transformPresets, [second])
         XCTAssertFalse(hub.savePreset(edit, replacing: first.id))
-        hub.selectPreset(second.id); hub.flushPendingSave(); XCTAssertNil(hub.selectedPresetError)
-        hub.selectPreset(nil); hub.flushPendingSave(); XCTAssertNil(store.load().selectedPresetID)
+        let unselected = TransformPreset(name: "Other", instruction: "Shorter"); XCTAssertTrue(hub.savePreset(unselected))
+        hub.deletePreset(unselected.id); hub.flushPendingSave()
+        XCTAssertEqual(store.load().selectedPresetID, second.id); XCTAssertEqual(store.load().outputMode, .selectedPreset)
+        hub.deletePreset(second.id); hub.flushPendingSave()
+        XCTAssertNil(store.load().selectedPresetID); XCTAssertEqual(store.load().outputMode, .cleanup)
+        XCTAssertTrue(store.load().transformPresets.isEmpty)
     }
 
     func testValidationLoadAndSaveGatesPreserveUnownedSettings() throws {
