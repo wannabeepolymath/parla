@@ -299,9 +299,7 @@ final class HubModel: ObservableObject {
         if GuidedTemplateOwner.Configuration(oldValue) != GuidedTemplateOwner.Configuration(settings)
             || oldValue.guidedTemplates != settings.guidedTemplates { templates.relevantDraftChanged() }
         if !loading, oldValue != settings { savedAudioImport?.invalidate("Settings changed, so the transcript was closed.") }
-        if AudioImportOwner.Configuration(oldValue) != AudioImportOwner.Configuration(settings) {
-            audioImport.invalidate("Speech settings changed. Choose the file again.")
-        }
+        if AudioImportOwner.Configuration(oldValue) != AudioImportOwner.Configuration(settings) { audioImport.settingsChanged() }
 
         if !loading, oldValue.energyActivityShadowEnabled != settings.energyActivityShadowEnabled { activityShadowDraftTouched = true }
         if !loading, oldValue != settings { onRecognitionPreviewRevoked(); onActivityShadowRevoked() }

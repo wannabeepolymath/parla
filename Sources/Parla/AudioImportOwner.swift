@@ -94,12 +94,12 @@ final class AudioImportOwner: ObservableObject {
         let engine = current.request.selection.engine
         guard !engine.blocksLocalOnlyWork else {
             let reason = engine == .cloud ? "File import uses a local speech engine. Choose Whisper, Apple Speech or Parakeet in General." : "Choose a speech engine in General, then try again."
-            invalidate(current.request.languageRefusal?.description ?? reason)
+            settingsChanged(current.request.languageRefusal?.description ?? reason)
             observed = nil
             return false
         }
-        if let observed, observed != current { invalidate("Speech settings changed. Choose the file again.") }
-        if let job, job.configuration != current { invalidate("Speech settings changed. Choose the file again.") }
+        if let observed, observed != current { settingsChanged() }
+        if let job, job.configuration != current { settingsChanged() }
         observed = current
         return true
     }
@@ -154,6 +154,12 @@ final class AudioImportOwner: ObservableObject {
         previous?.revoke()
         if !busy { job = nil }
         self.message = message
+    }
+    /// A speech-settings change stales a job or transcript, not a chosen file that
+    /// hasn't been read: Start freezes whatever settings are saved then.
+    func settingsChanged(_ reason: String? = nil) {
+        guard source != nil else { invalidate(reason ?? "Speech settings changed. Choose the file again."); return }
+        savedImports?.invalidate(reason); message = reason ?? "Speech settings changed. Ready to transcribe."
     }
     func preparationChanged(_ epoch: UUID?) {
         savedImports?.preparationChanged(epoch)
