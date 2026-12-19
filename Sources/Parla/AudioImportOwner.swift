@@ -72,6 +72,8 @@ final class AudioImportOwner: ObservableObject {
     var security: () -> Bool = { AppDelegate.automationSecureEvidence() }
     var publication: (@escaping () -> Void) -> Void = { $0() }
 
+    /// Saved imports store raw text only (see the feature doc), so the Save path never times.
+    static let keepDetail = "Saves the chosen file, then transcribes it without timestamps"
     func notice(_ text: String) { message = text }
     func bind(_ store: SettingsStore) {
         if let observer { NotificationCenter.default.removeObserver(observer) }

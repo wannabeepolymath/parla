@@ -155,7 +155,7 @@ private struct SavedAudioImportView: View {
                 HubIconButton("arrow.clockwise", label: "Refresh saved files", action: model.refreshSavedAudioImports)
                     .disabled(owner.busy || owner.ioBusy)
             }) {
-                HubRow("Keep a copy", detail: "Saves the chosen file, then transcribes it") {
+                HubRow("Keep a copy", detail: AudioImportOwner.keepDetail) {
                     HStack(spacing: 8) {
                         if owner.busy || owner.ioBusy { ProgressView().controlSize(.small) }
                         if owner.busy {
