@@ -23,4 +23,20 @@ final class TemplateKeyDerivationTests: XCTestCase {
         XCTAssertEqual(editor.body, "## {{subject}}")
         XCTAssertNoThrow(try editor.compiled())
     }
+
+    func testRenamingAQuestionLeavesEscapedLiteralMarkersByteIdentical() throws {
+        let body = "Write {{{{title}}}} literally. Title: {{title}}\n{{{{ {{title}} }}}}"
+        var editor = GuidedTemplateDefinition(name: "Doc", body: body, fields: [.init(key: "title", label: "Title")])
+        editor = HubTemplatesView.renamingField(editor, at: 0, to: "Subject")
+        XCTAssertEqual(editor.fields[0].key, "subject")
+        XCTAssertEqual(editor.body, "Write {{{{title}}}} literally. Title: {{subject}}\n{{{{ {{subject}} }}}}")
+        XCTAssertEqual(try editor.compiled().segments.filter { if case .field = $0 { return true }; return false }.count, 2)
+    }
+
+    func testRenamingAQuestionStillRenamesEveryRealPlaceholder() throws {
+        var editor = GuidedTemplateDefinition(name: "Bug", body: "{{title}}{{title}} — {title} {{titles}} ünïcödé {{steps}}",
+                                              fields: [.init(key: "title", label: "Title"), .init(key: "steps", label: "Steps")])
+        editor = HubTemplatesView.renamingField(editor, at: 0, to: "Summary")
+        XCTAssertEqual(editor.body, "{{summary}}{{summary}} — {title} {{titles}} ünïcödé {{steps}}")
+    }
 }
