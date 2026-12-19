@@ -946,6 +946,11 @@ final class HubModel: ObservableObject {
             next.append(preset)
         }
         guard Set(next.map(\.id)).count == next.count else { presetError = "This preset already exists."; return false }
+        let name = { (p: TransformPreset) in p.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let renamed = settings.transformPresets.first { $0.id == preset.id }.map(name) != name(preset)
+        guard !renamed || !next.contains(where: { $0.id != preset.id && name($0) == name(preset) }) else {
+            presetError = "Another preset has this name."; return false
+        }
         presetError = nil
         settings.transformPresets = next
         return true

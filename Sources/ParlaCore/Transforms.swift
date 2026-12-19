@@ -23,7 +23,7 @@ public struct TransformPreset: Codable, Equatable, Identifiable, Sendable {
 
     public var validationError: String? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty || name.utf8.count > 120 { return "Enter a preset name (up to 120 characters)." }
+        if name.isEmpty || name.count > 120 { return "Enter a preset name (up to 120 characters)." }
         let intent = (kind == .rewrite ? instruction : targetLanguage).trimmingCharacters(in: .whitespacesAndNewlines)
         let limit = kind == .rewrite ? 8192 : 120
         if intent.isEmpty || intent.utf8.count > limit {
