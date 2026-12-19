@@ -1448,6 +1448,12 @@ final class AudioImportPageControlTests: XCTestCase {
         XCTAssertNil(AudioImportOwner.keepUnavailable(.wav)); XCTAssertNil(AudioImportOwner.keepUnavailable(.mov))
         XCTAssertNil(AudioImportOwner.keepUnavailable(nil))
     }
+    func testTimestampsNeedWhisper() {
+        for engine in [RecognitionEngine.appleSpeech, .parakeet] {
+            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(.wav, engine: engine), "Timestamps need Whisper.")
+        }
+        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, engine: .whisper))
+    }
 }
 
 extension AudioImportTests {
