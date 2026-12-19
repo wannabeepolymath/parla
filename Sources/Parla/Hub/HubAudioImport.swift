@@ -6,6 +6,7 @@ extension HubModel {
     /// Rendering/selection refresh only: no flush, credential migration, setup,
     /// history reload, permission sampling, sample reads or model work.
     func refreshAudioImportConfiguration() {
+        savedAudioImport?.revalidateReview()
         guard !hasPendingSettingsSave else { return }
         do {
             let saved = try store.savedRetrySnapshot()

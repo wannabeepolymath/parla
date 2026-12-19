@@ -1037,3 +1037,20 @@ extension SavedAudioImportTests {
         }
     }
 }
+
+extension SavedAudioImportTests {
+    /// Reopening the Hub on Import Audio runs the expiry check before the cached review is shown.
+    @MainActor func testExpiredSavedReviewIsClosedWhenTheHubReopensButAnUnexpiredOneStays() async throws {
+        let rig = try SavedImportRig(); _ = try await rig.run()
+        let start = rig.now; rig.hub.audioImportPageActive = true
+        HubWindowController(model:rig.hub).windowWillClose(Notification(name:NSWindow.willCloseNotification))
+        rig.now = start.addingTimeInterval(604_799)
+        HubWindowController(model:rig.hub).windowDidBecomeKey(Notification(name:NSWindow.didBecomeKeyNotification))
+        XCTAssertEqual(rig.saved.review?.text,"native original")
+        rig.now = start.addingTimeInterval(604_800)
+        HubWindowController(model:rig.hub).windowDidBecomeKey(Notification(name:NSWindow.didBecomeKeyNotification))
+        XCTAssertNil(rig.saved.review); XCTAssertEqual(rig.saved.message,"This saved file has expired.")
+        await rig.saved.drain(); XCTAssertTrue(rig.saved.rows.isEmpty)
+        try await rig.close()
+    }
+}

@@ -107,11 +107,20 @@ final class SavedAudioImportOwner: ObservableObject {
             done(result)
             self.ioTasks[id] = nil; self.ioBusy = !self.ioTasks.isEmpty || !self.outputIO.isEmpty
             self.rows = self.store.rows()
-            if let review = self.review, !self.rows.contains(where:{$0.id == review.jobID && !$0.deleting && self.clock() < $0.expires}) {
-                self.invalidate("This saved file has expired.")
-            }
+            self.closeExpiredReview()
         }
         ioTasks[id] = task
+    }
+    private func closeExpiredReview() {
+        if let review, !rows.contains(where:{$0.id == review.jobID && !$0.deleting && clock() < $0.expires}) {
+            invalidate("This saved file has expired.")
+        }
+    }
+    /// Before the page shows a cached review again: the same expiry check, then the maintenance pass that removes it.
+    func revalidateReview() {
+        guard review != nil else { return }
+        closeExpiredReview()
+        if review == nil { maintenance() }
     }
     func refresh() {
         guard !closedAdmission, !ioBusy, !busy else { return }
