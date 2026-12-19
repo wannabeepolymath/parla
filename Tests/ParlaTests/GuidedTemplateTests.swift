@@ -328,6 +328,20 @@ final class GuidedTemplateConnectedTests: XCTestCase {
         XCTAssertTrue(r.owner.session!.saved); XCTAssertEqual(r.owner.message, "Saved to history.")
         try await r.close()
     }
+    @MainActor func testCloudEngineRefusesBeginWithLocalEngineReasonAndLocalEngineStarts() async throws {
+        for consented in [false, true] {
+            let r = try GuidedRig(), original = try r.store.savedRetrySnapshot()
+            var cloud = original; cloud.recognitionEngine = .cloud; cloud.language = "en"
+            if consented { cloud.cloudTranscription.consentedHost = CloudTranscriptionSettings.host(cloud.cloudTranscription.baseURL) }
+            r.memory.settings = try JSONEncoder().encode(cloud)
+            await r.begin()
+            XCTAssertEqual(r.owner.message, "Voice Templates use a local speech engine. Choose Whisper, Apple Speech or Parakeet in General.")
+            XCTAssertNil(r.owner.session); XCTAssertEqual(r.queued, 0); XCTAssertEqual(r.engine.starts, 0)
+            r.memory.settings = try JSONEncoder().encode(original)
+            await r.begin(); XCTAssertTrue(r.owner.ownsSession); XCTAssertEqual(r.owner.message, "Ready. Record each field.")
+            try await r.close()
+        }
+    }
     @MainActor func testT03NarrowEditorSavePreservesUnrelatedPendingDraftBaseAndCallback() async throws {
         let r = try GuidedRig(); let base = r.hub.settingsBase, bytes = r.memory.settings
         r.hub.settings.showHudAlways.toggle(); XCTAssertTrue(r.hub.hasPendingSettingsSave)

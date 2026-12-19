@@ -85,6 +85,7 @@ final class GuidedTemplateOwner: ObservableObject {
         guard !security(), draftReady(), allowed(), permission() else { notice("Save your settings, finish dictating, leave any password field and allow the microphone first."); return }
         do {
             let saved = try store.savedRetrySnapshot(), config = Configuration(saved)
+            if saved.recognitionEngine == .cloud { throw GuidedTemplateFailure("Voice Templates use a local speech engine. Choose Whisper, Apple Speech or Parakeet in General.") }
             if let reason = config.request.languageRefusal { throw GuidedTemplateFailure(reason.description) }
             guard saved.guidedTemplates.definitions.contains(definition), !config.request.selection.engine.blocksLocalOnlyWork else { throw GuidedTemplateFailure("Settings changed. Try again.") }
             if let reason = preparationRefusal(config.request) { throw GuidedTemplateFailure(reason) }
