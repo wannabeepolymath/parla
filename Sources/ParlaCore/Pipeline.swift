@@ -88,9 +88,9 @@ public struct Pipeline {
     /// no order to fall back on.
     public static func snippetExpansion(transcript: String,
                                         snippets: [String: String]) -> String? {
-        let key = Eval.normalizeForWER(transcript)
+        let key = snippetKey(transcript)
         guard !key.isEmpty else { return nil }
-        return snippets.filter { Eval.normalizeForWER($0.key) == key }
+        return snippets.filter { snippetKey($0.key) == key }
             .sorted {
                 $0.key.count == $1.key.count ? $0.key < $1.key : $0.key.count > $1.key.count
             }.first?.value
@@ -100,11 +100,62 @@ public struct Pipeline {
     /// by the same normalizer as `snippetExpansion`. Only these reach a provider:
     /// the rest have nothing to do with this dictation.
     public static func spokenSnippets(transcript: String, snippets: [String: String]) -> [String: String] {
-        let spoken = " " + Eval.normalizeForWER(transcript) + " "
+        let spoken = " " + snippetKey(transcript) + " "
         return snippets.filter {
-            let key = Eval.normalizeForWER($0.key)
+            let key = snippetKey($0.key)
             return !key.isEmpty && spoken.contains(" " + key + " ")
         }
+    }
+
+    /// The one fold every snippet match uses: case, punctuation and number spelling.
+    static func snippetKey(_ text: some StringProtocol) -> String { Eval.normalizeForWER(String(text)) }
+
+    /// Triggers spoken inside a longer utterance, expanded locally for text that
+    /// is inserted without a provider (cleanup off or failed). A span matches when
+    /// it folds to a trigger by `snippetKey`, as `spokenSnippets` decides; the
+    /// longest span wins an overlap. Text outside matches goes through `gap`
+    /// (local replacements), so expansions stay locked. No match: `gap(text)`.
+    public static func expandingSpokenSnippets(in text: String, snippets: [String: String],
+                                               gap: (String) -> String = { $0 }) -> String {
+        func words(_ s: String) -> [Range<String.Index>] {
+            let quote: (Character) -> Bool = { "'\u{2018}\u{2019}".contains($0) }
+            var found: [Range<String.Index>] = [], i = s.startIndex
+            while i < s.endIndex {
+                guard s[i].isLetter || s[i].isNumber || quote(s[i]) else { i = s.index(after: i); continue }
+                var lo = i, hi = i
+                while hi < s.endIndex, s[hi].isLetter || s[hi].isNumber || quote(s[hi]) { hi = s.index(after: hi) }
+                i = hi
+                while lo < hi, quote(s[lo]) { lo = s.index(after: lo) }
+                while lo < hi, quote(s[s.index(before: hi)]) { hi = s.index(before: hi) }
+                if lo < hi { found.append(lo..<hi) }
+            }
+            return found
+        }
+        var triggers: [String: String] = [:]
+        for (trigger, value) in snippets.sorted(by: { $0.key.count == $1.key.count ? $0.key < $1.key : $0.key.count > $1.key.count }) {
+            let key = snippetKey(trigger)
+            if !key.isEmpty, triggers[key] == nil { triggers[key] = value }
+        }
+        // ponytail: spans cap at the longest trigger's written word count, so "21"
+        // spoken as "twenty one" stays with cleanup; widen the cap if that matters.
+        let cap = snippets.keys.map { words($0).count }.max() ?? 0, w = words(text)
+        var hits: [(lo: Int, n: Int, value: String)] = []
+        for lo in w.indices where cap > 0 {
+            for n in 1...min(cap, w.count - lo) {
+                if let value = triggers[snippetKey(text[w[lo].lowerBound..<w[lo + n - 1].upperBound])] { hits.append((lo, n, value)) }
+            }
+        }
+        var taken = [Bool](repeating: false, count: w.count), chosen: [(lo: Int, n: Int, value: String)] = []
+        for hit in hits.sorted(by: { $0.n == $1.n ? $0.lo < $1.lo : $0.n > $1.n }) where !taken[hit.lo..<hit.lo + hit.n].contains(true) {
+            taken.replaceSubrange(hit.lo..<hit.lo + hit.n, with: repeatElement(true, count: hit.n)); chosen.append(hit)
+        }
+        guard !chosen.isEmpty else { return gap(text) }
+        var out = "", cursor = text.startIndex
+        for hit in chosen.sorted(by: { $0.lo < $1.lo }) {
+            out += gap(String(text[cursor..<w[hit.lo].lowerBound])) + hit.value
+            cursor = w[hit.lo + hit.n - 1].upperBound
+        }
+        return out + gap(String(text[cursor...]))
     }
 
     /// LLM cleanup, sanitized. Never throws — cleanup must never kill a
@@ -136,10 +187,12 @@ public struct Pipeline {
         }
         guard s.cleanupEnabled else {
             diagnostics?.update { $0.providerOutcome = .off }
-            return (LiteralReplacement.apply(s.replacements, to: transcript), nil)
+            return (LocalVocabulary.finalize(transcript, settings: s), nil)
         }
         let result = await cleanWithProvider(transcript: transcript, settings: s)
-        return (LiteralReplacement.apply(s.replacements, to: result.text), result.failure)
+        // A failure hands back the raw transcript: give it the same local rules as cleanup-off.
+        return (result.failure == nil ? LiteralReplacement.apply(s.replacements, to: result.text)
+                : LocalVocabulary.finalize(transcript, settings: s), result.failure)
     }
 
     private func cleanWithProvider(transcript: String, settings s: Settings) async -> (text: String, failure: String?) {

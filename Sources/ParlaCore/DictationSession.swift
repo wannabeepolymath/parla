@@ -954,7 +954,7 @@ public final class DictationSession {
     private func cleanReady(_ s: Session, _ landed: Landed, text: String, failure: String?,
                             focus: Inserter.FocusTarget, metrics: PipelineMetrics?) -> [Effect] {
         let contextRevoked = s.surroundingTextRun.insertionOnly && (try? s.surroundingTextRun.check()) == nil
-        let text = contextRevoked ? LiteralReplacement.apply(s.effectiveSettings.replacements, to: landed.raw) : text
+        let text = contextRevoked ? LocalVocabulary.finalize(landed.raw, settings: s.effectiveSettings) : text
         let failure = contextRevoked ? "cleanup failed" : failure
         if contextRevoked { s.surroundingTextRun.discardAcceptedOutput() } // Only the proven raw fallback remains.
         if s.gen != gen { s.operation.diagnostics?.update { $0.staleCompletion = true } }
@@ -985,8 +985,9 @@ public final class DictationSession {
         }
         let historyEnabled = s.settings.historyEnabled
         // On provider failure Pipeline returns raw plus any explicitly configured
-        // local rules. Keep that local result without retaining failed model output.
-        let retainFinal = !s.surroundingTextRun.insertionOnly && (failure == nil || !s.settings.replacements.isEmpty)
+        // local rules (replacements, spoken snippets). Keep that local result without retaining failed model output.
+        let retainFinal = !s.surroundingTextRun.insertionOnly
+            && (failure == nil || !s.settings.replacements.isEmpty || !s.settings.snippets.isEmpty)
         if landed.landing == .pending {
             // Nothing has been written yet. Never send late text into a newer
             // session or a changed target. A secure destination drops the result

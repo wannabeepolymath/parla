@@ -257,4 +257,35 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result.text, "raw words")
         XCTAssertEqual(result.failure, "cleanup returned no text")
     }
+
+    // Cleanup off or failed: a trigger spoken inside a sentence still expands,
+    // folded exactly as spokenSnippets folds it; the rest stays byte-for-byte.
+    func testMidSentenceSnippetsExpandLocallyWhenCleanupIsOffOrFails() async {
+        let snippets = ["my address": "1 Main Street", "address": "WRONG", "sign off": "Best, Sam"]
+        let expand = { Pipeline.expandingSpokenSnippets(in: $0, snippets: snippets) }
+        XCTAssertEqual(expand("Please send it to My Address, then sign off."), "Please send it to 1 Main Street, then Best, Sam.")
+        XCTAssertEqual(expand("“my address” — thanks"), "“1 Main Street” — thanks")
+        for text in ["Nothing to expand here.", "please send it to myaddress", "  spaced\tout  "] {
+            XCTAssertEqual(expand(text), text)
+            XCTAssertEqual(Pipeline.spokenSnippets(transcript: text, snippets: snippets), [:])
+        }
+        XCTAssertEqual(Pipeline.spokenSnippets(transcript: "sign-off now", snippets: snippets), ["sign off": "Best, Sam"])
+        XCTAssertEqual(expand("sign-off now"), "Best, Sam now")
+        var settings = Settings(); settings.snippets = snippets
+        settings.replacements = [.init(source: "send", replacement: "mail")]
+        for fail in [true, false] {
+            let p = Pipeline(transcribe: { _, _ in nil }, cleanup: { t, _ in if fail { throw URLError(.timedOut) }; return "cleaned " + t },
+                             settings: { settings }, frontBundleID: { nil })
+            let result = await p.clean(transcript: "send it to my address")
+            XCTAssertEqual(result.text, fail ? "mail it to 1 Main Street" : "cleaned mail it to my address")
+        }
+        settings.cleanupEnabled = false
+        let off = await Pipeline(transcribe: { _, _ in nil }, cleanup: { _, _ in XCTFail("off"); return "" },
+                                 settings: { settings }, frontBundleID: { nil }).clean(transcript: "send it to my address")
+        XCTAssertEqual(off.text, "mail it to 1 Main Street")
+        settings.outputMode = .raw
+        let raw = await Pipeline(transcribe: { _, _ in nil }, cleanup: { _, _ in "" },
+                                 settings: { settings }, frontBundleID: { nil }).clean(transcript: "send it to my address")
+        XCTAssertEqual(raw.text, "send it to my address")
+    }
 }
