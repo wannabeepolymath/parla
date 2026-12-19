@@ -1496,6 +1496,14 @@ final class GuidedTemplateParkTests: XCTestCase {
         r.owner.park(); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
         await r.chain?.value
         XCTAssertEqual(r.owner.session?.candidate,"late text"); XCTAssertFalse(r.owner.busy)
+        // Leaving again while Record is still getting ready never records in the background.
+        r.owner.start(); r.owner.park(); await r.chain?.value
+        XCTAssertFalse(r.owner.recording); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        // A canceled form that is still stopping keeps the recorder until its work actually exits.
+        r.native.outputs = [.init(status:0,segments:["again"])]
+        r.owner.start(); await r.chain?.value; r.engine.feed(); r.owner.stop(); r.owner.cancel(); r.owner.park()
+        XCTAssertTrue(r.owner.ownsSession); XCTAssertFalse(r.admission.isAvailable); XCTAssertEqual(s.held.count,1)
+        await r.chain?.value; XCTAssertTrue(r.owner.readyForRestart); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
         try await r.close()
     }
     @MainActor func testCancelAndExpiryDisposeParkedAndActiveFormsAlike() async throws {

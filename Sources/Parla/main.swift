@@ -785,7 +785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return canceledCaptureTermination.request()
     }
 
-    func applicationDidResignActive(_ notification: Notification) { templates.cancel("Form canceled."); activeMicrophoneTest?.lifecycle(.resign); scratchpad.focusLost() }
+    func applicationDidResignActive(_ notification: Notification) { templates.park(); activeMicrophoneTest?.lifecycle(.resign); scratchpad.focusLost() }
 
     func applicationWillTerminate(_ notification: Notification) {
         templates.cancel("Form canceled.")
