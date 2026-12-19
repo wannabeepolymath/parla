@@ -124,6 +124,38 @@ final class VocabularyTransferTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: store.url), before)
     }
 
+    func testSnippetImportCountsSpokenCollisionsAsConflictsAndKeepsMine() throws {
+        // The dictation matcher hears these as one phrase; the import must too.
+        XCTAssertEqual(Eval.normalizeForWER("code first"), Eval.normalizeForWER("code 1"))
+        var old = Settings(); old.snippets = ["my address": "old", "code 1": "one"]
+        try store.saveTestSettings(old)
+        var file = Settings()
+        file.snippets = ["My Address!": "new", "code first": "two", "my office address": "office"]
+        let preview = try VocabularyImportPreview(data: VocabularyDocument(settings: file).encoded(), settings: old)
+        XCTAssertEqual(preview.conflictKeys, ["Snippet: My Address!", "Snippet: code first"])
+        XCTAssertEqual(preview.result(mode: .merge).snippets, ["my address": "old", "code 1": "one", "my office address": "office"])
+        XCTAssertEqual(preview.result(mode: .replace).snippets, file.snippets)
+    }
+
+    func testSnippetsInOneFileThatSoundAlikeAreConflicts() throws {
+        var file = Settings(); file.snippets = ["my address": "A", "My Address!": "B", "sign off": "Thanks"]
+        let preview = try VocabularyImportPreview(data: VocabularyDocument(settings: file).encoded(), settings: Settings())
+        XCTAssertEqual(preview.conflictKeys, ["Snippet: my address"])
+        XCTAssertEqual(preview.result(mode: .merge).snippets, ["My Address!": "B", "sign off": "Thanks"])
+        XCTAssertEqual(preview.result(mode: .replace).snippets, file.snippets)
+    }
+
+    func testOversizedContentErrorNamesTheEntry() throws {
+        var s = Settings(); s.snippets = [String(repeating: "a", count: 300): "x"]
+        XCTAssertThrowsError(try VocabularyDocument(settings: s).encoded()) {
+            XCTAssertTrue($0.localizedDescription.contains("snippet “aaaa"), $0.localizedDescription)
+        }
+        s = Settings(); s.replacements = [.init(source: "k8s", replacement: String(repeating: "b", count: VocabularyDocument.maxTextBytes + 1))]
+        XCTAssertThrowsError(try VocabularyDocument(settings: s).encoded()) {
+            XCTAssertTrue($0.localizedDescription.contains("replacement “k8s”"), $0.localizedDescription)
+        }
+    }
+
     func testBackupFailureAndSettingsLoadSaveFailuresAreNonDestructive() throws {
         let old = original()
         try store.saveTestSettings(old)

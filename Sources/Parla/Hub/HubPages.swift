@@ -791,8 +791,9 @@ struct DictionaryPage: View {
                 if model.words.isEmpty {
                     EmptyHint(text: "No words yet", detail: "Add names and terms Parla should spell your way.")
                 } else {
+                    let problems = model.vocabularyDraft.problems
                     ForEach($model.words) { $row in
-                        wordRow($row)
+                        wordRow($row, problem: problems[row.id])
                         if row.id != model.words.last?.id { HubDivider() }
                     }
                 }
@@ -801,7 +802,7 @@ struct DictionaryPage: View {
         }
     }
 
-    private func wordRow(_ row: Binding<HubModel.WordRow>) -> some View {
+    private func wordRow(_ row: Binding<HubModel.WordRow>, problem: String?) -> some View {
         let id = row.wrappedValue.id
         let delete = { model.words.removeAll { $0.id == id } }
         return HStack(spacing: 8) {
@@ -818,6 +819,7 @@ struct DictionaryPage: View {
                 .font(.system(size: 13))
                 .labelsHidden()
                 .modifier(DimWhenDisabled())
+            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(Theme.danger) }
             HubIconButton("trash", label: "Delete word", action: delete)
                 .modifier(HoverReveal(hovering: hovered == id))
         }
@@ -859,30 +861,33 @@ struct MappingRow: View {
     let to: Binding<String>
     let fromPrompt: String
     let toPrompt: String
-    var invalid = false
+    var problem: String? = nil
     let deleteLabel: String
     let onDelete: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            TextField(fromPrompt, text: from, prompt: Text(fromPrompt))
-                .hubField().labelsHidden().frame(width: 170)
-                .overlay { if invalid { RoundedRectangle(cornerRadius: 6).stroke(Theme.danger) } }
-            Image(systemName: "arrow.right")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.muted)
-                .frame(height: 24)
-                .accessibilityHidden(true)
-            // The field runs to the card's trailing line; delete overlays its end on hover.
-            TextField(toPrompt, text: to, prompt: Text(toPrompt), axis: .vertical)
-                .lineLimit(1...4)
-                .hubField().labelsHidden()
-                .overlay(alignment: .topTrailing) {
-                    HubIconButton("trash", label: deleteLabel, action: onDelete)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Theme.field))
-                        .modifier(HoverReveal(hovering: hovering))
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 8) {
+                TextField(fromPrompt, text: from, prompt: Text(fromPrompt))
+                    .hubField().labelsHidden().frame(width: 170)
+                    .overlay { if problem != nil { RoundedRectangle(cornerRadius: 6).stroke(Theme.danger) } }
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .frame(height: 24)
+                    .accessibilityHidden(true)
+                // The field runs to the card's trailing line; delete overlays its end on hover.
+                TextField(toPrompt, text: to, prompt: Text(toPrompt), axis: .vertical)
+                    .lineLimit(1...4)
+                    .hubField().labelsHidden()
+                    .overlay(alignment: .topTrailing) {
+                        HubIconButton("trash", label: deleteLabel, action: onDelete)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Theme.field))
+                            .modifier(HoverReveal(hovering: hovering))
+                    }
+            }
+            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(Theme.danger) }
         }
         .padding(.horizontal, HubLayout.rowInset)
         .padding(.vertical, 8)
@@ -912,20 +917,10 @@ struct MappingHeader: View {
 struct SnippetsPage: View {
     @ObservedObject var model: HubModel
 
-    // Trimmed, non-empty triggers that appear more than once — only the last
-    // survives save() (Dictionary uniquingKeysWith), so flag the rest.
-    private var duplicateTriggers: Set<String> {
-        let trimmed = model.snippets.map { $0.trigger.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        var counts: [String: Int] = [:]
-        for t in trimmed { counts[t, default: 0] += 1 }
-        return Set(counts.filter { $0.value > 1 }.keys)
-    }
-
     var body: some View {
-        HubSection("Snippets",
-                   footer: "Say the phrase while dictating and Parla types the text instead. Import and export them with your dictionary."
-                       + (duplicateTriggers.isEmpty ? "" : " Some phrases repeat; only the last one is kept."),
+        let problems = model.vocabularyDraft.problems
+        return HubSection("Snippets",
+                   footer: "Say the phrase while dictating and Parla types the text instead. Import and export them with your dictionary.",
                    accessory: {
                        HStack(spacing: 8) {
                            HubMoreMenu(label: "Import or export") {
@@ -942,7 +937,7 @@ struct SnippetsPage: View {
                 MappingHeader(from: "When I say", to: "Type this")
                 ForEach($model.snippets) { $row in
                     MappingRow(from: $row.trigger, to: $row.expansion, fromPrompt: "Phrase", toPrompt: "Text to type",
-                               invalid: duplicateTriggers.contains(row.trigger.trimmingCharacters(in: .whitespaces)),
+                               problem: problems[row.id],
                                deleteLabel: "Delete snippet") { model.snippets.removeAll { $0.id == row.id } }
                     if row.id != model.snippets.last?.id { HubDivider() }
                 }

@@ -83,6 +83,26 @@ final class HubTransformTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: store.url), malformed)
     }
 
+    func testPresetNameCountsCharactersAndRefusesDuplicateNames() throws {
+        XCTAssertTrue(hub.savePreset(TransformPreset(name: String(repeating: "a", count: 120), instruction: "x")))
+        XCTAssertTrue(hub.savePreset(TransformPreset(name: String(repeating: "中", count: 41), instruction: "x")))
+        XCTAssertFalse(hub.savePreset(TransformPreset(name: String(repeating: "a", count: 121), instruction: "x")))
+        let shorten = TransformPreset(name: "Shorten", instruction: "Make concise")
+        XCTAssertTrue(hub.savePreset(shorten))
+        XCTAssertFalse(hub.savePreset(TransformPreset(name: " shorten ", instruction: "Other")))
+        XCTAssertNotNil(hub.presetError)
+        XCTAssertTrue(hub.savePreset(TransformPreset(name: "Shorten more", instruction: "Other")))
+        var edit = shorten; edit.instruction = "Use bullets"
+        XCTAssertTrue(hub.savePreset(edit, replacing: shorten.id))
+        edit.name = "Shorten more"
+        XCTAssertFalse(hub.savePreset(edit, replacing: shorten.id))
+        // Saved duplicates stay editable as long as the name is unchanged.
+        hub.flushPendingSave(); var legacy = store.load(); let twin = TransformPreset(name: "Shorten", instruction: "Twin")
+        legacy.transformPresets.append(twin); try store.saveTestSettings(legacy); hub.refresh()
+        var twinEdit = twin; twinEdit.instruction = "Edited twin"
+        XCTAssertTrue(hub.savePreset(twinEdit, replacing: twin.id))
+    }
+
     func testSaveErrorRemainsVisibleAndDoesNotPersistPreset() throws {
         let blocked = directory.appendingPathComponent("blocked")
         try Data("file".utf8).write(to: blocked)
