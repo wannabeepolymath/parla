@@ -964,8 +964,15 @@ final class HubModel: ObservableObject {
 
     func deletePreset(_ id: UUID) {
         guard loadError == nil else { return }
-        settings.transformPresets.removeAll { $0.id == id }
-        // Keep a missing selection visible and refuse it; never select a neighbor.
+        var next = settings
+        next.transformPresets.removeAll { $0.id == id }
+        // The chosen preset moves to one that exists, or output returns to cleanup,
+        // so no dictation is refused for pointing at a deleted preset.
+        if next.selectedPresetID == id {
+            next.selectedPresetID = next.transformPresets.first { $0.validationError == nil }?.id
+            if next.selectedPresetID == nil, next.outputMode == .selectedPreset { next.outputMode = .cleanup }
+        }
+        settings = next
         presetError = nil
     }
 
