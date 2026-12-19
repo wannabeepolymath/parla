@@ -261,7 +261,7 @@ final class AudioImportOwner: ObservableObject {
                         enter: @escaping () async throws -> Void = {},
                         load: @escaping (RecognitionRequest) async throws -> RecognitionHandle,
                         done: @escaping (Result<AudioImportOwner.Completed, Error>) -> Void) -> Task<Void, Never>? {
-        guard admission.admit(job.operation) else {
+        guard admission.admit(job.operation, audioImport: true) else {
             job.revoke(); job.operation.finish(); done(.failure(CancellationError())); return nil
         }
         let completion = Completion()

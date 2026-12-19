@@ -1566,4 +1566,20 @@ extension AudioImportTests {
         r.owner.security = { false }
         try await r.close()
     }
+    @MainActor func testDictationQueuedBehindARunningImportSaysWhyItWaits() async throws {
+        let r = try ImportRig(), url = try r.file(), gate = AsyncGate()
+        XCTAssertNil(r.admission.waitingReason)
+        r.bind(enter: { await gate.wait() })
+        r.hub.selectAudioImport(url); r.hub.startAudioImport()
+        XCTAssertEqual(r.admission.waitingReason, "Recording saved. It'll be processed when the audio import finishes.")
+        await gate.open(); await r.chain?.value
+        XCTAssertNotNil(r.owner.review); XCTAssertNil(r.admission.waitingReason)
+        try await r.close()
+    }
+}
+
+private actor AsyncGate {
+    private var opened = false, waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async { if opened { return }; await withCheckedContinuation { waiters.append($0) } }
+    func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
 }

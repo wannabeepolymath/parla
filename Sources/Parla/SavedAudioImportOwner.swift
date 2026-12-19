@@ -358,7 +358,7 @@ final class SavedAudioImportOwner: ObservableObject {
                         now:@escaping () -> Date = Date.init, enter:@escaping () async throws -> Void = {},
                         load:@escaping (RecognitionRequest) async throws -> RecognitionHandle,
                         done:@escaping (Result<SavedAudioImportOwner.Completed,Error>) -> Void) -> Task<Void,Never>? {
-        guard admission.admit(job.operation) else { job.revoke(); job.operation.finish(); done(.failure(CancellationError())); return nil }
+        guard admission.admit(job.operation, audioImport: true) else { job.revoke(); job.operation.finish(); done(.failure(CancellationError())); return nil }
         let completion = Completion()
         return PendingOperationQueue.enqueue(previous:previous,operation:job.operation,completes:true,work:{
             let result = await recognize(store:store,job:job,settings:settings,now:now,enter:enter,load:load)

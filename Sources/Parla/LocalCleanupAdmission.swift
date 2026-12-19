@@ -11,17 +11,24 @@ import ParlaCore
         ordinaryOwner != nil || quitting || restart ? "Finishing the last dictation…" : nil
     }
     var hasOrdinaryFailover: Bool { ordinaryOwner != nil }
+    private var imports = Set<UUID>()
+    /// Why a dictation just queued behind admitted work waits. The queue order itself is unchanged.
+    var waitingReason: String? {
+        if ordinaryOwner != nil { return "Recording saved. It'll be processed when the last dictation finishes." }
+        return imports.isEmpty ? nil : "Recording saved. It'll be processed when the audio import finishes."
+    }
     func admitOrdinaryFailover(_ operation: PendingOperation) -> Bool {
         guard !quitting, !restart, !operation.shouldAbort, ordinaryOwner == nil || ordinaryOwner == operation.id else { return false }
         ordinaryOwner = operation.id; operations[operation.id] = operation; return true
     }
-    func admit(_ operation: PendingOperation) -> Bool {
+    func admit(_ operation: PendingOperation, audioImport: Bool = false) -> Bool {
         guard !quitting, !restart, !operation.shouldAbort else { return false }
         operations[operation.id] = operation
+        if audioImport { imports.insert(operation.id) }
         return true
     }
     func exited(_ operation: PendingOperation) {
-        operations[operation.id] = nil
+        operations[operation.id] = nil; imports.remove(operation.id)
         if ordinaryOwner == operation.id { ordinaryOwner = nil }
     }
     private func revoke() {
