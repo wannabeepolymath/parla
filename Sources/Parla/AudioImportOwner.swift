@@ -74,10 +74,10 @@ final class AudioImportOwner: ObservableObject {
 
     /// Saved imports store raw text only (see the feature doc), so the Save path never times.
     static let keepDetail = "Saves the chosen file, then transcribes it without timestamps"
-    /// Why a page control can't succeed for this file; nil when it can. The refusals in
+    /// Why a page control can't succeed for this file or engine; nil when it can. The refusals in
     /// `start` and `takeSourceForSaved` stay as defence in depth.
     static func timestampsUnavailable(_ format: ImportedAudio.SourceFormat, engine: RecognitionEngine) -> String? {
-        format == .wav ? nil : "Timestamps need a 16 kHz mono WAV."
+        format != .wav ? "Timestamps need a 16 kHz mono WAV." : engine != .whisper ? "Timestamps need Whisper." : nil
     }
     static func keepUnavailable(_ format: ImportedAudio.SourceFormat?) -> String? {
         format == .m4a || format == .mp3 ? "M4A and MP3 files can’t be kept yet." : nil
