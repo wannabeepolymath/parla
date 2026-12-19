@@ -139,7 +139,9 @@ final class GuidedTemplateOwner: ObservableObject {
         do { try reserveRecorder(id, admission: admission, capture: capture) }
         catch { releaseRecorder(); notice(error.localizedDescription); return }
         // Parking again before the barrier clears the lease, so this never records in the background.
-        admitBehindQueue(id, enqueue: enqueue) { [weak self] in if self?.lease != nil { self?.start() } }
+        admitBehindQueue(id, enqueue: enqueue) { [weak self] in
+            if self?.lease != nil { self?.start() } else { self?.message = "Ready. Record each field." }
+        }
     }
     /// Security is checked before all other stale/configuration guards.
     @discardableResult func boundary() -> Settings? {
@@ -190,7 +192,6 @@ final class GuidedTemplateOwner: ObservableObject {
         guard !busy, !recording, boundary() != nil, permission(), var state = session,
               let capture, let configuration else { return }
         guard let lease else { resume(state.id); return } // parked
-
         do {
             let take = try state.start(now: clock()); session = state
             try capture.start(session: state.id, capture: take.capture, lease: lease, inputUID: configuration.inputUID)

@@ -1499,6 +1499,7 @@ final class GuidedTemplateParkTests: XCTestCase {
         // Leaving again while Record is still getting ready never records in the background.
         r.owner.start(); r.owner.park(); await r.chain?.value
         XCTAssertFalse(r.owner.recording); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        XCTAssertEqual(r.owner.message,"Ready. Record each field.")
         // A canceled form that is still stopping keeps the recorder until its work actually exits.
         r.native.outputs = [.init(status:0,segments:["again"])]
         r.owner.start(); await r.chain?.value; r.engine.feed(); r.owner.stop(); r.owner.cancel(); r.owner.park()
