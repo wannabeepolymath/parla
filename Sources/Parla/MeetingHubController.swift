@@ -112,14 +112,8 @@ import ParlaCore
         let source: SourceChoice
     }
     @Published private(set) var recordingChallenge: RecordingChallenge?
-    @Published private(set) var applications: [ApplicationSnapshot] = []
     var discoverApplications: () -> [ApplicationSnapshot] = { [] }
     var openApplicationPrivacy: () -> Void = {}
-    func refreshApplications() {
-        guard admits,idle,activeCapture == nil else { return }
-        applications = discoverApplications().filter(\.valid)
-        if case .selectedApplication(let selected) = sourceChoice,!applications.contains(selected) { _ = acceptSourceChoice(.microphone) }
-    }
     private enum Kind: Hashable { case metadata, start, stop, transcription, text, delete, expiry, keep }
     private struct Work { let id: UUID, task: Task<Void,Never> }
     private struct Retirement: Equatable { let reservation: UUID, epoch: UUID, success: Bool }
