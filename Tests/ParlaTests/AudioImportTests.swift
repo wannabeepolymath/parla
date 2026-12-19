@@ -1430,6 +1430,14 @@ final class CompressedAudioImportRoutingTests: XCTestCase {
     }
 }
 
+/// What the page's controls say before the deeper refusals run.
+final class AudioImportPageControlTests: XCTestCase {
+    func testSaveAndTranscribeSaysItsTranscriptHasNoTimestamps() {
+        // Saved imports are raw text only, whatever the timestamps toggle says.
+        XCTAssertEqual(AudioImportOwner.keepDetail, "Saves the chosen file, then transcribes it without timestamps")
+    }
+}
+
 extension AudioImportTests {
     /// The real Hub root, so its page-change and disappear hooks run.
     @MainActor private func settle() async { try? await Task.sleep(nanoseconds: 300_000_000) }
