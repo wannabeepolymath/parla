@@ -22,8 +22,10 @@ struct HubVocabularyView: View {
                     HubDivider()
                 } else {
                     MappingHeader(from: "Replace", to: "With")
+                    let problems = model.vocabularyDraft.problems
                     ForEach($model.replacements) { $row in
                         MappingRow(from: $row.source, to: $row.replacement, fromPrompt: "Word or phrase", toPrompt: "Replacement",
+                                   problem: problems[row.id],
                                    deleteLabel: "Delete replacement") { model.replacements.removeAll { $0.id == row.id } }
                         HubDivider()
                     }

@@ -1154,6 +1154,69 @@ final class HubModel: ObservableObject {
         } catch { transferMessage = "Couldn't open the file: \(error.localizedDescription)" }
     }
 
+    struct VocabularyDraft {
+        var dictionary: [String] = []
+        var snippets: [String: String] = [:]
+        var replacements: [LiteralReplacement] = []
+        /// Why a row is left out, keyed by row id. Shown next to the row.
+        var problems: [UUID: String] = [:]
+    }
+
+    /// What save() writes for words, snippets and replacements, checked with the
+    /// rules dictation, recognition and export use. Saved entries always stay,
+    /// even ones a newer rule would refuse; a new or edited row that would not
+    /// work is left out with a reason.
+    // ponytail: recomputed per render; memoize if long lists make typing lag.
+    var vocabularyDraft: VocabularyDraft {
+        var draft = VocabularyDraft()
+        draft.dictionary = Self.vet(words.map { ($0.id, $0.text.trimmingCharacters(in: .whitespaces)) }.filter { !$0.1.isEmpty },
+                                    saved: settings.dictionary, key: VocabularyHints.key,
+                                    duplicate: "Already in your dictionary.", problems: &draft.problems) {
+            VocabularyDocument.wordFits(VocabularyHints.normalized($0)) ? nil : "This word is too long."
+        }.map { $0.isNew ? VocabularyHints.normalized($0.value) : $0.value }
+        // A snippet is a trigger/expansion pair; LiteralReplacement is that pair.
+        draft.snippets = Dictionary(Self.vet(
+            snippets.map { ($0.id, LiteralReplacement(source: $0.trigger.trimmingCharacters(in: .whitespaces), replacement: $0.expansion)) }
+                .filter { !$0.1.source.isEmpty },
+            saved: settings.snippets.map { LiteralReplacement(source: $0.key, replacement: $0.value) },
+            key: { Eval.normalizeForWER($0.source) }, // Pipeline.snippetExpansion's key
+            duplicate: "Parla hears this the same as another phrase.", problems: &draft.problems) {
+                if Eval.normalizeForWER($0.source).isEmpty { return "Use words or numbers, not only symbols." }
+                if $0.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Add the text to type." }
+                if !VocabularyDocument.snippetFits(trigger: $0.source, expansion: "") { return "This phrase is too long." }
+                return VocabularyDocument.snippetFits(trigger: $0.source, expansion: $0.replacement) ? nil : "This text is too long."
+            }.map { ($0.value.source, $0.value.replacement) }, uniquingKeysWith: { old, _ in old })
+        draft.replacements = Self.vet(
+            replacements.map { ($0.id, LiteralReplacement(source: $0.source, replacement: $0.replacement)) }.filter { !$0.1.source.isEmpty },
+            saved: settings.replacements, key: \.source,
+            duplicate: "This already has a replacement.", problems: &draft.problems) {
+                VocabularyDocument.replacementFits($0) ? nil : "This replacement is too long."
+            }.map(\.value)
+        return draft
+    }
+
+    /// Non-blank rows in order. A row matching a saved entry (counted,
+    /// so a copy of a saved entry is still new) is kept as is; any other row must
+    /// pass `problem` and must not share a key with a row kept before it.
+    private static func vet<V: Hashable, K: Hashable>(
+        _ rows: [(UUID, V)], saved: [V], key: (V) -> K, duplicate: String,
+        problems: inout [UUID: String], problem: (V) -> String?) -> [(value: V, isNew: Bool)] {
+        var legacy = Dictionary(saved.map { ($0, 1) }, uniquingKeysWith: +)
+        let old = rows.map { _, value -> Bool in
+            guard let count = legacy[value], count > 0 else { return false }
+            legacy[value] = count - 1; return true
+        }
+        var keys = Set(zip(rows, old).filter(\.1).map { key($0.0.1) })
+        var kept: [(value: V, isNew: Bool)] = []
+        for ((id, value), isOld) in zip(rows, old) {
+            if isOld { kept.append((value, false)); continue }
+            if let reason = problem(value) ?? (keys.insert(key(value)).inserted ? nil : duplicate) {
+                problems[id] = reason
+            } else { kept.append((value, true)) }
+        }
+        return kept
+    }
+
     func exportVocabulary() {
         flushPendingSave()
         guard loadError == nil, saveError == nil else {
@@ -1169,6 +1232,8 @@ final class HubModel: ObservableObject {
             guard let url = vocabularyExportPanel() else { return }
             try withValidatedExportDestination(url,fileExtension:"json") { try vocabularyExportWriter(data,url) }
             transferMessage = "Exported."
+        } catch let error as VocabularyTransferError {
+            transferMessage = "Couldn’t export. " + (error.errorDescription ?? "")
         } catch { transferMessage = "Couldn’t export. Choose another location and try again." }
     }
 
@@ -1206,27 +1271,9 @@ final class HubModel: ObservableObject {
             return
         }
         var s = settings
-        s.dictionary = words.map { $0.text.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        s.snippets = Dictionary(
-            snippets.map { ($0.trigger.trimmingCharacters(in: .whitespaces), $0.expansion) }
-                .filter { !$0.0.isEmpty },
-            uniquingKeysWith: { _, b in b })
-        s.replacements = replacements.filter { !$0.source.isEmpty }
-            .map { LiteralReplacement(source: $0.source, replacement: $0.replacement) }
-        guard !s.dictionary.contains(where: {
-            VocabularyHints.normalized($0).utf8.count > VocabularyHints.maxHintBytes && !settings.dictionary.contains($0)
-        }) else {
-            onCanceledCaptureConfigurationChanged(false)
-            saveError = "A dictionary word is too long. Shorten it to save."
-            return
-        }
-        guard s.replacements.allSatisfy({ $0.source.utf8.count <= VocabularyHints.maxHintBytes
-            && $0.replacement.utf8.count <= VocabularyDocument.maxTextBytes }) else {
-            onCanceledCaptureConfigurationChanged(false)
-            saveError = "A replacement is too long. Shorten it to save."
-            return
-        }
+        // Refused rows are left out, so they never block unrelated settings.
+        let draft = vocabularyDraft
+        s.dictionary = draft.dictionary; s.snippets = draft.snippets; s.replacements = draft.replacements
         var oldWithoutShadow = current; oldWithoutShadow.energyActivityShadowEnabled = false
         var newWithoutShadow = s; newWithoutShadow.energyActivityShadowEnabled = false
         let shadowOnlySave = activityShadowDraftTouched && oldWithoutShadow == newWithoutShadow
