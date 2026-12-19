@@ -232,6 +232,7 @@ final class GuidedTemplateOwner: ObservableObject {
             operation.revoke(); operation.requestAbort()
         } else { session?.settle(take, text: nil) }
     }
+    func park() { cancel("Form canceled.") }
     func editCandidate(_ text: String) { guard boundary() != nil else { return }; do { try session?.editCandidate(text) } catch { notice(error.localizedDescription) } }
     func accept() { guard !busy, boundary() != nil else { return }; do { try session?.accept() } catch { notice(error.localizedDescription) } }
     func skip() { guard !busy, boundary() != nil else { return }; do { try session?.skip() } catch { notice(error.localizedDescription) } }

@@ -170,7 +170,12 @@ final class GuidedTemplateLifecycleTests: XCTestCase {
             await r.begin(); r.owner.start(); r.engine.feed()
             switch action {
             case 0: window.windowWillClose(Notification(name:NSWindow.willCloseNotification))
-            case 1: window.windowDidResignKey(Notification(name:NSWindow.didResignKeyNotification))
+            case 1:
+                // Focus loss parks the form: the take is dropped and the recorder freed, the form stays.
+                window.windowDidResignKey(Notification(name:NSWindow.didResignKeyNotification))
+                XCTAssertNotNil(r.owner.session); XCTAssertNil(r.owner.session?.take)
+                XCTAssertFalse(r.engine.isRunning); XCTAssertTrue(r.admission.isAvailable)
+                r.owner.cancel()
             case 2: r.hub.requestedPage = .general; r.hub.requestedPage = nil
             case 3: r.hub.editTemplate(r.hub.selectedTemplateID); r.hub.cancelTemplateEditor()
             default: r.hub.leaveTemplates()
@@ -1435,5 +1440,75 @@ extension GuidedTemplateLifecycleTests {
         XCTAssertTrue(r.memory.copies.isEmpty); XCTAssertTrue(r.history.entries.isEmpty)
         if revoke == 1 { XCTAssertNotEqual(s.core.admissionEpoch, epoch) }
         try await s.close()
+    }
+}
+
+/// Records which hotkey suspensions the form holds, without touching the global monitor.
+private final class GuidedSuspensions {
+    var held: Set<UUID> = []
+    init(_ owner: GuidedTemplateOwner) {
+        owner.suspend = { [unowned self] in let id = UUID(); held.insert(id); return id }
+        owner.unsuspend = { [unowned self] in held.remove($0) }
+    }
+}
+
+/// Focus loss parks the form: answers stay, the recorder and the dictation shortcut go back.
+final class GuidedTemplateParkTests: XCTestCase {
+    @MainActor func testResignKeyParksFormKeepsAnswersAndFreesRecorderUntilRecord() async throws {
+        let r = try GuidedRig(fields:["title","steps"]), s = GuidedSuspensions(r.owner), window = HubWindowController(model:r.hub)
+        await r.begin(); await r.take("first answer"); r.owner.accept(); XCTAssertEqual(s.held.count,1)
+        r.owner.start(); r.engine.feed(); XCTAssertTrue(r.owner.recording)
+        window.windowDidResignKey(Notification(name:NSWindow.didResignKeyNotification))
+        let state = try XCTUnwrap(r.owner.session)
+        XCTAssertEqual(state.index,1); XCTAssertEqual(state.accepted.count,1); XCTAssertNil(state.take); XCTAssertNil(state.candidate)
+        XCTAssertTrue(r.owner.ownsSession); XCTAssertFalse(r.owner.recording); XCTAssertFalse(r.engine.isRunning)
+        XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        let meeting = try XCTUnwrap(r.admission.acquire(.meeting)); r.admission.release(meeting)
+        // Record after return takes the recorder and the shortcut back; the form finishes as usual.
+        r.owner.start(); await r.chain?.value
+        XCTAssertTrue(r.owner.recording); XCTAssertFalse(r.admission.isAvailable); XCTAssertEqual(s.held.count,1)
+        await r.take("second answer"); XCTAssertEqual(r.owner.session?.candidate,"second answer")
+        r.owner.accept(); try r.approve()
+        XCTAssertEqual(r.owner.session?.completion?.body,"Title: first answer\r\nSteps: second answer")
+        try await r.close(); XCTAssertTrue(s.held.isEmpty)
+    }
+    @MainActor func testResignActiveParksAndRecordRefusesWhileAnotherRecordingHoldsRecorder() async throws {
+        let r = try GuidedRig(fields:["title","steps"]), s = GuidedSuspensions(r.owner)
+        await r.begin(); await r.take("kept candidate")
+        r.owner.park() // AppDelegate.applicationDidResignActive
+        XCTAssertEqual(r.owner.session?.candidate,"kept candidate"); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        let dictation = try XCTUnwrap(r.admission.acquire(.dictation)), starts = r.engine.starts
+        r.owner.start(); await r.chain?.value
+        XCTAssertEqual(r.owner.message,"Finish the other recording first."); XCTAssertEqual(r.engine.starts,starts)
+        XCTAssertEqual(r.owner.session?.candidate,"kept candidate"); XCTAssertTrue(r.admission.owns(dictation)); XCTAssertTrue(s.held.isEmpty)
+        r.admission.release(dictation); r.allowed = false
+        r.owner.start(); await r.chain?.value
+        XCTAssertEqual(r.owner.message,"Finish the other recording first."); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        r.allowed = true; r.owner.accept() // answers move on without the recorder
+        XCTAssertEqual(r.owner.session?.index,1); XCTAssertTrue(r.admission.isAvailable)
+        r.owner.start(); await r.chain?.value; XCTAssertTrue(r.owner.recording); XCTAssertEqual(s.held.count,1)
+        try await r.close(); XCTAssertTrue(s.held.isEmpty)
+    }
+    @MainActor func testParkDuringTranscriptionFreesRecorderAndStillShowsTheText() async throws {
+        let r = try GuidedRig(), s = GuidedSuspensions(r.owner)
+        await r.begin(); r.native.outputs = [.init(status:0,segments:["late text"])]
+        r.owner.start(); r.engine.feed(); r.owner.stop(); XCTAssertTrue(r.owner.busy)
+        r.owner.park(); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        await r.chain?.value
+        XCTAssertEqual(r.owner.session?.candidate,"late text"); XCTAssertFalse(r.owner.busy)
+        try await r.close()
+    }
+    @MainActor func testCancelAndExpiryDisposeParkedAndActiveFormsAlike() async throws {
+        for parked in [true,false] { for expire in [true,false] {
+            let r = try GuidedRig(fields:["title","steps"]), s = GuidedSuspensions(r.owner)
+            await r.begin(); await r.take(); r.owner.accept()
+            if parked { r.owner.park() }
+            if expire { r.clock.advance(1_200) } else { r.owner.cancel() }
+            XCTAssertNil(r.owner.session); XCTAssertFalse(r.owner.ownsSession); XCTAssertTrue(r.owner.readyForRestart)
+            XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+            XCTAssertEqual(r.owner.message,expire ? "Form expired after 20 minutes." : "Form canceled.")
+            r.owner.start(); await r.chain?.value; XCTAssertNil(r.owner.session); XCTAssertTrue(s.held.isEmpty)
+            try await r.close()
+        } }
     }
 }
