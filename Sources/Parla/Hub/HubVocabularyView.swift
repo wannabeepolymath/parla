@@ -7,10 +7,6 @@ struct HubVocabularyView: View {
     @State private var sample = ""
     @State private var confirmReplace = false
 
-    private var rules: [LiteralReplacement] {
-        model.replacements.map { LiteralReplacement(source: $0.source, replacement: $0.replacement) }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
             HubSection("Replacements", footer: "Swaps exact words or phrases after dictation. Matching is case-sensitive.",
@@ -30,7 +26,7 @@ struct HubVocabularyView: View {
                         HubDivider()
                     }
                 }
-                HubRow("Try it", detail: sample.isEmpty ? "Type a sentence to preview replacements" : LiteralReplacement.apply(rules, to: sample)) {
+                HubRow("Try it", detail: sample.isEmpty ? "Type a sentence to preview replacements" : LiteralReplacement.apply(model.vocabularyDraft.replacements, to: sample)) {
                     TextField("Try a sentence", text: $sample, prompt: Text("Type a sentence")).hubField().hubControl()
                 }
             }

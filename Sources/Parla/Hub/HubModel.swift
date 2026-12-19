@@ -5,23 +5,33 @@ import ParlaCore
 import ServiceManagement
 import UniformTypeIdentifiers
 
+/// A dictionary, snippet or replacement editor row.
+protocol VocabularyRow: Identifiable, Equatable where ID == UUID {
+    associatedtype Saved: Equatable
+    var saved: Saved? { get set }
+}
+
 /// UI state for the Hub window, bridging the existing stores. Main-thread only
 /// (same contract as HUD) — mutations come from SwiftUI or AppDelegate on main.
 final class HubModel: ObservableObject {
-    struct WordRow: Identifiable, Equatable {
+    // `saved`: the entry this row was loaded from or last saved as; nil for a new row.
+    struct WordRow: VocabularyRow {
         let id = UUID()
         var text = ""
+        var saved: String?
     }
-    struct SnippetRow: Identifiable, Equatable {
+    struct SnippetRow: VocabularyRow {
         let id = UUID()
         var trigger = ""
         var expansion = ""
+        var saved: LiteralReplacement?
     }
 
-    struct ReplacementRow: Identifiable, Equatable {
+    struct ReplacementRow: VocabularyRow {
         let id = UUID()
         var source = ""
         var replacement = ""
+        var saved: LiteralReplacement?
     }
 
     let microphoneTest: MicrophoneTestController
@@ -223,9 +233,7 @@ final class HubModel: ObservableObject {
         settings = store.load(); settingsBase = settings; loadError = store.lastError
         failoverBackups = settings.cleanupFailover?.backups ?? []; failoverReview = nil
         if !settings.energyActivityShadowEnabled { onActivityShadowRevoked() }
-        words = settings.dictionary.map { WordRow(text: $0) }
-        snippets = settings.snippets.map { SnippetRow(trigger: $0.key, expansion: $0.value) }
-        replacements = settings.replacements.map { ReplacementRow(source: $0.source, replacement: $0.replacement) }
+        loadVocabularyRows(from: settings)
         reloadParakeetConfiguration()
         if loadError == nil { onPreparationSaved(settings) } else { onPreparationSaveFailed() }
     }
@@ -772,9 +780,7 @@ final class HubModel: ObservableObject {
         guard !hasPendingSettingsSave else { return }
         loading = true
         settings = saved; settingsBase = saved
-        words = saved.dictionary.map { WordRow(text: $0) }
-        snippets = saved.snippets.map { SnippetRow(trigger: $0.key, expansion: $0.value) }
-        replacements = saved.replacements.map { ReplacementRow(source: $0.source, replacement: $0.replacement) }
+        loadVocabularyRows(from: saved)
         loadError = nil
         loading = false
     }
@@ -824,10 +830,7 @@ final class HubModel: ObservableObject {
         reloadParakeetConfiguration()
         recordings.configure(settings: settings, error: loadError, now: recoveryClock())
         refreshRecoveryProjection()
-        words = settings.dictionary.map { WordRow(text: $0) }
-        snippets = settings.snippets.sorted { $0.key < $1.key }
-            .map { SnippetRow(trigger: $0.key, expansion: $0.value) }
-        replacements = settings.replacements.map { ReplacementRow(source: $0.source, replacement: $0.replacement) }
+        loadVocabularyRows(from: settings)
         if loadError == nil { history.reload(countLimit: settings.historyTextCount) }
         refreshHistory()
         launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -1155,66 +1158,118 @@ final class HubModel: ObservableObject {
     }
 
     struct VocabularyDraft {
-        var dictionary: [String] = []
-        var snippets: [String: String] = [:]
-        var replacements: [LiteralReplacement] = []
-        /// Why a row is left out, keyed by row id. Shown next to the row.
+        /// What each row contributes to the save, in row order, keyed by row id.
+        var words: [(id: UUID, value: String)] = []
+        var snippetRows: [(id: UUID, value: LiteralReplacement)] = []
+        var replacementRows: [(id: UUID, value: LiteralReplacement)] = []
+        /// Why a row's draft is not saved, keyed by row id. Shown next to the row.
         var problems: [UUID: String] = [:]
+        var dictionary: [String] { words.map(\.value) }
+        var snippets: [String: String] {
+            Dictionary(snippetRows.map { ($0.value.source, $0.value.replacement) }, uniquingKeysWith: { old, _ in old })
+        }
+        var replacements: [LiteralReplacement] { replacementRows.map(\.value) }
     }
 
     /// What save() writes for words, snippets and replacements, checked with the
-    /// rules dictation, recognition and export use. Saved entries always stay,
-    /// even ones a newer rule would refuse; a new or edited row that would not
-    /// work is left out with a reason.
+    /// rules dictation, recognition and export use. An unedited saved row is kept
+    /// as is, even if a newer rule would refuse it. A new or edited row that would
+    /// not work is refused with a reason; an edited one keeps its saved value.
     // ponytail: recomputed per render; memoize if long lists make typing lag.
     var vocabularyDraft: VocabularyDraft {
         var draft = VocabularyDraft()
-        draft.dictionary = Self.vet(words.map { ($0.id, $0.text.trimmingCharacters(in: .whitespaces)) }.filter { !$0.1.isEmpty },
-                                    saved: settings.dictionary, key: VocabularyHints.key,
-                                    duplicate: "Already in your dictionary.", problems: &draft.problems) {
-            VocabularyDocument.wordFits(VocabularyHints.normalized($0)) ? nil : "This word is too long."
-        }.map { $0.isNew ? VocabularyHints.normalized($0.value) : $0.value }
+        // An unchanged field keeps its exact saved text, so outer spaces don't make it look edited.
+        draft.words = Self.vet(words.map { ($0.id, $0.text == $0.saved ? $0.text : VocabularyHints.normalized($0.text), $0.saved) }
+                                   .filter { !$0.1.isEmpty || $0.2 != nil },
+                               key: VocabularyHints.key, duplicate: "Already in your dictionary.", problems: &draft.problems) { word, _ in
+            word.isEmpty ? "Type a word, or delete it." : VocabularyDocument.wordFits(word) ? nil : "This word is too long."
+        }
         // A snippet is a trigger/expansion pair; LiteralReplacement is that pair.
-        draft.snippets = Dictionary(Self.vet(
-            snippets.map { ($0.id, LiteralReplacement(source: $0.trigger.trimmingCharacters(in: .whitespaces), replacement: $0.expansion)) }
-                .filter { !$0.1.source.isEmpty },
-            saved: settings.snippets.map { LiteralReplacement(source: $0.key, replacement: $0.value) },
+        draft.snippetRows = Self.vet(
+            snippets.map { ($0.id, LiteralReplacement(source: $0.trigger == $0.saved?.source ? $0.trigger : $0.trigger.trimmingCharacters(in: .whitespaces),
+                                                      replacement: $0.expansion), $0.saved) }
+                .filter { !$0.1.source.isEmpty || $0.2 != nil },
             key: { Eval.normalizeForWER($0.source) }, // Pipeline.snippetExpansion's key
-            duplicate: "Parla hears this the same as another phrase.", problems: &draft.problems) {
-                if Eval.normalizeForWER($0.source).isEmpty { return "Use words or numbers, not only symbols." }
-                if $0.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Add the text to type." }
-                if !VocabularyDocument.snippetFits(trigger: $0.source, expansion: "") { return "This phrase is too long." }
-                return VocabularyDocument.snippetFits(trigger: $0.source, expansion: $0.replacement) ? nil : "This text is too long."
-            }.map { ($0.value.source, $0.value.replacement) }, uniquingKeysWith: { old, _ in old })
-        draft.replacements = Self.vet(
-            replacements.map { ($0.id, LiteralReplacement(source: $0.source, replacement: $0.replacement)) }.filter { !$0.1.source.isEmpty },
-            saved: settings.replacements, key: \.source,
-            duplicate: "This already has a replacement.", problems: &draft.problems) {
-                VocabularyDocument.replacementFits($0) ? nil : "This replacement is too long."
-            }.map(\.value)
+            sameKey: { $0.source == $1.source },
+            duplicate: "Parla hears this the same as another phrase.", problems: &draft.problems) { snippet, saved in
+                if snippet.source != saved?.source {
+                    if snippet.source.isEmpty { return "Type a phrase, or delete the snippet." }
+                    if Eval.normalizeForWER(snippet.source).isEmpty { return "Use words or numbers, not only symbols." }
+                    if !VocabularyDocument.snippetFits(trigger: snippet.source, expansion: "") { return "This phrase is too long." }
+                }
+                if snippet.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Add the text to type." }
+                return snippet.replacement.utf8.count <= VocabularyDocument.maxTextBytes ? nil : "This text is too long."
+            }
+        draft.replacementRows = Self.vet(
+            replacements.map { ($0.id, LiteralReplacement(source: $0.source, replacement: $0.replacement), $0.saved) }
+                .filter { !$0.1.source.isEmpty || $0.2 != nil },
+            key: \.source, sameKey: { $0.source == $1.source },
+            duplicate: "This already has a replacement.", problems: &draft.problems) { rule, saved in
+                if rule.source.isEmpty { return "Type a word or phrase, or delete the replacement." }
+                let fits = (rule.source == saved?.source || rule.source.utf8.count <= VocabularyHints.maxHintBytes)
+                    && rule.replacement.utf8.count <= VocabularyDocument.maxTextBytes
+                return fits ? nil : "This replacement is too long."
+            }
         return draft
     }
 
-    /// Non-blank rows in order. A row matching a saved entry (counted,
-    /// so a copy of a saved entry is still new) is kept as is; any other row must
-    /// pass `problem` and must not share a key with a row kept before it.
+    /// Each row's contribution to the save. A row equal to its saved value keeps it.
+    /// Any other row must pass `problem` and, unless `sameKey` says its key field is
+    /// unchanged from its saved value, must not share a key with another kept row.
+    /// A refused edit keeps its saved value; only deleting a row removes it. A blank
+    /// new row is skipped and a refused new one is left out.
     private static func vet<V: Hashable, K: Hashable>(
-        _ rows: [(UUID, V)], saved: [V], key: (V) -> K, duplicate: String,
-        problems: inout [UUID: String], problem: (V) -> String?) -> [(value: V, isNew: Bool)] {
-        var legacy = Dictionary(saved.map { ($0, 1) }, uniquingKeysWith: +)
-        let old = rows.map { _, value -> Bool in
-            guard let count = legacy[value], count > 0 else { return false }
-            legacy[value] = count - 1; return true
-        }
-        var keys = Set(zip(rows, old).filter(\.1).map { key($0.0.1) })
-        var kept: [(value: V, isNew: Bool)] = []
-        for ((id, value), isOld) in zip(rows, old) {
-            if isOld { kept.append((value, false)); continue }
-            if let reason = problem(value) ?? (keys.insert(key(value)).inserted ? nil : duplicate) {
+        _ rows: [(UUID, V, V?)], key: (V) -> K, sameKey: (V, V) -> Bool = { _, _ in false }, duplicate: String,
+        problems: inout [UUID: String], problem: (V, V?) -> String?) -> [(id: UUID, value: V)] {
+        var keep: [UUID: V] = [:], fixed = Set<UUID>()
+        for (id, value, saved) in rows {
+            if let saved, value == saved { keep[id] = saved; continue }
+            if let reason = problem(value, saved) {
                 problems[id] = reason
-            } else { kept.append((value, true)) }
+                if let saved { keep[id] = saved }
+            } else if let saved, sameKey(value, saved) { fixed.insert(id) }
         }
-        return kept
+        // A refused edit falls back to its saved value, which can collide with a row
+        // accepted before it; repeat until no fallback is added.
+        // ponytail: O(n²) in the worst case; fine for hand-edited lists.
+        var added = true
+        while added {
+            added = false
+            var keys = Set(rows.compactMap { keep[$0.0].map(key) ?? (fixed.contains($0.0) ? key($0.1) : nil) })
+            for (id, value, saved) in rows where keep[id] == nil && !fixed.contains(id) && problems[id] == nil {
+                if keys.insert(key(value)).inserted { continue }
+                problems[id] = duplicate
+                if let saved { keep[id] = saved; added = true }
+            }
+        }
+        return rows.compactMap { id, value, _ in keep[id].map { (id, $0) } ?? (problems[id] == nil ? (id, value) : nil) }
+    }
+
+    /// Rows for `saved`, keeping each refused draft in place of the row for its saved
+    /// value (or at the end if that value is gone), so a refresh keeps what was typed.
+    private func loadVocabularyRows(from saved: Settings) {
+        let refused = vocabularyDraft.problems
+        func keeping<R: VocabularyRow>(_ fresh: [R], _ old: [R]) -> [R] {
+            var rows = fresh
+            for var row in old where refused[row.id] != nil {
+                if let i = rows.firstIndex(where: { refused[$0.id] == nil && $0.saved != nil && $0.saved == row.saved }) { rows[i] = row }
+                else { row.saved = nil; rows.append(row) }
+            }
+            return rows
+        }
+        words = keeping(saved.dictionary.map { WordRow(text: $0, saved: $0) }, words)
+        snippets = keeping(saved.snippets.sorted { $0.key < $1.key }.map {
+            SnippetRow(trigger: $0.key, expansion: $0.value, saved: LiteralReplacement(source: $0.key, replacement: $0.value)) }, snippets)
+        replacements = keeping(saved.replacements.map { ReplacementRow(source: $0.source, replacement: $0.replacement, saved: $0) }, replacements)
+    }
+
+    /// After a save, each row remembers the value it was saved as.
+    private func rememberSaved(_ draft: VocabularyDraft) {
+        let w = Dictionary(uniqueKeysWithValues: draft.words), s = Dictionary(uniqueKeysWithValues: draft.snippetRows)
+        let r = Dictionary(uniqueKeysWithValues: draft.replacementRows)
+        words = words.map { var row = $0; row.saved = w[row.id]; return row }
+        snippets = snippets.map { var row = $0; row.saved = s[row.id]; return row }
+        replacements = replacements.map { var row = $0; row.saved = r[row.id]; return row }
     }
 
     func exportVocabulary() {
@@ -1290,6 +1345,7 @@ final class HubModel: ObservableObject {
             loading = true
             settings = s
             settingsBase = s
+            rememberSaved(draft)
             loading = false
             saveError = nil
             requestedPreparationConsent = nil; preparedConsent = nil

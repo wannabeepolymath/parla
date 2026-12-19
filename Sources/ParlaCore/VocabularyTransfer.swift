@@ -120,10 +120,11 @@ public struct VocabularyImportPreview {
         }
         let words = Set(original.words.map(VocabularyHints.key))
         // Snippets collide when dictation hears them alike (Pipeline.snippetExpansion's key).
-        let spoken = Set(original.snippets.keys.map(Eval.normalizeForWER))
+        var spoken = Set(original.snippets.keys.map(Eval.normalizeForWER))
         let rules = Dictionary(original.replacements.map { ($0.source, $0.replacement) }, uniquingKeysWith: { a, _ in a })
         conflictKeys = document.words.filter { words.contains(VocabularyHints.key($0)) }.map { "Word: " + $0 }
-            + document.snippets.keys.sorted().filter { spoken.contains(Eval.normalizeForWER($0)) }.map { "Snippet: " + $0 }
+            // Includes snippets in this file that sound like an earlier one in it.
+            + document.snippets.keys.sorted().filter { !spoken.insert(Eval.normalizeForWER($0)).inserted }.map { "Snippet: " + $0 }
             + document.replacements.filter { rules[$0.source] != nil }.map { "Replacement: " + $0.source }
         incoming = document
     }
@@ -133,9 +134,10 @@ public struct VocabularyImportPreview {
         var result = original
         var seen = Set(result.words.map(VocabularyHints.key))
         result.words += incoming.words.filter { seen.insert(VocabularyHints.key($0)).inserted }
-        let spoken = Set(result.snippets.keys.map(Eval.normalizeForWER))
-        result.snippets.merge(incoming.snippets.filter { !spoken.contains(Eval.normalizeForWER($0.key)) },
-                              uniquingKeysWith: { old, _ in old })
+        var spoken = Set(result.snippets.keys.map(Eval.normalizeForWER))
+        for trigger in incoming.snippets.keys.sorted() where spoken.insert(Eval.normalizeForWER(trigger)).inserted {
+            result.snippets[trigger] = incoming.snippets[trigger]
+        }
         var sources = Set(result.replacements.map(\.source))
         result.replacements += incoming.replacements.filter { sources.insert($0.source).inserted }
         return result

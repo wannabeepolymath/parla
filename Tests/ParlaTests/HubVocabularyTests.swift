@@ -155,6 +155,107 @@ final class HubVocabularyTests: XCTestCase {
         hub.previewVocabulary(data)
         XCTAssertNil(hub.importPreview)
     }
+
+    private let long = String(repeating: "a", count: 257)
+
+    private func load(_ saved: Settings) throws {
+        try store.save(saved)
+        hub.refresh()
+    }
+
+    func testRefusedEditKeepsTheSavedEntryUntilAValidEditOrDelete() throws {
+        var saved = Settings()
+        saved.dictionary = ["keep", "other"]
+        saved.snippets = ["my address": "1 Main St", "sign off": "Thanks"]
+        saved.replacements = [.init(source: "k8s", replacement: "Kubernetes")]
+        try load(saved)
+        hub.words[0].text = long
+        hub.snippets[1].trigger = "My Address!" // collides with "my address"
+        hub.replacements[0].replacement = String(repeating: "b", count: VocabularyDocument.maxTextBytes + 1)
+        hub.settings.historyEnabled = false
+        hub.flushPendingSave()
+        XCTAssertNil(hub.saveError)
+        var disk = store.load()
+        XCTAssertEqual(disk.dictionary, saved.dictionary)
+        XCTAssertEqual(disk.snippets, saved.snippets)
+        XCTAssertEqual(disk.replacements, saved.replacements)
+        XCTAssertFalse(disk.historyEnabled)
+        XCTAssertEqual(hub.words[0].text, long)
+        let problems = hub.vocabularyDraft.problems
+        XCTAssertNotNil(problems[hub.words[0].id]); XCTAssertNotNil(problems[hub.snippets[1].id])
+        XCTAssertNotNil(problems[hub.replacements[0].id])
+        // Emptying a saved row is not deleting it.
+        hub.snippets[1].trigger = ""; hub.snippets[0].expansion = " "
+        hub.flushPendingSave()
+        XCTAssertEqual(store.load().snippets, saved.snippets)
+        // A valid edit replaces; deleting deletes; a later refused edit keeps the new value.
+        hub.words[0].text = "kept"; hub.words.remove(at: 1)
+        hub.snippets[1].trigger = "sign out"; hub.snippets[0].expansion = "2 Main St"
+        hub.replacements[0].replacement = "K8s"
+        hub.words.append(.init(text: "fresh"))
+        hub.flushPendingSave()
+        disk = store.load()
+        XCTAssertEqual(disk.dictionary, ["kept", "fresh"])
+        XCTAssertEqual(disk.snippets, ["my address": "2 Main St", "sign out": "Thanks"])
+        XCTAssertEqual(disk.replacements, [.init(source: "k8s", replacement: "K8s")])
+        hub.words[0].text = long
+        hub.flushPendingSave()
+        XCTAssertEqual(store.load().dictionary, ["kept", "fresh"])
+    }
+
+    func testEditingOnlyTheExpansionOfASavedSnippetKeepsItsTrigger() throws {
+        var saved = Settings(); saved.snippets = ["my address": "A", "My Address!": "B"]
+        try load(saved)
+        let a = try XCTUnwrap(hub.snippets.firstIndex { $0.trigger == "my address" })
+        hub.snippets[a].expansion = "A2"
+        hub.flushPendingSave()
+        XCTAssertEqual(store.load().snippets, ["my address": "A2", "My Address!": "B"])
+        XCTAssertNil(hub.vocabularyDraft.problems[hub.snippets[a].id])
+        hub.snippets[a].expansion = "A"
+        hub.flushPendingSave()
+        XCTAssertEqual(store.load().snippets, saved.snippets)
+    }
+
+    func testRefusedDraftsSurviveARefresh() throws {
+        var saved = Settings(); saved.dictionary = ["keep"]; saved.snippets = ["sign off": "Thanks"]
+        try load(saved)
+        hub.words[0].text = long
+        hub.words.append(.init(text: String(repeating: "界", count: 100)))
+        hub.snippets.append(.init(trigger: "!!!", expansion: "bang"))
+        hub.refresh()
+        XCTAssertEqual(hub.words.map(\.text), [long, String(repeating: "界", count: 100)])
+        XCTAssertEqual(hub.snippets.map(\.trigger), ["sign off", "!!!"])
+        XCTAssertEqual(hub.vocabularyDraft.problems.count, 3)
+        XCTAssertEqual(store.load().dictionary, ["keep"])
+        hub.words.removeAll()
+        hub.flushPendingSave()
+        XCTAssertEqual(store.load().dictionary, [])
+    }
+
+    func testImportPreviewAndBackupKeepTheSavedValueOfARefusedEdit() throws {
+        var saved = Settings(); saved.dictionary = ["keep"]
+        try load(saved)
+        hub.words[0].text = long
+        var incoming = Settings(); incoming.dictionary = ["imported"]
+        hub.previewVocabulary(try VocabularyDocument(settings: incoming).encoded())
+        XCTAssertEqual(hub.importPreview?.original.words, ["keep"])
+        hub.applyVocabulary(.replace)
+        let message = try XCTUnwrap(hub.transferMessage)
+        let path = try XCTUnwrap(message.components(separatedBy: "Backup saved to ").last)
+        XCTAssertEqual(try VocabularyDocument.decode(Data(contentsOf: URL(fileURLWithPath: path))).words, ["keep"])
+    }
+
+    func testSavedEntriesWithOuterWhitespaceSurviveAnUnrelatedSave() throws {
+        var saved = Settings()
+        saved.snippets = [" !!! ": "valuable expansion"]
+        saved.dictionary = ["  " + String(repeating: "界", count: 100) + "  "]
+        try load(saved)
+        hub.settings.historyEnabled = false
+        hub.flushPendingSave()
+        XCTAssertEqual(store.load().snippets, saved.snippets)
+        XCTAssertEqual(store.load().dictionary, saved.dictionary)
+        XCTAssertTrue(hub.vocabularyDraft.problems.isEmpty)
+    }
 }
 
 

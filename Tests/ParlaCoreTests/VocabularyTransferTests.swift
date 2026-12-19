@@ -137,6 +137,14 @@ final class VocabularyTransferTests: XCTestCase {
         XCTAssertEqual(preview.result(mode: .replace).snippets, file.snippets)
     }
 
+    func testSnippetsInOneFileThatSoundAlikeAreConflicts() throws {
+        var file = Settings(); file.snippets = ["my address": "A", "My Address!": "B", "sign off": "Thanks"]
+        let preview = try VocabularyImportPreview(data: VocabularyDocument(settings: file).encoded(), settings: Settings())
+        XCTAssertEqual(preview.conflictKeys, ["Snippet: my address"])
+        XCTAssertEqual(preview.result(mode: .merge).snippets, ["My Address!": "B", "sign off": "Thanks"])
+        XCTAssertEqual(preview.result(mode: .replace).snippets, file.snippets)
+    }
+
     func testOversizedContentErrorNamesTheEntry() throws {
         var s = Settings(); s.snippets = [String(repeating: "a", count: 300): "x"]
         XCTAssertThrowsError(try VocabularyDocument(settings: s).encoded()) {
