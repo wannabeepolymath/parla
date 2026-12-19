@@ -157,7 +157,8 @@ final class TransformTests: XCTestCase {
         XCTAssertEqual(row.2.origin, .dictation); XCTAssertEqual(row.2.outcome, .completed)
     }
 
-    func testDictatedPresetErrorEmptyOversizeAndMissingNeverPasteOriginal() async throws {
+    // Owner decision: a failed preset dictation types the original words and says why.
+    func testDictatedPresetErrorEmptyOversizeAndMissingInsertOriginalWithReason() async throws {
         for response in ["", " \n ", String(repeating: "x", count: 2001), "provider-error", "missing"] {
             var s = settings(); if response == "missing" { s.transformPresets = [] }
             let m = DictationSession(), client = Client(); client.result = response
@@ -167,10 +168,10 @@ final class TransformTests: XCTestCase {
             let result = await pipeline.clean(transcript: landed.raw)
             XCTAssertNotNil(result.failure); XCTAssertFalse(result.failure!.contains("SECRET SOURCE"))
             let fx = m.handle(.cleanReady(session, landed, text: result.text, failure: result.failure, focus: .editable))
-            noInsert(fx)
+            XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: true)))
+            XCTAssertTrue(fx.contains(.hud(.rawFallback(result.failure!)))); XCTAssertFalse(fx.contains(.hud(.done)))
             let row = try XCTUnwrap(records(fx).first)
             XCTAssertEqual(row.0, "cat"); XCTAssertNil(row.1); XCTAssertEqual(row.2.outcome, .failed)
-            XCTAssertFalse(fx.contains(.hud(.done)))
             if response == "missing" { XCTAssertEqual(client.calls, 0); XCTAssertTrue(result.failure!.contains("missing")) }
         }
     }
@@ -257,7 +258,10 @@ final class TransformTests: XCTestCase {
                 let fx = m.handle(.cleanReady(session, landed, text: "result", failure: failure, focus: focus))
                 XCTAssertTrue(records(fx).isEmpty)
                 XCTAssertFalse(fx.contains { if case .appendHistory = $0 { return true }; return false })
-                if mode == .selectedPreset, failure != nil { noInsert(fx); XCTAssertFalse(fx.contains(.hud(.done))) }
+                if mode == .selectedPreset, failure != nil {
+                    XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: false)))
+                    XCTAssertTrue(fx.contains(.hud(.rawFallback("Transform failed"))))
+                }
                 if focus == .none { noInsert(fx); XCTAssertTrue(fx.contains(.offerCopy("result", generation: session.gen))) }
             }
         }
@@ -274,6 +278,9 @@ final class TransformTests: XCTestCase {
         let s = settings(), m = DictationSession(), (session, landed) = try pending(m, s)
         let changed = m.handle(.cleanReady(session, landed, text: "result", failure: nil, focus: .none))
         noInsert(changed); XCTAssertEqual(records(changed).first?.2.outcome, .parked)
+        let other = DictationSession(), (lost, lostLanded) = try pending(other, settings(history: false))
+        let failedNoField = other.handle(.cleanReady(lost, lostLanded, text: "", failure: "Transform failed", focus: .none))
+        noInsert(failedNoField); XCTAssertTrue(failedNoField.contains(.offerCopy("cat", generation: lost.gen)))
         let secure = m.handle(.cleanReady(session, landed, text: "secret", failure: nil, focus: .secure))
         noInsert(secure); XCTAssertTrue(records(secure).isEmpty)
         _ = m.handle(.startDictation(settings: s, cleanupConfigured: true, live: false))
