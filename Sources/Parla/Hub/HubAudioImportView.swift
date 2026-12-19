@@ -31,15 +31,16 @@ struct HubAudioImportView: View {
                         }
                     }
                     HubDivider()
+                    let noTimestamps = AudioImportOwner.timestampsUnavailable(source.format, engine: model.settings.recognitionEngine)
                     HubToggleRow("Include timestamps",
-                                 detail: source.format == .mov ? "Not available for MOV files" : "Needs Whisper, a 16 kHz WAV and a chosen language",
-                                 isOn: $timestamps)
-                        .disabled(source.format == .mov)
+                                 detail: noTimestamps ?? "Needs Whisper, a 16 kHz WAV and a chosen language",
+                                 isOn: Binding(get: { timestamps && noTimestamps == nil }, set: { timestamps = $0 }))
+                        .disabled(noTimestamps != nil)
                     HubDivider()
                     HStack {
                         Spacer()
                         Button("Transcribe") {
-                            if timestamps && source.format != .mov { model.startTimedAudioImport() } else { model.startAudioImport() }
+                            if timestamps && noTimestamps == nil { model.startTimedAudioImport() } else { model.startAudioImport() }
                         }
                         .buttonStyle(HubButtonStyle(kind: .primary))
                         .disabled(owner.busy || settingsBlocked)
@@ -155,7 +156,8 @@ private struct SavedAudioImportView: View {
                 HubIconButton("arrow.clockwise", label: "Refresh saved files", action: model.refreshSavedAudioImports)
                     .disabled(owner.busy || owner.ioBusy)
             }) {
-                HubRow("Keep a copy", detail: AudioImportOwner.keepDetail) {
+                let cannotKeep = AudioImportOwner.keepUnavailable(model.audioImport.source?.format)
+                HubRow("Keep a copy", detail: cannotKeep ?? AudioImportOwner.keepDetail) {
                     HStack(spacing: 8) {
                         if owner.busy || owner.ioBusy { ProgressView().controlSize(.small) }
                         if owner.busy {
@@ -166,7 +168,7 @@ private struct SavedAudioImportView: View {
                         } else {
                             Button("Save and Transcribe", action: model.keepAudioImportAndTranscribe)
                                 .buttonStyle(HubButtonStyle())
-                                .disabled(model.audioImport.source == nil || model.audioImport.busy || owner.ioBusy || settingsBlocked)
+                                .disabled(model.audioImport.source == nil || cannotKeep != nil || model.audioImport.busy || owner.ioBusy || settingsBlocked)
                         }
                     }
                 }
