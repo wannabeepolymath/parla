@@ -295,8 +295,8 @@ extension AppDelegate {
         case let .transcribeFinal(s, ledger):
             admitLocalCleanup(s)
             if s.gen == session.gen, capturedSummary?.ended != .stalled,
-               MainActor.assumeIsolated({ localCleanupAdmission.hasOrdinaryFailover }) {
-                hud.show(.notice("Recording saved. It'll be processed when the last dictation finishes."))
+               let reason = MainActor.assumeIsolated({ localCleanupAdmission.waitingReason }) {
+                hud.show(.notice(reason))
             }
             let samples = takeCaptured()
             captureSummaries[s.gen] = capturedSummary

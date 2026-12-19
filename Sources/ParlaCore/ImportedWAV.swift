@@ -8,7 +8,8 @@ public enum ImportedWAV {
         case size, format, structure, duration
         public var message: String {
             switch self {
-            case .size: return "Choose a WAV file under 20 MB."
+            // The 20 MiB cap is deliberate and shared with saved imports; 48 kHz reaches it at about 218 s.
+            case .size: return "Choose a WAV file under 20 MB. At 48 kHz that’s about 3½ minutes."
             case .format: return "Use a mono 16 kHz 16-bit WAV file."
             case .structure: return "This WAV file seems damaged."
             case .duration: return "Use a file under 10 minutes."

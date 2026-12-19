@@ -441,7 +441,7 @@ extension SavedAudioImportTests {
                 case 2: rig.transient.security = {true}
                 case 3: rig.transient.observe(.focusSampled(gen:-1,focus:.secure))
                 case 4: preparation = UUID()
-                case 5: rig.hub.leaveAudioImport()
+                case 5: rig.hub.discardAudioImport()
                 case 6: rig.hub.selectAudioImport(rig.root.appendingPathComponent("original.wav"))
                 case 7: rig.now = now.addingTimeInterval(604_800)
                 default: rig.hub.openSavedAudioImport(old.jobID)
@@ -771,7 +771,7 @@ extension SavedAudioImportTests {
             case 0: epoch = UUID(); rig.transient.preparationChanged(epoch)
             case 1: rig.hub.settings.language = "en"; rig.hub.settings.language = "hi"
             case 2: rig.hub.selectAudioImport(rig.root.appendingPathComponent("original.wav"))
-            case 3: rig.hub.leaveAudioImport()
+            case 3: rig.hub.discardAudioImport()
             default: rig.transient.observe(.focusSampled(gen:-1,focus:.secure))
             }
             gate.signal(); await rig.saved.drain()
@@ -1035,5 +1035,22 @@ extension SavedAudioImportTests {
             XCTAssertEqual(try Data(contentsOf:owned),oldBytes); XCTAssertFalse(rig.saved.restartReady())
             faults.event = nil; try await rig.close()
         }
+    }
+}
+
+extension SavedAudioImportTests {
+    /// Reopening the Hub on Import Audio runs the expiry check before the cached review is shown.
+    @MainActor func testExpiredSavedReviewIsClosedWhenTheHubReopensButAnUnexpiredOneStays() async throws {
+        let rig = try SavedImportRig(); _ = try await rig.run()
+        let start = rig.now; rig.hub.audioImportPageActive = true
+        HubWindowController(model:rig.hub).windowWillClose(Notification(name:NSWindow.willCloseNotification))
+        rig.now = start.addingTimeInterval(604_799)
+        HubWindowController(model:rig.hub).windowDidBecomeKey(Notification(name:NSWindow.didBecomeKeyNotification))
+        XCTAssertEqual(rig.saved.review?.text,"native original")
+        rig.now = start.addingTimeInterval(604_800)
+        HubWindowController(model:rig.hub).windowDidBecomeKey(Notification(name:NSWindow.didBecomeKeyNotification))
+        XCTAssertNil(rig.saved.review); XCTAssertEqual(rig.saved.message,"This saved file has expired.")
+        await rig.saved.drain(); XCTAssertTrue(rig.saved.rows.isEmpty)
+        try await rig.close()
     }
 }

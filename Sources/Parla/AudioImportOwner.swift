@@ -1,5 +1,5 @@
+import AppKit
 import Combine
-import Foundation
 import ParlaCore
 
 /// Main-thread review owner, created by the app before its lazy Hub. Execution
@@ -67,12 +67,32 @@ final class AudioImportOwner: ObservableObject {
     private(set) var job: Job?
     private var observed: Configuration?
     private var observer: NSObjectProtocol?
+    private var privacyObservers: [(NotificationCenter, NSObjectProtocol)] = []
     var clock: () -> Date = Date.init
     var sourceAccess = FileImportSource.Access()
     var security: () -> Bool = { AppDelegate.automationSecureEvidence() }
     var publication: (@escaping () -> Void) -> Void = { $0() }
 
+    /// Saved imports store raw text only (see the feature doc), so the Save path never times.
+    static let keepDetail = "Saves the chosen file, then transcribes it without timestamps"
+    /// Why a page control can't succeed for this file or engine; nil when it can. The refusals in
+    /// `start` and `takeSourceForSaved` stay as defence in depth.
+    static func timestampsUnavailable(_ format: ImportedAudio.SourceFormat, engine: RecognitionEngine) -> String? {
+        format != .wav ? "Timestamps need a 16 kHz mono WAV." : engine != .whisper ? "Timestamps need Whisper." : nil
+    }
+    static func keepUnavailable(_ format: ImportedAudio.SourceFormat?) -> String? {
+        format == .m4a || format == .mp3 ? "M4A and MP3 files can’t be kept yet." : nil
+    }
     func notice(_ text: String) { message = text }
+    /// Screen lock, a switched-out user session and sleep close a retained transcript and chosen
+    /// file in both owners, as a password field does. Public notifications; no entitlement.
+    func observeLockAndSleep(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+                             distributed: NotificationCenter = DistributedNotificationCenter.default()) {
+        let close: (Notification) -> Void = { [weak self] _ in self?.invalidate("Import canceled because your Mac locked or went to sleep.") }
+        privacyObservers = [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification].map {
+            (workspace, workspace.addObserver(forName: $0, object: nil, queue: .main, using: close))
+        } + [(distributed, distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: close))]
+    }
     func bind(_ store: SettingsStore) {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observeSaved(store)
@@ -94,12 +114,12 @@ final class AudioImportOwner: ObservableObject {
         let engine = current.request.selection.engine
         guard !engine.blocksLocalOnlyWork else {
             let reason = engine == .cloud ? "File import uses a local speech engine. Choose Whisper, Apple Speech or Parakeet in General." : "Choose a speech engine in General, then try again."
-            invalidate(current.request.languageRefusal?.description ?? reason)
+            settingsChanged(current.request.languageRefusal?.description ?? reason)
             observed = nil
             return false
         }
-        if let observed, observed != current { invalidate("Speech settings changed. Choose the file again.") }
-        if let job, job.configuration != current { invalidate("Speech settings changed. Choose the file again.") }
+        if let observed, observed != current { settingsChanged() }
+        if let job, job.configuration != current { settingsChanged() }
         observed = current
         return true
     }
@@ -154,6 +174,12 @@ final class AudioImportOwner: ObservableObject {
         previous?.revoke()
         if !busy { job = nil }
         self.message = message
+    }
+    /// A speech-settings change stales a job or transcript, not a chosen file that
+    /// hasn't been read: Start freezes whatever settings are saved then.
+    func settingsChanged(_ reason: String? = nil) {
+        guard source != nil else { invalidate(reason ?? "Speech settings changed. Choose the file again."); return }
+        savedImports?.invalidate(reason); message = reason ?? "Speech settings changed. Ready to transcribe."
     }
     func preparationChanged(_ epoch: UUID?) {
         savedImports?.preparationChanged(epoch)
@@ -210,7 +236,11 @@ final class AudioImportOwner: ObservableObject {
         if let error = error as? RecordingStore.Failure { return error.message }
         return "Couldn’t finish. Choose the file again to retry."
     }
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) }; source?.cancel(); job?.revoke() }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        for (center, token) in privacyObservers { center.removeObserver(token) }
+        source?.cancel(); job?.revoke()
+    }
 }
 
 /// The same queue/admission bridge is used by AppDelegate and native-bottom tests.
@@ -231,7 +261,7 @@ final class AudioImportOwner: ObservableObject {
                         enter: @escaping () async throws -> Void = {},
                         load: @escaping (RecognitionRequest) async throws -> RecognitionHandle,
                         done: @escaping (Result<AudioImportOwner.Completed, Error>) -> Void) -> Task<Void, Never>? {
-        guard admission.admit(job.operation) else {
+        guard admission.admit(job.operation, audioImport: true) else {
             job.revoke(); job.operation.finish(); done(.failure(CancellationError())); return nil
         }
         let completion = Completion()

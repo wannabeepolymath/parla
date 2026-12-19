@@ -716,3 +716,19 @@ extension GuidedTemplateConnectedTests {
         }
     }
 }
+
+extension GuidedTemplateConnectedTests {
+    @MainActor func testUnsavedTemplateEditorSurvivesHubFocusLossButCancelAndPageLeaveDiscard() async throws {
+        let r = try GuidedRig(), window = HubWindowController(model: r.hub)
+        r.hub.templatesPageActive = true
+        r.hub.editTemplate(nil); r.hub.templateEditor?.name = "Draft in progress"
+        window.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        XCTAssertEqual(r.hub.templateEditor?.name, "Draft in progress")
+        window.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        XCTAssertEqual(r.hub.templateEditor?.name, "Draft in progress")
+        r.hub.cancelTemplateEditor(); XCTAssertNil(r.hub.templateEditor)
+        r.hub.editTemplate(nil); r.hub.templateEditor?.name = "Second draft"
+        r.hub.leaveTemplates(); XCTAssertNil(r.hub.templateEditor)
+        try await r.close()
+    }
+}

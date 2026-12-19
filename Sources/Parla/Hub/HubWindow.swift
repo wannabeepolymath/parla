@@ -102,6 +102,7 @@ final class HubWindowController: NSObject, NSWindowDelegate {
     var isKey: Bool { window?.isKeyWindow == true }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        _ = model.audioImport.boundaryIsSafe() // a retained import closes if a password field is active
         if model.meetingPageActive { return }
         if model.templatesPageActive { model.refreshTemplates() }
         else if model.audioImportPageActive { model.refreshAudioImportConfiguration() }
@@ -115,10 +116,11 @@ final class HubWindowController: NSObject, NSWindowDelegate {
         }
         MainActor.assumeIsolated { model.meetingHub?.windowClosed() }
         model.leaveTemplates()
-        model.leaveAudioImport()
+        // An unsaved import transcript lives on the app's owner, not the window; it survives close.
         model.microphoneTestLifecycle(.windowClose); model.stopRecoveryPlayback()
     }
-    func windowDidResignKey(_ notification: Notification) { model.templates.cancel("Form canceled."); model.cancelTemplateEditor(); model.microphoneTestLifecycle(.resign) }
+    // An unsaved template draft is plain text with no capture; it survives focus loss.
+    func windowDidResignKey(_ notification: Notification) { model.templates.cancel("Form canceled."); model.microphoneTestLifecycle(.resign) }
 
     private func makeWindow() -> NSWindow {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
@@ -176,11 +178,11 @@ struct HubRootView: View {
             if value == .notes { model.meetingHub?.openPage() } else { model.meetingHub?.leavePage() }
             if value != .templates { model.leaveTemplates() }
             else { model.templatesPageActive = true; model.refreshTemplates() }
-            model.discardAudioImport(); model.audioImportPageActive = value == .audioImport
+            model.audioImportPageActive = value == .audioImport
             if value == .audioImport { model.refreshAudioImportConfiguration() }
             model.stopRecoveryPlayback(); model.microphoneTestLifecycle(.pageLeave)
         }
-        .onDisappear { model.meetingHub?.leavePage(); model.leaveTemplates(); model.discardAudioImport(); model.microphoneTestLifecycle(.pageLeave) }
+        .onDisappear { model.meetingHub?.leavePage(); model.leaveTemplates(); model.microphoneTestLifecycle(.pageLeave) }
         .onChange(of: model.requestedPage) { requested in
             if let requested { model.requestedPage = nil; go(requested) }
         }

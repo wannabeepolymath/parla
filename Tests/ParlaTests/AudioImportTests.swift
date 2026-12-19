@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Darwin
+import SwiftUI
 import XCTest
 @testable import ParlaCore
 @testable import Parla
@@ -1427,4 +1428,158 @@ final class CompressedAudioImportRoutingTests: XCTestCase {
         XCTAssertNotNil(owner.source)
         XCTAssertEqual(owner.message, "M4A and MP3 files can’t be kept yet. Use Transcribe for this file.")
     }
+}
+
+/// What the page's controls say before the deeper refusals run.
+final class AudioImportPageControlTests: XCTestCase {
+    func testSaveAndTranscribeSaysItsTranscriptHasNoTimestamps() {
+        // Saved imports are raw text only, whatever the timestamps toggle says.
+        XCTAssertEqual(AudioImportOwner.keepDetail, "Saves the chosen file, then transcribes it without timestamps")
+    }
+    func testTimestampsAndKeepAreUnavailableForFilesThatCannotUseThem() {
+        for format in [ImportedAudio.SourceFormat.m4a, .mp3, .mov] {
+            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(format, engine: .whisper), "Timestamps need a 16 kHz mono WAV.")
+        }
+        for format in [ImportedAudio.SourceFormat.m4a, .mp3] {
+            XCTAssertEqual(AudioImportOwner.keepUnavailable(format), "M4A and MP3 files can’t be kept yet.")
+        }
+        // An eligible WAV with Whisper still offers timestamps; WAV and MOV can still be kept.
+        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, engine: .whisper))
+        XCTAssertNil(AudioImportOwner.keepUnavailable(.wav)); XCTAssertNil(AudioImportOwner.keepUnavailable(.mov))
+        XCTAssertNil(AudioImportOwner.keepUnavailable(nil))
+    }
+    func testTimestampsNeedWhisper() {
+        for engine in [RecognitionEngine.appleSpeech, .parakeet] {
+            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(.wav, engine: engine), "Timestamps need Whisper.")
+        }
+        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, engine: .whisper))
+    }
+    func testByteLimitMessageSaysHowLongA48kHzWAVCanBe() throws {
+        let physical = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil)); defer { free(physical) }
+        let directory = URL(fileURLWithPath: String(cString: physical)).appendingPathComponent("parla-limits-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Selection checks only the size, so a sparse file of the right length is enough.
+        func sized(_ name: String, seconds: Int, rate: Int) throws -> URL {
+            let url = directory.appendingPathComponent(name)
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+            let handle = try FileHandle(forWritingTo: url); try handle.truncate(atOffset: UInt64(44 + seconds * rate * 2)); try handle.close()
+            return url
+        }
+        let owner = AudioImportOwner()
+        owner.select(try sized("four-minutes-48k.wav", seconds: 240, rate: 48_000))
+        XCTAssertNil(owner.source)
+        XCTAssertEqual(owner.message, "Choose a WAV file under 20 MB. At 48 kHz that’s about 3½ minutes.")
+        // Ten minutes at 16 kHz fits the byte limit; one frame more is still refused.
+        owner.select(try sized("ten-minutes-16k.wav", seconds: 600, rate: 16_000))
+        XCTAssertNotNil(owner.source)
+        func le32(_ value: Int) -> Data { withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) } }
+        let pcm = 2 * (600 * 16_000 + 1)
+        var wav = Data("RIFF".utf8); wav += le32(36 + pcm); wav += Data("WAVEfmt ".utf8)
+        wav += Data([16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0x3E, 0, 0, 0, 0x7D, 0, 0, 2, 0, 16, 0])
+        wav += Data("data".utf8); wav += le32(pcm); wav += Data(count: pcm)
+        XCTAssertThrowsError(try ImportedAudio.decode(wav)) {
+            XCTAssertEqual($0 as? ImportedAudio.Failure, .duration)
+        }
+    }
+}
+
+extension AudioImportTests {
+    /// The real Hub root, so its page-change and disappear hooks run.
+    @MainActor private func settle() async { try? await Task.sleep(nanoseconds: 300_000_000) }
+    @MainActor private func hostedHub(_ r: ImportRig) async -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 920, height: 640), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        r.hub.requestedPage = .audioImport
+        window.contentView = NSHostingView(rootView: HubRootView(model: r.hub))
+        await settle()
+        return window
+    }
+    @MainActor private func go(_ r: ImportRig, _ page: HubPage) async { r.hub.requestedPage = page; await settle() }
+
+    @MainActor func testUnsavedTranscriptSurvivesPageSwitchAndHubCloseButExplicitCloseAndPasswordFieldDiscard() async throws {
+        let r = try ImportRig(), url = try r.file(), window = await hostedHub(r)
+        await r.run(url); let token = try XCTUnwrap(r.owner.review?.entry.id)
+        await go(r, .history); XCTAssertEqual(r.owner.review?.entry.id, token)
+        await go(r, .audioImport); XCTAssertEqual(r.owner.review?.entry.id, token)
+        HubWindowController(model: r.hub).windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        window.close(); await settle()
+        r.hub.refreshAudioImportConfiguration(); XCTAssertEqual(r.owner.review?.entry.id, token)
+        r.hub.copyAudioImport(); XCTAssertEqual(r.disk.copies, ["native original"])
+        // Explicit Close and the password-field boundary still discard.
+        r.hub.discardAudioImport(); XCTAssertNil(r.owner.review)
+        await r.run(url); XCTAssertNotNil(r.owner.review)
+        r.owner.observe(.focusSampled(gen: -500, focus: .secure)); XCTAssertNil(r.owner.review)
+        try await r.close()
+    }
+
+    @MainActor func testChangingLanguageKeepsTheSelectedFileButPasswordFieldDropsIt() async throws {
+        let r = try ImportRig(), url = try r.file(), window = await hostedHub(r)
+        r.hub.onSaved = {}
+        r.hub.selectAudioImport(url); XCTAssertNotNil(r.owner.source)
+        await go(r, .history) // "Change…" opens General through requestedPage
+        XCTAssertNotNil(r.owner.source)
+        r.hub.settings.language = "en"; XCTAssertNotNil(r.owner.source)
+        r.hub.flushPendingSave(); XCTAssertNotNil(r.owner.source)
+        await go(r, .audioImport); r.hub.refreshAudioImportConfiguration(); XCTAssertNotNil(r.owner.source)
+        r.hub.startAudioImport(); await r.chain?.value
+        XCTAssertNotNil(r.owner.review); XCTAssertEqual(r.probe.calls.last?.language, "en")
+        r.hub.selectAudioImport(url); XCTAssertNotNil(r.owner.source)
+        r.owner.observe(.focusSampled(gen: -501, focus: .secure)); XCTAssertNil(r.owner.source)
+        window.close()
+        try await r.close()
+    }
+}
+
+extension AudioImportTests {
+    private func becomeKey(_ r: ImportRig) {
+        HubWindowController(model: r.hub).windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+    }
+    @MainActor func testScreenLockSessionSwitchAndSleepCloseTheRetainedImport() async throws {
+        let names: [(workspace: Bool, name: Notification.Name)] = [(false, .init("com.apple.screenIsLocked")),
+            (true, NSWorkspace.sessionDidResignActiveNotification), (true, NSWorkspace.willSleepNotification)]
+        for event in names {
+            let r = try ImportRig(), url = try r.file(), workspace = NotificationCenter(), distributed = NotificationCenter()
+            r.owner.observeLockAndSleep(workspace: workspace, distributed: distributed)
+            let center = event.workspace ? workspace : distributed
+            await r.run(url); let token = try XCTUnwrap(r.owner.review?.entry.id)
+            // Unrelated events and an ordinary Hub close/reopen keep it.
+            workspace.post(name: NSWorkspace.didWakeNotification, object: nil); await settle()
+            HubWindowController(model: r.hub).windowWillClose(Notification(name: NSWindow.willCloseNotification))
+            r.hub.audioImportPageActive = true; becomeKey(r)
+            XCTAssertEqual(r.owner.review?.entry.id, token)
+            center.post(name: event.name, object: nil); await settle()
+            XCTAssertNil(r.owner.review, event.name.rawValue)
+            XCTAssertEqual(r.owner.message, "Import canceled because your Mac locked or went to sleep.")
+            r.hub.selectAudioImport(url); XCTAssertNotNil(r.owner.source)
+            center.post(name: event.name, object: nil); await settle(); XCTAssertNil(r.owner.source, event.name.rawValue)
+            try await r.close()
+        }
+    }
+    @MainActor func testHubActivationDuringSecureInputClosesTheRetainedTranscript() async throws {
+        let r = try ImportRig(), url = try r.file()
+        await r.run(url); let token = try XCTUnwrap(r.owner.review?.entry.id)
+        // Other pages' activation refresh reads credentials, which this rig forbids; the probe precedes the page branch.
+        r.hub.audioImportPageActive = true; becomeKey(r); XCTAssertEqual(r.owner.review?.entry.id, token)
+        r.owner.security = { true }; becomeKey(r)
+        XCTAssertNil(r.owner.review); XCTAssertEqual(r.owner.message, "Import canceled because a password field was active.")
+        r.owner.security = { false }
+        try await r.close()
+    }
+    @MainActor func testDictationQueuedBehindARunningImportSaysWhyItWaits() async throws {
+        let r = try ImportRig(), url = try r.file(), gate = AsyncGate()
+        XCTAssertNil(r.admission.waitingReason)
+        r.bind(enter: { await gate.wait() })
+        r.hub.selectAudioImport(url); r.hub.startAudioImport()
+        XCTAssertEqual(r.admission.waitingReason, "Recording saved. It'll be processed when the audio import finishes.")
+        await gate.open(); await r.chain?.value
+        XCTAssertNotNil(r.owner.review); XCTAssertNil(r.admission.waitingReason)
+        try await r.close()
+    }
+}
+
+private actor AsyncGate {
+    private var opened = false, waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async { if opened { return }; await withCheckedContinuation { waiters.append($0) } }
+    func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
 }

@@ -6,6 +6,7 @@ extension HubModel {
     /// Rendering/selection refresh only: no flush, credential migration, setup,
     /// history reload, permission sampling, sample reads or model work.
     func refreshAudioImportConfiguration() {
+        savedAudioImport?.revalidateReview()
         guard !hasPendingSettingsSave else { return }
         do {
             let saved = try store.savedRetrySnapshot()
@@ -46,7 +47,6 @@ extension HubModel {
         audioImport.invalidate()
         savedAudioImport?.notice("Transcript closed. Saved files are kept until they expire.")
     }
-    func leaveAudioImport() { discardAudioImport() }
     func copyAudioImport() {
         audioImport.preparationChanged(audioImportPreparationEpoch())
         guard audioImport.boundaryIsSafe(), audioImportSettings() != nil else { return }
