@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Darwin
+import SwiftUI
 import XCTest
 @testable import ParlaCore
 @testable import Parla
@@ -1426,5 +1427,52 @@ final class CompressedAudioImportRoutingTests: XCTestCase {
         XCTAssertNil(owner.takeSourceForSaved())
         XCTAssertNotNil(owner.source)
         XCTAssertEqual(owner.message, "M4A and MP3 files can’t be kept yet. Use Transcribe for this file.")
+    }
+}
+
+extension AudioImportTests {
+    /// The real Hub root, so its page-change and disappear hooks run.
+    @MainActor private func settle() async { try? await Task.sleep(nanoseconds: 300_000_000) }
+    @MainActor private func hostedHub(_ r: ImportRig) async -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 920, height: 640), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        r.hub.requestedPage = .audioImport
+        window.contentView = NSHostingView(rootView: HubRootView(model: r.hub))
+        await settle()
+        return window
+    }
+    @MainActor private func go(_ r: ImportRig, _ page: HubPage) async { r.hub.requestedPage = page; await settle() }
+
+    @MainActor func testUnsavedTranscriptSurvivesPageSwitchAndHubCloseButExplicitCloseAndPasswordFieldDiscard() async throws {
+        let r = try ImportRig(), url = try r.file(), window = await hostedHub(r)
+        await r.run(url); let token = try XCTUnwrap(r.owner.review?.entry.id)
+        await go(r, .history); XCTAssertEqual(r.owner.review?.entry.id, token)
+        await go(r, .audioImport); XCTAssertEqual(r.owner.review?.entry.id, token)
+        HubWindowController(model: r.hub).windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        window.close(); await settle()
+        r.hub.refreshAudioImportConfiguration(); XCTAssertEqual(r.owner.review?.entry.id, token)
+        r.hub.copyAudioImport(); XCTAssertEqual(r.disk.copies, ["native original"])
+        // Explicit Close and the password-field boundary still discard.
+        r.hub.discardAudioImport(); XCTAssertNil(r.owner.review)
+        await r.run(url); XCTAssertNotNil(r.owner.review)
+        r.owner.observe(.focusSampled(gen: -500, focus: .secure)); XCTAssertNil(r.owner.review)
+        try await r.close()
+    }
+
+    @MainActor func testChangingLanguageKeepsTheSelectedFileButPasswordFieldDropsIt() async throws {
+        let r = try ImportRig(), url = try r.file(), window = await hostedHub(r)
+        r.hub.onSaved = {}
+        r.hub.selectAudioImport(url); XCTAssertNotNil(r.owner.source)
+        await go(r, .history) // "Change…" opens General through requestedPage
+        XCTAssertNotNil(r.owner.source)
+        r.hub.settings.language = "en"; XCTAssertNotNil(r.owner.source)
+        r.hub.flushPendingSave(); XCTAssertNotNil(r.owner.source)
+        await go(r, .audioImport); r.hub.refreshAudioImportConfiguration(); XCTAssertNotNil(r.owner.source)
+        r.hub.startAudioImport(); await r.chain?.value
+        XCTAssertNotNil(r.owner.review); XCTAssertEqual(r.probe.calls.last?.language, "en")
+        r.hub.selectAudioImport(url); XCTAssertNotNil(r.owner.source)
+        r.owner.observe(.focusSampled(gen: -501, focus: .secure)); XCTAssertNil(r.owner.source)
+        window.close()
+        try await r.close()
     }
 }
