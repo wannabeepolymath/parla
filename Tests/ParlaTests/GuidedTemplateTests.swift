@@ -320,6 +320,14 @@ final class GuidedTemplateConnectedTests: XCTestCase {
         r.history.delete(sealed.id); r.hub.saveCompletedTemplate(); XCTAssertTrue(r.history.entries.isEmpty)
         try await r.close()
     }
+    @MainActor func testSaveToHistoryIsBlockedWithAReasonOnlyWhileHistoryIsOff() async throws {
+        let r = try GuidedRig(); await r.begin(); await r.take(); r.owner.accept(); try r.approve()
+        XCTAssertNil(r.hub.templateSaveBlocked)
+        r.hub.loading = true; r.hub.settings.historyEnabled = false; XCTAssertEqual(r.hub.templateSaveBlocked, "History is off")
+        r.hub.settings.historyEnabled = true; r.hub.loading = false; r.hub.saveCompletedTemplate()
+        XCTAssertTrue(r.owner.session!.saved); XCTAssertEqual(r.owner.message, "Saved to history.")
+        try await r.close()
+    }
     @MainActor func testT03NarrowEditorSavePreservesUnrelatedPendingDraftBaseAndCallback() async throws {
         let r = try GuidedRig(); let base = r.hub.settingsBase, bytes = r.memory.settings
         r.hub.settings.showHudAlways.toggle(); XCTAssertTrue(r.hub.hasPendingSettingsSave)

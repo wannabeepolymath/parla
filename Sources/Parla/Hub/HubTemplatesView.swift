@@ -108,9 +108,12 @@ struct HubTemplatesView: View {
                         bodyText(completion.body)
                         HStack(spacing: 8) {
                             Spacer()
+                            if !state.saved, let reason = model.templateSaveBlocked {
+                                Text(reason).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                            }
                             Button("Copy") { model.copyTemplate() }.buttonStyle(HubButtonStyle())
                             Button(state.saved ? "Saved" : "Save to History") { model.saveCompletedTemplate() }
-                                .buttonStyle(HubButtonStyle()).disabled(state.saved)
+                                .buttonStyle(HubButtonStyle()).disabled(state.saved || model.templateSaveBlocked != nil)
                             Button("Done") { owner.cancel() }.buttonStyle(HubButtonStyle(kind: .primary))
                         }
                     } else if let preview = state.preview {

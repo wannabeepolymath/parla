@@ -54,5 +54,6 @@ extension HubModel {
     }
     func copyTemplate() { templates.copy(using: copy) }
     func saveCompletedTemplate() { templates.save(history: history) }
+    var templateSaveBlocked: String? { settings.historyEnabled ? nil : "History is off" }
     func leaveTemplates() { templates.cancel(); cancelTemplateEditor(); templatesPageActive = false }
 }
