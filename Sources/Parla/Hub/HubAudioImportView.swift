@@ -76,7 +76,7 @@ struct HubAudioImportView: View {
             Button("Choose File…", action: model.chooseAudioImport)
                 .buttonStyle(HubButtonStyle())
                 .disabled(owner.busy)
-            Text("WAV, M4A, MP3 or MOV · up to 10 minutes and 20 MB")
+            Text("WAV, M4A, MP3 or MOV · up to 10 minutes and 20 MB, whichever comes first")
                 .font(.system(size: 12)).foregroundStyle(Theme.muted)
         }
         .frame(maxWidth: .infinity)
