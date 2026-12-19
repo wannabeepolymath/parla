@@ -103,4 +103,23 @@ final class HubProfileTests: XCTestCase {
         let data = try VocabularyDocument(settings: store.load()).encoded()
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("profiles"))
     }
+
+    func testTesterMatchesBareHostLikeFullURLAndShowsEffectiveSpeechEngine() {
+        var site = profile("docs.google.com"); site.targetKind = .host; site.recognitionEngine = .appleSpeech
+        var app = profile("com.example.Parakeet"); app.recognitionEngine = .parakeet
+        XCTAssertTrue(hub.saveProfile(site)); XCTAssertTrue(hub.saveProfile(app))
+        for typed in ["https://docs.google.com/edit", "docs.google.com", " Docs.Google.com/document/d/1 "] {
+            XCTAssertEqual(hub.profilePreview(bundleID: "com.apple.Safari", browserURL: typed).name, "docs.google.com", typed)
+            XCTAssertEqual(hub.profilePreview(bundleID: "", browserURL: typed).name, "docs.google.com", typed)
+        }
+        XCTAssertEqual(hub.profilePreview(bundleID: "com.apple.TextEdit", browserURL: "docs.google.com").name, "Global settings")
+        XCTAssertEqual(hub.profilePreview(bundleID: "com.apple.Safari", browserURL: "").name, "Global settings")
+        XCTAssertEqual(HubProfilesView.speechModelName(hub.profilePreview(bundleID: "", browserURL: "docs.google.com").settings), "Apple Speech")
+        XCTAssertEqual(HubProfilesView.speechModelName(hub.profilePreview(bundleID: app.target, browserURL: "").settings), "Parakeet")
+        let whisper = hub.profilePreview(bundleID: "com.apple.TextEdit", browserURL: "").settings
+        XCTAssertEqual(whisper.recognitionEngine, .whisper)
+        XCTAssertEqual(HubProfilesView.speechModelName(whisper),
+                       ModelCatalog.all.first { ModelCatalog.path(for: $0) == WhisperTranscriber.defaultModelPath() }?.hubName
+                           ?? URL(fileURLWithPath: WhisperTranscriber.defaultModelPath()).lastPathComponent)
+    }
 }

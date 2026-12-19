@@ -161,7 +161,7 @@ struct HubProfilesView: View {
         HubDivider()
         HubRow("Dictation language") { HubValue(DictationLanguage.name(result.settings.language)) }
         HubDivider()
-        HubRow("Speech model") { HubValue(modelName(result.settings.whisperModelPath ?? WhisperTranscriber.defaultModelPath())) }
+        HubRow("Speech model") { HubValue(Self.speechModelName(result.settings)) }
         HubDivider()
         HubRow("Cleanup model") { HubValue(result.settings.cleanupModelLabel) }
         if let recognition = model.lastRecognitionProfile, let output = model.lastOutputProfile {
@@ -191,8 +191,20 @@ struct HubProfilesView: View {
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
 
-    private func modelName(_ path: String) -> String {
+    private static func modelName(_ path: String) -> String {
         ModelCatalog.all.first { ModelCatalog.path(for: $0) == path }?.hubName ?? URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    /// The engine that will actually hear the dictation, not always the Whisper file.
+    static func speechModelName(_ settings: ParlaCore.Settings) -> String {
+        if settings.recognitionConfigurationInvalid { return "Choose an engine" }
+        switch settings.recognitionEngine {
+        case .whisper: return modelName(settings.whisperModelPath ?? WhisperTranscriber.defaultModelPath())
+        case .appleSpeech: return "Apple Speech"
+        case .parakeet: return "Parakeet"
+        case .cloud: return "Cloud · " + settings.cloudTranscription.model
+        case .invalid: return "Choose an engine"
+        }
     }
 }
 

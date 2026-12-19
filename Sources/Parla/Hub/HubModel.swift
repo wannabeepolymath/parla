@@ -1039,8 +1039,13 @@ final class HubModel: ObservableObject {
         lastOutputProfile = session.output?.name ?? "Global settings"
     }
 
+    /// Tester input: a bare host ("docs.google.com", as the field suggests) reads as
+    /// https, and a web address with no app is tested as if open in Safari.
     func profilePreview(bundleID: String, browserURL: String) -> ProfileResolution {
-        ProfileResolver.resolve(settings, at: ProfileDestination(bundleID: bundleID, browserURL: browserURL))
+        let typed = browserURL.trimmingCharacters(in: .whitespaces)
+        let url = typed.isEmpty || typed.contains("://") ? typed : "https://" + typed
+        let app = bundleID.isEmpty && !url.isEmpty ? "com.apple.Safari" : bundleID
+        return ProfileResolver.resolve(settings, at: ProfileDestination(bundleID: app, browserURL: url))
     }
 
     @discardableResult
