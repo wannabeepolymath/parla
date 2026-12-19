@@ -287,6 +287,34 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         }
     }
 
+    // Long text without spaces has enough letters to classify, so the detector
+    // judges it; only letter count, not word count, sends text to the script check.
+    func testLongUnspacedTextIsJudgedByTheDetectorNotTheScript() async {
+        var settings = settings(); settings.language = "ja"
+        let bottom = LocalBottom()
+        bottom.languages = { text in
+            if text.unicodeScalars.contains(where: { ($0.properties.name ?? "").hasPrefix("HIRAGANA") || ($0.properties.name ?? "").hasPrefix("KATAKANA") }) { return ["ja": 0.99] }
+            return text.unicodeScalars.contains(where: { ($0.properties.name ?? "").hasPrefix("CJK") }) ? ["zh-Hans": 0.99] : ["en": 0.99]
+        }
+        let chinese = "这是用于测试的很长一段中文句子这里没有任何空格但是内容确实不是日语"
+        let japanese = "荷物はマイ住所に送ってください明日の午前中に届くととても助かります"
+        bottom.output = japanese
+        let refused = await pipeline(settings, bottom).clean(transcript: chinese)
+        XCTAssertEqual(refused.failure, LocalCleanupReason.mixedLanguage.message)
+        XCTAssertEqual(bottom.generations, 0)
+        let accepted = await pipeline(settings, bottom).clean(transcript: japanese)
+        XCTAssertNil(accepted.failure); XCTAssertEqual(accepted.text, japanese)
+        let short = await pipeline(settings, bottom).clean(transcript: "住所")
+        XCTAssertNil(short.failure, "short text keeps the script check")
+        bottom.output = chinese
+        let output = await pipeline(settings, bottom).clean(transcript: "こんにちは")
+        XCTAssertEqual(output.failure, LocalCleanupReason.mixedLanguage.message)
+        XCTAssertEqual(bottom.generations, 3)
+        settings.language = "en"; bottom.output = localOutput
+        let english = await pipeline(settings, bottom).clean(transcript: localSource)
+        XCTAssertNil(english.failure)
+    }
+
     func testConfirmedSavedRewriteUsesSharedTrimOnlyPolicyWhileOtherActionsNeverGenerate() async throws {
         var settings = settings(); let bottom = LocalBottom()
         var preset = TransformPreset(name: "Concise", instruction: "Please rewrite this text more concisely while preserving its meaning", localPreserveSourceLanguage: true)

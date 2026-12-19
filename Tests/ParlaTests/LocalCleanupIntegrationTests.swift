@@ -15,7 +15,8 @@ final class LocalAppBottom: @unchecked Sendable {
     var counts: (generation: Int, availability: Int, watchdog: Int) { lock.withLock { (calls, checks, joins) } }
     var runtime: LocalCleanupRuntime {
         LocalCleanupRuntime(availability: { _ in self.lock.withLock { self.checks += 1 }; return nil },
-            language: { _ in ["en": 0.99] }, generate: { _, attempted in
+            // Like the real detector, Devanagari long enough to classify is not English.
+            language: { $0.unicodeScalars.contains { $0.properties.name?.hasPrefix("DEVANAGARI") == true } ? ["hi": 0.99] : ["en": 0.99] }, generate: { _, attempted in
                 self.lock.withLock { self.calls += 1 }; try attempted()
                 if self.hold {
                     return try await withCheckedThrowingContinuation { continuation in
