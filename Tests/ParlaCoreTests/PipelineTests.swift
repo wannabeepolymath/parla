@@ -289,6 +289,25 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(raw.text, "send it to my address")
     }
 
+    // Han, kana and Thai have no spaces between words: their triggers match
+    // anywhere. Space-delimited triggers still need word boundaries.
+    func testSnippetsInUnspacedScriptsMatchWithoutWordBoundaries() {
+        let cases: [(text: String, trigger: String, expanded: String?)] = [
+            ("请发送到地址谢谢", "地址", "请发送到<A>谢谢"),
+            ("荷物はマイ住所に送ってください", "マイ住所", "荷物は<A>に送ってください"),
+            ("กรุณาส่งไปที่อยู่ของฉันครับ", "ที่อยู่ของฉัน", "กรุณาส่งไป<A>ครับ"),
+            ("スーパーで買い物", "スーパー", "<A>で買い物"),
+            ("住所はmy addressです", "my address", nil),
+            ("Let's party tonight", "art", nil),
+            ("art住所に送って", "art", nil),
+            ("請求書を送ってください", "住所", nil),
+        ]
+        for c in cases {
+            XCTAssertEqual(Pipeline.spokenSnippets(transcript: c.text, snippets: [c.trigger: "<A>"]).isEmpty, c.expanded == nil, c.text)
+            XCTAssertEqual(Pipeline.expandingSpokenSnippets(in: c.text, snippets: [c.trigger: "<A>"]), c.expanded ?? c.text, c.text)
+        }
+    }
+
     // One decision: a trigger counts as spoken exactly when it would expand.
     func testSpokenSnippetsAgreeWithLocalExpansion() {
         let cases: [(text: String, trigger: String, spoken: Bool)] = [
@@ -301,6 +320,7 @@ final class PipelineTests: XCTestCase {
             ("send it to my, uh, address", "my address", false),
             ("Let's party tonight", "art", false),
             ("Nothing to expand here.", "sign off", false),
+            ("请发送到地址谢谢", "地址", true),
         ]
         for c in cases {
             let spoken = !Pipeline.spokenSnippets(transcript: c.text, snippets: [c.trigger: "\u{1}"]).isEmpty

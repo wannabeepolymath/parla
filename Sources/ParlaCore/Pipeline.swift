@@ -132,19 +132,30 @@ public struct Pipeline {
     /// `text` that folds to a trigger by `snippetKey`, with that trigger's key and
     /// value. Spans are matched one by one, never by folding the whole text, so
     /// a number fold across a sentence ("twenty. One" -> "21") can't hide one.
+    private static let unspacedScript = try! NSRegularExpression(pattern: #"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}]"#)
     private static func spokenSpans(in text: String, snippets: [String: String])
         -> (words: [Range<String.Index>], hits: [(lo: Int, n: Int, key: String, value: String)]) {
-        func words(_ s: String) -> [Range<String.Index>] {
+        // Han, kana and Thai are written without spaces: each of their characters
+        // is a word, so a trigger in them matches anywhere. Other runs record
+        // whether an edge is glued to one, so a space-delimited trigger still
+        // needs a real word boundary there ("art" never matches in "art住所").
+        func unspaced(_ c: Character) -> Bool {
+            let s = String(c); return unspacedScript.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+        }
+        func words(_ s: String) -> [(range: Range<String.Index>, left: Bool, right: Bool)] {
             let quote: (Character) -> Bool = { "'\u{2018}\u{2019}".contains($0) }
-            var found: [Range<String.Index>] = [], i = s.startIndex
+            var found: [(range: Range<String.Index>, left: Bool, right: Bool)] = [], i = s.startIndex, glued = false
             while i < s.endIndex {
-                guard s[i].isLetter || s[i].isNumber || quote(s[i]) else { i = s.index(after: i); continue }
+                let next = s.index(after: i)
+                if unspaced(s[i]) { found.append((i..<next, true, true)); glued = true; i = next; continue }
+                guard s[i].isLetter || s[i].isNumber || quote(s[i]) else { glued = false; i = next; continue }
                 var lo = i, hi = i
-                while hi < s.endIndex, s[hi].isLetter || s[hi].isNumber || quote(s[hi]) { hi = s.index(after: hi) }
-                i = hi
+                while hi < s.endIndex, !unspaced(s[hi]), s[hi].isLetter || s[hi].isNumber || quote(s[hi]) { hi = s.index(after: hi) }
+                let left = glued, right = hi < s.endIndex && unspaced(s[hi])
+                i = hi; glued = false
                 while lo < hi, quote(s[lo]) { lo = s.index(after: lo) }
                 while lo < hi, quote(s[s.index(before: hi)]) { hi = s.index(before: hi) }
-                if lo < hi { found.append(lo..<hi) }
+                if lo < hi { found.append((lo..<hi, left, right)) }
             }
             return found
         }
@@ -159,11 +170,13 @@ public struct Pipeline {
         var hits: [(lo: Int, n: Int, key: String, value: String)] = []
         for lo in w.indices where cap > 0 {
             for n in 1...min(cap, w.count - lo) {
-                let key = snippetKey(text[w[lo].lowerBound..<w[lo + n - 1].upperBound])
-                if let value = triggers[key] { hits.append((lo, n, key, value)) }
+                let key = snippetKey(text[w[lo].range.lowerBound..<w[lo + n - 1].range.upperBound])
+                if let value = triggers[key], key.contains(where: unspaced) || !(w[lo].left || w[lo + n - 1].right) {
+                    hits.append((lo, n, key, value))
+                }
             }
         }
-        return (w, hits)
+        return (w.map(\.range), hits)
     }
 
     /// LLM cleanup, sanitized. Never throws — cleanup must never kill a
