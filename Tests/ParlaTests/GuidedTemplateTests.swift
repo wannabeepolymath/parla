@@ -499,7 +499,7 @@ extension GuidedTemplateConnectedTests {
         var large = original; large.snippets = ["large":String(repeating:"x",count:1_048_577)]
         r.memory.settings = try JSONEncoder().encode(large)
         r.hub.loading = true; r.hub.settings = large; r.hub.settingsBase = large
-        r.hub.snippets = [HubModel.SnippetRow(trigger:"large",expansion:large.snippets["large"]!)]; r.hub.loading = false
+        r.hub.snippets = [HubModel.SnippetRow(trigger:"large",expansion:large.snippets["large"]!,saved:LiteralReplacement(source:"large",replacement:large.snippets["large"]!))]; r.hub.loading = false
         XCTAssertThrowsError(try r.store.templateDocument())
         r.hub.settings.showHudAlways.toggle(); r.hub.onSaved = {}; r.hub.flushPendingSave()
         XCTAssertNil(r.hub.saveError); XCTAssertEqual(try r.store.savedRetrySnapshot().snippets,large.snippets)
