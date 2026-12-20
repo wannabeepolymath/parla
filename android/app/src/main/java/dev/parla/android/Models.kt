@@ -53,7 +53,9 @@ fun Settings.withAccessibilityConsent(granted: Boolean) =
     copy(accessibilityConsentGranted = granted, accessibilityConsentVersion = if (granted) CURRENT_A11Y_CONSENT else accessibilityConsentVersion)
 data class Snippet(val id: String = UUID.randomUUID().toString(), val trigger: String, val expansion: String)
 data class LiteralReplacement(val source: String, val replacement: String)
-data class TransformPreset(val id: String = UUID.randomUUID().toString(), val name: String, val kind: String = "rewrite", val instruction: String = "", val targetLanguage: String = "") {
+data class TransformPreset(val id: String = UUID.randomUUID().toString(), val name: String, val kind: String = "rewrite", val instruction: String = "", val targetLanguage: String = "",
+    /** Mac localPreserveSourceLanguage: a rewrite asks the provider to keep the text's language. Ignored for translations. */
+    val preserveSourceLanguage: Boolean = false) {
     fun validate() {
         require(name.trim().toByteArray().size in 1..120) { "Enter a short preset name (up to 120 English characters; fewer for some languages)." }
         require(kind in setOf("rewrite", "translation"))

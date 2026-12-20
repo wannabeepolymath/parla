@@ -148,7 +148,7 @@ import kotlinx.coroutines.*
 @Composable internal fun OutputScreen(data: LocalData, store: Store, message: (String) -> Unit) {
     var editing by remember { mutableStateOf<TransformPreset?>(null) }
     var adding by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }; var instruction by remember { mutableStateOf("") }; var kind by remember { mutableStateOf("rewrite") }; var target by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }; var instruction by remember { mutableStateOf("") }; var kind by remember { mutableStateOf("rewrite") }; var target by remember { mutableStateOf("") }; var keepLanguage by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf("") }; var replacement by remember { mutableStateOf("") }
     fun save(settings: Settings) { if(!store.update { it.copy(settings = settings) }) message("Settings were not saved") }
     CorePage {
@@ -163,11 +163,11 @@ import kotlinx.coroutines.*
         data.presets.forEach { preset ->
             Choice(preset.name,data.settings.selectedPresetID == preset.id) { save(data.settings.copy(selectedPresetID = preset.id)) }
             Row {
-                TextButton(onClick = { editing = preset; name = preset.name; kind = preset.kind; instruction = preset.instruction; target = preset.targetLanguage; adding = true }) { Text("Edit") }
+                TextButton(onClick = { editing = preset; name = preset.name; kind = preset.kind; instruction = preset.instruction; target = preset.targetLanguage; keepLanguage = preset.preserveSourceLanguage; adding = true }) { Text("Edit") }
                 TextButton(onClick = { store.update { it.copy(presets = it.presets.filterNot { p -> p.id == preset.id }) } }) { Text("Delete") }
             }
         }
-        Button(onClick = { editing = null; name = ""; instruction = ""; target = ""; kind = "rewrite"; adding = true }) { Text("Add preset") }
+        Button(onClick = { editing = null; name = ""; instruction = ""; target = ""; kind = "rewrite"; keepLanguage = false; adding = true }) { Text("Add preset") }
         HorizontalDivider(); Text("Word replacements",style = MaterialTheme.typography.titleMedium)
         Text("Replace whole words or phrases with matching capitalization. Longer matches take priority. Snippets used on their own stay unchanged.")
         data.replacements.forEachIndexed { index,rule -> Row { Text("${rule.source} → ${rule.replacement}",Modifier.weight(1f)); TextButton(onClick = { store.update { it.copy(replacements = it.replacements.filterIndexed { i,_ -> i != index }) } }) { Text("Delete") } } }
@@ -178,11 +178,14 @@ import kotlinx.coroutines.*
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Field(name,{ name = it },"Name")
             listOf("rewrite","translation").forEach { value -> Choice(presetLabel(value),kind == value) { kind = value } }
-            if(kind == "rewrite") Field(instruction,{ instruction = it },"How should the text change?") else Field(target,{ target = it },"Target language")
+            if(kind == "rewrite") {
+                Field(instruction,{ instruction = it },"How should the text change?")
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) { Text("Keep the same language",Modifier.weight(1f)); Switch(keepLanguage,{ keepLanguage = it }) }
+            } else Field(target,{ target = it },"Target language")
         }
     },confirmButton = { TextButton(onClick = {
         try {
-            val preset = TransformPreset(id = editing?.id ?: java.util.UUID.randomUUID().toString(),name = name,kind = kind,instruction = instruction,targetLanguage = target).also { it.validate() }
+            val preset = TransformPreset(id = editing?.id ?: java.util.UUID.randomUUID().toString(),name = name,kind = kind,instruction = instruction,targetLanguage = target,preserveSourceLanguage = keepLanguage).also { it.validate() }
             if(store.update { it.copy(presets = if(editing == null) it.presets+preset else it.presets.map { p -> if(p.id == preset.id) preset else p }) }) adding = false
         } catch(e: Exception) { message(e.message.orEmpty()) }
     }) { Text("Save") } },dismissButton = { TextButton(onClick = { adding = false }) { Text("Cancel") } })
