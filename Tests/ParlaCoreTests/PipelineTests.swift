@@ -369,7 +369,7 @@ final class PipelineTests: XCTestCase {
         // folded "twenty one" == "21" is an accepted over-inclusion.
         XCTAssertEqual(Set(Pipeline.spokenSnippets(transcript: "It costs $420 for 21 people", snippets: snippets).keys), ["$420", "21", "twenty one"])
         XCTAssertEqual(Set(Pipeline.spokenSnippets(transcript: "four hundred and twenty dollars for twenty one people", snippets: snippets).keys), ["$420", "21", "twenty one"])
-        XCTAssertEqual(Pipeline.spokenSnippets(transcript: "Please use cal twenty. One more time.", snippets: ["one more": "x"]).keys.sorted(), ["one more"])
+        XCTAssertEqual(Pipeline.spokenSnippets(transcript: "Please use cal twenty. One more time.", snippets: ["1 more": "x"]).keys.sorted(), ["1 more"])
         XCTAssertEqual(Pipeline.spokenSnippets(transcript: "nothing here", snippets: snippets), [:])
     }
 
