@@ -70,17 +70,30 @@ public struct LiteralReplacement: Codable, Hashable, Sendable {
         self.replacement = replacement
     }
 
-    public static func apply(_ rules: [Self], to text: String) -> String {
+    /// `snippets` expand in the same pass, so replacements never touch an
+    /// expansion. Unlike replacements they ignore case and a trailing `.,!?;:`,
+    /// and a Han, kana or Thai edge needs no word boundary (no spaces there).
+    public static func apply(_ rules: [Self], snippets: [String: String] = [:], to text: String) -> String {
         // No bound for the existing ordinary policy.
-        try! write(rules, to: text, maximumBytes: nil)
+        try! write(rules, snippets: snippets, to: text, maximumBytes: nil)
     }
 
     public static func boundedApply(_ rules: [Self], to text: String, maximumBytes: Int) throws -> String {
-        try write(rules, to: text, maximumBytes: maximumBytes)
+        try write(rules, snippets: [:], to: text, maximumBytes: maximumBytes)
     }
 
-    private static func write(_ rules: [Self], to text: String, maximumBytes: Int?) throws -> String {
-        let ordered = rules.enumerated().filter { !$0.element.source.isEmpty }.sorted {
+    /// Han, kana or Thai: scripts written without spaces between words.
+    static func unspaced(_ text: String) -> Bool {
+        text.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}]"#, options: .regularExpression) != nil
+    }
+
+    private static func write(_ rules: [Self], snippets: [String: String], to text: String, maximumBytes: Int?) throws -> String {
+        let triggers = snippets.sorted { $0.key < $1.key }.map { trigger, value in
+            var source = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            while let last = source.last, ".,!?;:".contains(last) { source.removeLast() }
+            return (source: source.trimmingCharacters(in: .whitespacesAndNewlines), replacement: value, snippet: true)
+        }
+        let ordered = (triggers + rules.map { (source: $0.source, replacement: $0.replacement, snippet: false) }).enumerated().filter { !$0.element.source.isEmpty }.sorted {
             let a = $0.element.source.count, b = $1.element.source.count
             return a == b ? $0.offset < $1.offset : a > b
         }.map(\.element)
@@ -100,19 +113,29 @@ public struct LiteralReplacement: Codable, Hashable, Sendable {
             bytes += value.utf8.count
             result += value
         }
+        // Character by character, so a miss fails on its first differing character.
+        func end(of rule: (source: String, replacement: String, snippet: Bool), at cursor: String.Index) -> String.Index? {
+            var i = cursor
+            for c in rule.source {
+                guard i < text.endIndex, rule.snippet ? text[i].lowercased() == c.lowercased() : text[i] == c else { return nil }
+                i = text.index(after: i)
+            }
+            return i
+        }
+        func bounded(_ edge: Character, snippet: Bool) -> Bool { isWord(edge) && !(snippet && unspaced(String(edge))) }
         var cursor = text.startIndex
         while cursor < text.endIndex {
-            let match = ordered.first { rule in
-                guard let end = text.index(cursor, offsetBy: rule.source.count, limitedBy: text.endIndex),
-                      text[cursor..<end] == rule.source else { return false }
-                let leftOK = !isWord(rule.source.first!) || cursor == text.startIndex
+            var found: (end: String.Index, replacement: String)?
+            for rule in ordered {
+                guard let end = end(of: rule, at: cursor) else { continue }
+                let leftOK = !bounded(rule.source.first!, snippet: rule.snippet) || cursor == text.startIndex
                     || !isWord(text[text.index(before: cursor)])
-                let rightOK = !isWord(rule.source.last!) || end == text.endIndex || !isWord(text[end])
-                return leftOK && rightOK
+                let rightOK = !bounded(rule.source.last!, snippet: rule.snippet) || end == text.endIndex || !isWord(text[end])
+                if leftOK && rightOK { found = (end, rule.replacement); break }
             }
-            if let match {
-                try append(match.replacement)
-                cursor = text.index(cursor, offsetBy: match.source.count)
+            if let found {
+                try append(found.replacement)
+                cursor = found.end
             } else {
                 try append(String(text[cursor]))
                 cursor = text.index(after: cursor)
@@ -126,8 +149,6 @@ public enum LocalVocabulary {
     /// Snippets are locked, whole-utterance or mid-sentence: replacements never touch expansions.
     public static func finalize(_ text: String, settings: Settings) -> String {
         Pipeline.snippetExpansion(transcript: text, snippets: settings.snippets)
-            ?? Pipeline.expandingSpokenSnippets(in: text, snippets: settings.snippets) {
-                LiteralReplacement.apply(settings.replacements, to: $0)
-            }
+            ?? LiteralReplacement.apply(settings.replacements, snippets: settings.snippets, to: text)
     }
 }

@@ -609,12 +609,14 @@ extension SurroundingTextContextIntegrationTests {
     @MainActor func testA22LargePromptRefusesBeforeCredentialsWithoutTruncatingOrRetrying() async throws {
         for rules in [false, true] {
             let d = try B26AppDocument(history: false)
-            if rules { try d.patch { $0["snippets"] = ["dictated": String(repeating: "r", count: 17 * 1024)] } }
+            let large = String(repeating: "r", count: 17 * 1024)
+            if rules { try d.patch { $0["snippets"] = ["dictated": large] } }
             let r = try B26AppRig(d), s = try r.start(), f = B26AppField(), h = B26AppHTTP()
             if !rules { r.raw = String(repeating: "s", count: 17 * 1024) }
             await r.work(s, field: f, http: h).value
             XCTAssertEqual(f.issues, 1); XCTAssertEqual(d.backend.reads, 0); XCTAssertEqual(h.constructed, 0); XCTAssertEqual(r.categories, 0)
-            XCTAssertEqual(r.posted, [r.raw])
+            // The refused prompt is never trimmed or retried; the spoken snippet then expands locally.
+            XCTAssertEqual(r.posted, [rules ? "raw \(large) speech" : r.raw])
         }
     }
     @MainActor func testA24CredentialBudgetEqualityCannotConstructOrResume() async throws {
