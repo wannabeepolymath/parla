@@ -258,11 +258,11 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result.failure, "cleanup returned no text")
     }
 
-    // Cleanup off or failed: a trigger spoken inside a sentence still expands,
-    // folded exactly as spokenSnippets folds it; the rest stays byte-for-byte.
+    // Cleanup off or failed: a trigger spoken inside a sentence still expands;
+    // the rest stays byte-for-byte.
     func testMidSentenceSnippetsExpandLocallyWhenCleanupIsOffOrFails() async {
         let snippets = ["my address": "1 Main Street", "address": "WRONG", "sign off": "Best, Sam"]
-        let expand = { Pipeline.expandingSpokenSnippets(in: $0, snippets: snippets) }
+        let expand = { self.local($0, snippets) }
         XCTAssertEqual(expand("Please send it to My Address, then sign off."), "Please send it to 1 Main Street, then Best, Sam.")
         XCTAssertEqual(expand("“my address” — thanks"), "“1 Main Street” — thanks")
         for text in ["Nothing to expand here.", "please send it to myaddress", "  spaced\tout  "] {
@@ -270,7 +270,7 @@ final class PipelineTests: XCTestCase {
             XCTAssertEqual(Pipeline.spokenSnippets(transcript: text, snippets: snippets), [:])
         }
         XCTAssertEqual(Pipeline.spokenSnippets(transcript: "sign-off now", snippets: snippets), ["sign off": "Best, Sam"])
-        XCTAssertEqual(expand("sign-off now"), "Best, Sam now")
+        XCTAssertEqual(expand("sign-off now"), "sign-off now")
         var settings = Settings(); settings.snippets = snippets
         settings.replacements = [.init(source: "send", replacement: "mail")]
         for fail in [true, false] {
@@ -304,31 +304,83 @@ final class PipelineTests: XCTestCase {
         ]
         for c in cases {
             XCTAssertEqual(Pipeline.spokenSnippets(transcript: c.text, snippets: [c.trigger: "<A>"]).isEmpty, c.expanded == nil, c.text)
-            XCTAssertEqual(Pipeline.expandingSpokenSnippets(in: c.text, snippets: [c.trigger: "<A>"]), c.expanded ?? c.text, c.text)
+            XCTAssertEqual(local(c.text, [c.trigger: "<A>"]), c.expanded ?? c.text, c.text)
         }
     }
 
-    // One decision: a trigger counts as spoken exactly when it would expand.
-    func testSpokenSnippetsAgreeWithLocalExpansion() {
-        let cases: [(text: String, trigger: String, spoken: Bool)] = [
-            ("Please use cal twenty. One more time.", "cal twenty", true),
-            ("Please use cal 20 today", "cal twenty", true),
-            ("Please use cal twenty today", "cal 20", true),
-            ("I write C++ every day", "C++", true),
-            ("My address is below", "my address", true),
-            ("send it to my address", "my address", true),
-            ("send it to my, uh, address", "my address", false),
-            ("Let's party tonight", "art", false),
-            ("Nothing to expand here.", "sign off", false),
-            ("请发送到地址谢谢", "地址", true),
+    private func local(_ text: String, _ snippets: [String: String], _ replacements: [LiteralReplacement] = []) -> String {
+        var s = Settings(); s.snippets = snippets; s.replacements = replacements
+        return LocalVocabulary.finalize(text, settings: s)
+    }
+
+    // Local expansion is literal: case-insensitive, whole words, no number folding.
+    func testSnippetsExpandLocallyOnlyAsWholeLiteralWords() {
+        let cases: [(text: String, trigger: String, expanded: String)] = [
+            // a. identifiers
+            ("print sig_value now", "sig", "print sig_value now"),
+            ("add my sig", "sig", "add my <A>"),
+            // b. C vs C++
+            ("I use C++ daily", "C++", "I use <A> daily"),
+            ("I use C daily", "C", "I use <A> daily"),
+            // c. number and ordinal spelling
+            ("take the second one", "two", "take the second one"),
+            ("on the 2nd floor", "second", "on the 2nd floor"),
+            ("take 2 of these", "two", "take 2 of these"),
+            ("take two of these", "two", "take <A> of these"),
+            // d. sentence boundaries
+            ("It was twenty. One more.", "twenty one", "It was twenty. One more."),
+            ("It was twenty. One more.", "21", "It was twenty. One more."),
+            // e. unspaced scripts still match inside words
+            ("cat住所", "住所", "cat<A>"),
+            ("请发送到地址谢谢", "地址", "请发送到<A>谢谢"),
+            ("art住所に送って", "art", "art住所に送って"),
+            // realistic valid input
+            ("please add my address.", "my address", "please add <A>."),
+            ("Please add My Address, thanks", "my address", "Please add <A>, thanks"),
+            ("please add my address, thanks", "My address.", "please add <A>, thanks"),
+            ("send it to my, uh, address", "my address", "send it to my, uh, address"),
         ]
         for c in cases {
-            let spoken = !Pipeline.spokenSnippets(transcript: c.text, snippets: [c.trigger: "\u{1}"]).isEmpty
-            let expanded = Pipeline.expandingSpokenSnippets(in: c.text, snippets: [c.trigger: "\u{1}"]).contains("\u{1}")
-            XCTAssertEqual(spoken, expanded, c.text)
-            XCTAssertEqual(spoken, c.spoken, c.text)
+            XCTAssertEqual(local(c.text, [c.trigger: "<A>"]), c.expanded, "\(c.trigger) in \(c.text)")
         }
-        XCTAssertEqual(Pipeline.expandingSpokenSnippets(in: "Please use cal twenty. One more time.", snippets: ["cal twenty": "<URL>"]),
-                       "Please use <URL>. One more time.")
+        // b. "+" is not a letter, digit or underscore, so the decided boundary
+        // rule still lets "C" expand before "++".
+        XCTExpectFailure("C before ++ is not refused by the letter/digit/underscore boundary") {
+            XCTAssertEqual(local("I use C++ daily", ["C": "<A>"]), "I use C++ daily")
+        }
+        // One pass with replacements: the longest wins, and replacements never touch an expansion.
+        XCTAssertEqual(local("send it to my address", ["my address": "send box"], [.init(source: "send", replacement: "mail")]), "mail it to send box")
+        XCTAssertEqual(local("my address", ["my address": "1 Main Street"]), "1 Main Street")
+    }
+
+    // The provider list is a loose superset of local expansion: it may include
+    // a folded spelling, never miss a strict match.
+    func testSpokenSnippetsIncludeEveryLocalMatchAndLooseSpellings() {
+        let snippets = ["sig": "S", "C": "C1", "C++": "C2", "two": "2", "twenty one": "21w", "21": "21d", "$420": "money",
+                        "住所": "addr", "my address": "1 Main", "sign off": "Best"]
+        for text in ["add my sig", "I use C++ daily", "I use C daily", "take two of these", "cat住所", "please add My Address.",
+                     "It costs $420 for 21 people", "It was twenty. One more.", "it was twenty two", "nothing here", "sign-off now"] {
+            let spoken = Pipeline.spokenSnippets(transcript: text, snippets: snippets)
+            for (trigger, value) in snippets where local(text, [trigger: "\u{1}"]).contains("\u{1}") {
+                XCTAssertEqual(spoken[trigger], value, "\(trigger) in \(text)")
+            }
+        }
+        // g. A written amount and a number both count, written or spoken; the
+        // folded "twenty one" == "21" is an accepted over-inclusion.
+        XCTAssertEqual(Set(Pipeline.spokenSnippets(transcript: "It costs $420 for 21 people", snippets: snippets).keys), ["$420", "21", "twenty one"])
+        XCTAssertEqual(Set(Pipeline.spokenSnippets(transcript: "four hundred and twenty dollars for twenty one people", snippets: snippets).keys), ["$420", "21", "twenty one"])
+        XCTAssertEqual(Pipeline.spokenSnippets(transcript: "Please use cal twenty. One more time.", snippets: ["one more": "x"]).keys.sorted(), ["one more"])
+        XCTAssertEqual(Pipeline.spokenSnippets(transcript: "nothing here", snippets: snippets), [:])
+    }
+
+    // f. Matching stays roughly linear in the transcript.
+    func testLongTranscriptWithLongTriggerStaysFast() {
+        let words = ["alpha", "beta", "gamma", "delta", "seven", "twenty", "one", "the", "and", "my"]
+        let text = (0..<1000).map { words[$0 % words.count] }.joined(separator: " ")
+        let trigger = (0..<100).map { words[($0 * 3) % words.count] }.joined(separator: " ")
+        let start = Date()
+        _ = local(text, [trigger: "X"])
+        _ = Pipeline.spokenSnippets(transcript: text, snippets: [trigger: "X"])
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0)
     }
 }

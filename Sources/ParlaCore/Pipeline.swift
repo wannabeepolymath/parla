@@ -98,86 +98,22 @@ public struct Pipeline {
 
     /// The snippets whose trigger was spoken somewhere in the transcript. Only
     /// these reach a provider: the rest have nothing to do with this dictation.
-    /// Same spans as `expandingSpokenSnippets`, so a trigger counts as spoken
-    /// exactly when it would expand locally.
+    /// A loose superset of local expansion: every trigger that would expand
+    /// locally, plus one whose folded words (case, punctuation, number
+    /// spelling) occur in the folded transcript or in one of its sentences.
+    // ponytail: one scan per snippet, O(snippets x transcript); index the folded words if snippet lists grow huge.
     public static func spokenSnippets(transcript: String, snippets: [String: String]) -> [String: String] {
-        let keys = Set(spokenSpans(in: transcript, snippets: snippets).hits.map(\.key))
-        return snippets.filter { keys.contains(snippetKey($0.key)) }
-    }
-
-    /// The one fold every snippet match uses: case, punctuation and number spelling.
-    static func snippetKey(_ text: some StringProtocol) -> String { Eval.normalizeForWER(String(text)) }
-
-    /// Triggers spoken inside a longer utterance, expanded locally for text that
-    /// is inserted without a provider (cleanup off or failed). The longest span
-    /// wins an overlap. Text outside matches goes through `gap` (local
-    /// replacements), so expansions stay locked. No match: `gap(text)`.
-    public static func expandingSpokenSnippets(in text: String, snippets: [String: String],
-                                               gap: (String) -> String = { $0 }) -> String {
-        let (w, hits) = spokenSpans(in: text, snippets: snippets)
-        var taken = [Bool](repeating: false, count: w.count), chosen: [(lo: Int, n: Int, key: String, value: String)] = []
-        for hit in hits.sorted(by: { $0.n == $1.n ? $0.lo < $1.lo : $0.n > $1.n }) where !taken[hit.lo..<hit.lo + hit.n].contains(true) {
-            taken.replaceSubrange(hit.lo..<hit.lo + hit.n, with: repeatElement(true, count: hit.n)); chosen.append(hit)
-        }
-        guard !chosen.isEmpty else { return gap(text) }
-        var out = "", cursor = text.startIndex
-        for hit in chosen.sorted(by: { $0.lo < $1.lo }) {
-            out += gap(String(text[cursor..<w[hit.lo].lowerBound])) + hit.value
-            cursor = w[hit.lo + hit.n - 1].upperBound
-        }
-        return out + gap(String(text[cursor...]))
-    }
-
-    /// The one decision both functions above use: every run of whole words in
-    /// `text` that folds to a trigger by `snippetKey`, with that trigger's key and
-    /// value. Spans are matched one by one, never by folding the whole text, so
-    /// a number fold across a sentence ("twenty. One" -> "21") can't hide one.
-    private static let unspacedScript = try! NSRegularExpression(pattern: #"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}]"#)
-    private static func spokenSpans(in text: String, snippets: [String: String])
-        -> (words: [Range<String.Index>], hits: [(lo: Int, n: Int, key: String, value: String)]) {
-        // Han, kana and Thai are written without spaces: each of their characters
-        // is a word, so a trigger in them matches anywhere. Other runs record
-        // whether an edge is glued to one, so a space-delimited trigger still
-        // needs a real word boundary there ("art" never matches in "art住所").
-        func unspaced(_ c: Character) -> Bool {
-            let s = String(c); return unspacedScript.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
-        }
-        func words(_ s: String) -> [(range: Range<String.Index>, left: Bool, right: Bool)] {
-            let quote: (Character) -> Bool = { "'\u{2018}\u{2019}".contains($0) }
-            var found: [(range: Range<String.Index>, left: Bool, right: Bool)] = [], i = s.startIndex, glued = false
-            while i < s.endIndex {
-                let next = s.index(after: i)
-                if unspaced(s[i]) { found.append((i..<next, true, true)); glued = true; i = next; continue }
-                guard s[i].isLetter || s[i].isNumber || quote(s[i]) else { glued = false; i = next; continue }
-                var lo = i, hi = i
-                while hi < s.endIndex, !unspaced(s[hi]), s[hi].isLetter || s[hi].isNumber || quote(s[hi]) { hi = s.index(after: hi) }
-                let left = glued, right = hi < s.endIndex && unspaced(s[hi])
-                i = hi; glued = false
-                while lo < hi, quote(s[lo]) { lo = s.index(after: lo) }
-                while lo < hi, quote(s[s.index(before: hi)]) { hi = s.index(before: hi) }
-                if lo < hi { found.append((lo..<hi, left, right)) }
-            }
-            return found
-        }
-        var triggers: [String: String] = [:]
-        for (trigger, value) in snippets.sorted(by: { $0.key.count == $1.key.count ? $0.key < $1.key : $0.key.count > $1.key.count }) {
+        let folded = ([transcript] + transcript.components(separatedBy: CharacterSet(charactersIn: ".!?\n。！？")))
+            .map { " " + snippetKey($0) + " " }
+        return snippets.filter { trigger, _ in
             let key = snippetKey(trigger)
-            if !key.isEmpty, triggers[key] == nil { triggers[key] = value }
+            return LiteralReplacement.apply([], snippets: [trigger: "\u{0}"], to: transcript) != transcript
+                || !key.isEmpty && folded.contains { $0.contains(LiteralReplacement.unspaced(key) ? key : " \(key) ") }
         }
-        // ponytail: spans cap at the longest trigger's written word count, so a
-        // trigger written "21" and spoken "twenty one" is not spoken; widen the cap if that matters.
-        let cap = snippets.keys.map { words($0).count }.max() ?? 0, w = words(text)
-        var hits: [(lo: Int, n: Int, key: String, value: String)] = []
-        for lo in w.indices where cap > 0 {
-            for n in 1...min(cap, w.count - lo) {
-                let key = snippetKey(text[w[lo].range.lowerBound..<w[lo + n - 1].range.upperBound])
-                if let value = triggers[key], key.contains(where: unspaced) || !(w[lo].left || w[lo + n - 1].right) {
-                    hits.append((lo, n, key, value))
-                }
-            }
-        }
-        return (w.map(\.range), hits)
     }
+
+    /// The fold the whole-utterance match and the provider list use: case, punctuation and number spelling.
+    static func snippetKey(_ text: some StringProtocol) -> String { Eval.normalizeForWER(String(text)) }
 
     /// LLM cleanup, sanitized. Never throws — cleanup must never kill a
     /// dictation, so failures hand back the raw transcript and a safe message

@@ -315,6 +315,24 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         XCTAssertNil(english.failure)
     }
 
+    // A few long words have enough letters but too little context for the
+    // detector: short spaced text is judged by its script, unspaced text is not.
+    func testFewLongWordsAreJudgedByScriptWhileLongUnspacedTextStillGoesToTheDetector() async {
+        let settings = settings(); let bottom = LocalBottom()
+        bottom.languages = { $0.split(separator: " ").count < 4 ? ["en": 0.6, "fr": 0.4] : ["en": 0.99] }
+        for spoken in ["Internationalization considerations", "Supercalifragilistic expialidocious wonderful"] {
+            bottom.output = spoken
+            let result = await pipeline(settings, bottom).clean(transcript: spoken)
+            XCTAssertNil(result.failure, spoken)
+        }
+        XCTAssertEqual(bottom.generations, 2)
+        bottom.output = localOutput
+        let normal = await pipeline(settings, bottom).clean(transcript: localSource)
+        XCTAssertNil(normal.failure)
+        let other = await pipeline(settings, bottom).clean(transcript: "Internationalisierung Überlegungen Ελληνικά")
+        XCTAssertEqual(other.failure, LocalCleanupReason.mixedLanguage.message, "short text in another script is still refused")
+    }
+
     func testConfirmedSavedRewriteUsesSharedTrimOnlyPolicyWhileOtherActionsNeverGenerate() async throws {
         var settings = settings(); let bottom = LocalBottom()
         var preset = TransformPreset(name: "Concise", instruction: "Please rewrite this text more concisely while preserving its meaning", localPreserveSourceLanguage: true)

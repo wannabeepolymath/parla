@@ -251,13 +251,14 @@ struct AppleIntelligenceCleanup: CleanupProviding, DiagnosticModelObserving, Loc
     @discardableResult private func language(_ text: String, expected: String?, short: String? = nil) throws -> String {
         func evidence(_ value: String, expected: String?, short: String? = nil) throws -> String {
             guard value.rangeOfCharacter(from: CharacterSet(charactersIn: "{}[]=<>`\\")) == nil else { throw LocalCleanupReason.unknownLanguage.error }
-            // The classifier can't judge under 24 letters. Such text is admitted by
-            // the known locale's script, like a dictionary hint, and refused only
-            // when no locale is known (Auto-detect). Letters, not words: Chinese and
-            // Japanese have no spaces, so a word count would skip the classifier.
+            // The classifier can't judge under 24 letters or under 4 words. Such
+            // text is admitted by the known locale's script, like a dictionary hint,
+            // and refused only when no locale is known (Auto-detect). Han, kana and
+            // Thai have no spaces, so their word count never sends them here.
             // ponytail: a short same-script phrase in another language passes; the
             // classifier still judges everything long enough to classify.
-            guard value.unicodeScalars.filter({ CharacterSet.letters.contains($0) }).count >= 24 else {
+            guard value.unicodeScalars.filter({ CharacterSet.letters.contains($0) }).count >= 24,
+                  value.split(whereSeparator: { $0.isWhitespace }).count >= 4 || LiteralReplacement.unspaced(value) else {
                 guard let locale = expected ?? short else { throw LocalCleanupReason.unknownLanguage.error }
                 try script(value, locale: locale)
                 return locale
