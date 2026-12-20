@@ -56,7 +56,8 @@ class SnippetCleanupTest {
         assertEquals(setOf("\$420", "21", "twenty one"), triggers("four hundred and twenty dollars for twenty one people"))
         assertEquals(setOf("sign off"), triggers("sign-off now"))
         assertEquals(emptySet<String>(), triggers("nothing here"))
-        assertEquals(listOf("one more"), TextRules.spokenSnippets("Please use cal twenty. One more time.", sn("one more" to "x")).map { it.trigger })
+        // Only the second sentence's fold has "1 more"; the whole transcript folds "twenty. One" to "21".
+        assertEquals(listOf("1 more"), TextRules.spokenSnippets("Please use cal twenty. One more time.", sn("1 more" to "x")).map { it.trigger })
     }
 
     @Test fun longTranscriptWithLongTriggerStaysFast() {
