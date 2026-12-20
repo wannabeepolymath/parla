@@ -1540,7 +1540,8 @@ extension AudioImportTests {
             (true, NSWorkspace.sessionDidResignActiveNotification), (true, NSWorkspace.willSleepNotification)]
         for event in names {
             let r = try ImportRig(), url = try r.file(), workspace = NotificationCenter(), distributed = NotificationCenter()
-            r.owner.observeLockAndSleep(workspace: workspace, distributed: distributed)
+            var also = 0 // main.swift cancels an open Voice Template form here
+            r.owner.observeLockAndSleep(workspace: workspace, distributed: distributed, also: { also += 1 })
             let center = event.workspace ? workspace : distributed
             await r.run(url); let token = try XCTUnwrap(r.owner.review?.entry.id)
             // Unrelated events and an ordinary Hub close/reopen keep it.
@@ -1549,7 +1550,7 @@ extension AudioImportTests {
             r.hub.audioImportPageActive = true; becomeKey(r)
             XCTAssertEqual(r.owner.review?.entry.id, token)
             center.post(name: event.name, object: nil); await settle()
-            XCTAssertNil(r.owner.review, event.name.rawValue)
+            XCTAssertNil(r.owner.review, event.name.rawValue); XCTAssertEqual(also, 1, event.name.rawValue)
             XCTAssertEqual(r.owner.message, "Import canceled because your Mac locked or went to sleep.")
             r.hub.selectAudioImport(url); XCTAssertNotNil(r.owner.source)
             center.post(name: event.name, object: nil); await settle(); XCTAssertNil(r.owner.source, event.name.rawValue)

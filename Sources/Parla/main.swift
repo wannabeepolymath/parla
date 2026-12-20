@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configureGuidedTemplates()
         MainActor.assumeIsolated { configureMeetingHub() }
         audioImport.savedImports = savedImports
-        audioImport.observeLockAndSleep()
+        audioImport.observeLockAndSleep(also: { [weak self] in self?.templates.cancel("Form canceled because your Mac locked or went to sleep.") })
         savedImports.enqueue = { [weak self] job, done in
             guard let self else { job.revoke(); job.operation.finish(); done(.failure(CancellationError())); return nil }
             let request = job.authority.configuration.request

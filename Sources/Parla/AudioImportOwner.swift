@@ -87,8 +87,9 @@ final class AudioImportOwner: ObservableObject {
     /// Screen lock, a switched-out user session and sleep close a retained transcript and chosen
     /// file in both owners, as a password field does. Public notifications; no entitlement.
     func observeLockAndSleep(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
-                             distributed: NotificationCenter = DistributedNotificationCenter.default()) {
-        let close: (Notification) -> Void = { [weak self] _ in self?.invalidate("Import canceled because your Mac locked or went to sleep.") }
+                             distributed: NotificationCenter = DistributedNotificationCenter.default(),
+                             also: @escaping () -> Void = {}) {
+        let close: (Notification) -> Void = { [weak self] _ in self?.invalidate("Import canceled because your Mac locked or went to sleep."); also() }
         privacyObservers = [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification].map {
             (workspace, workspace.addObserver(forName: $0, object: nil, queue: .main, using: close))
         } + [(distributed, distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: close))]
