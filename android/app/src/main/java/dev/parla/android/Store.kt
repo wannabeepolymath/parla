@@ -103,7 +103,7 @@ internal object LocalDataCodec {
             .put("snippets", JSONArray(data.snippets.map { JSONObject().put("id",it.id).put("trigger",it.trigger).put("expansion",it.expansion) }))
             .put("history", JSONArray(data.history.map { JSONObject().put("id",it.id).put("createdAt",it.createdAt).put("raw",it.raw).put("text",it.text).put("note",it.note).put("durationMs",it.durationMs).put("revision",it.revision).put("app",it.app).put("model",it.model).put("latencyMs",it.latencyMs).put("cleanupModel",it.cleanupModel).putOpt("inputTokens",it.inputTokens).putOpt("outputTokens",it.outputTokens) }))
             .put("replacements", JSONArray(data.replacements.map { JSONObject().put("source",it.source).put("replacement",it.replacement) }))
-            .put("presets", JSONArray(data.presets.map { JSONObject().put("id",it.id).put("name",it.name).put("kind",it.kind).put("instruction",it.instruction).put("targetLanguage",it.targetLanguage) }))
+            .put("presets", JSONArray(data.presets.map { JSONObject().put("id",it.id).put("name",it.name).put("kind",it.kind).put("instruction",it.instruction).put("targetLanguage",it.targetLanguage).putOpt("localPreserveSourceLanguage",true.takeIf { _ -> it.preserveSourceLanguage }) }))
             .put("profiles", JSONArray(data.profiles.map { JSONObject().put("id",it.id).put("name",it.name).put("target",it.target).put("enabled",it.enabled).put("cleanup",it.cleanup).put("style",it.style).put("language",it.language).put("localModel",it.localModel).put("cleanupModel",it.cleanupModel).put("vocabulary",JSONArray(it.vocabulary)) }))
             .toString()
     }
@@ -196,7 +196,7 @@ internal object LocalDataCodec {
         val snippets = objects(root,"snippets").map { Snippet(it.getString("id"),it.getString("trigger"),it.getString("expansion")) }
         val history = objects(root,"history").map { HistoryEntry(it.getString("id"),it.getLong("createdAt"),it.getString("raw"),it.getString("text"),it.optString("note"),it.optLong("durationMs"),it.optLong("revision"),it.optString("app"),it.optString("model"),it.optLong("latencyMs"),it.optString("cleanupModel"),tokens(it,"inputTokens"),tokens(it,"outputTokens")) }
         val rules = objects(root,"replacements").map { LiteralReplacement(it.getString("source"),it.getString("replacement")) }
-        val presets = objects(root,"presets").map { TransformPreset(it.getString("id"),it.getString("name"),it.getString("kind"),it.getString("instruction"),it.getString("targetLanguage")).also { p -> p.validate() } }
+        val presets = objects(root,"presets").map { TransformPreset(it.getString("id"),it.getString("name"),it.getString("kind"),it.getString("instruction"),it.getString("targetLanguage"),it.has("localPreserveSourceLanguage") && it.getBoolean("localPreserveSourceLanguage")).also { p -> p.validate() } }
         val profiles = objects(root,"profiles").map { AppProfile(it.getString("id"),it.getString("name"),it.getString("target"),it.getBoolean("enabled"),it.getString("cleanup"),it.getString("style"),it.getString("language"),it.getString("localModel"),it.getString("cleanupModel"),strings(it,"vocabulary")).also { p -> p.validate() } }
         require(history.map { it.id }.distinct().size == history.size && presets.map { it.id }.distinct().size == presets.size && profiles.map { it.id }.distinct().size == profiles.size)
         // Legacy text remains even if history was disabled. Disable is non-destructive.
