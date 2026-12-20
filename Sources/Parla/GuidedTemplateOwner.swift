@@ -43,6 +43,8 @@ final class GuidedTemplateOwner: ObservableObject {
     var operationPreparationRefusal: ((RecognitionRequest, PendingOperation, UUID?, UUID?) -> String?)?
     var discardedPreparationAuthority: ((RecognitionRequest, PendingOperation, UUID?, UUID?) -> String?)?
     var invalidatePriorAuthority: () -> Void = {}
+    /// Record after park: only queued shortcut starts. Other dictations' undo and recovery stay theirs.
+    var invalidateQueuedStarts: () -> Void = {}
     var suspend: () -> UUID = HotkeyMonitor.acquireSuspension
     var unsuspend: (UUID) -> Void = HotkeyMonitor.releaseSuspension
     var enqueue: Enqueue?
@@ -85,6 +87,7 @@ final class GuidedTemplateOwner: ObservableObject {
         guard !security(), draftReady(), allowed(), permission() else { notice("Save your settings, finish dictating, leave any password field and allow the microphone first."); return }
         do {
             let saved = try store.savedRetrySnapshot(), config = Configuration(saved)
+            if saved.recognitionEngine == .cloud { throw GuidedTemplateFailure("Voice Templates use a local speech engine. Choose Whisper, Apple Speech or Parakeet in General.") }
             if let reason = config.request.languageRefusal { throw GuidedTemplateFailure(reason.description) }
             guard saved.guidedTemplates.definitions.contains(definition), !config.request.selection.engine.blocksLocalOnlyWork else { throw GuidedTemplateFailure("Settings changed. Try again.") }
             if let reason = preparationRefusal(config.request) { throw GuidedTemplateFailure(reason) }
@@ -92,27 +95,60 @@ final class GuidedTemplateOwner: ObservableObject {
             let registration = PendingOperation(name: "Guided voice form")
             guard MainActor.assumeIsolated({ local.admit(registration) }) else { throw GuidedTemplateFailure("Parla is quitting.") }
             lifetime = registration; identity = state.id
-            guard let acquired = admission.acquire(.guidedTemplate) else { dispose(); throw GuidedTemplateFailure("Finish the other recording first.") }
-            lease = acquired; suspension = suspend()
-            do { try capture.reserve(session: state.id, lease: acquired) }
-            catch { dispose(); throw error }
+            do { try reserveRecorder(state.id, admission: admission, capture: capture) } catch { dispose(); throw error }
             configuration = config; frozenPreparation = preparationEpoch(); frozenSelection = selectionEpoch()
-            session = state; busy = true; barrierOwed = true
-            invalidatePriorAuthority()
-            let barrier = PendingOperation(name: "Guided form admission barrier")
-            message = "Getting ready…"
+            session = state
             cancelExpiry = schedule(1_200) { [weak self] in
                 guard self?.identity == state.id else { return }; self?.cancel("Form expired after 20 minutes.")
             }
-            enqueue(barrier, {}, { [weak self] in
-                await MainActor.run {
-                    guard let self, self.identity == state.id else { return }
-                    self.barrierOwed = false; self.busy = false
-                    if self.session == nil { self.dispose() }
-                    else if self.boundary() != nil { self.message = "Ready. Record each field." }
-                }
-            })
+            admitBehindQueue(state.id, enqueue: enqueue, invalidate: invalidatePriorAuthority) { [weak self] in self?.message = "Ready. Record each field." }
         } catch { notice(error.localizedDescription) }
+    }
+    /// Recorder lease, hotkey suspension and recorder reservation. Begin and Record-after-park share it.
+    private func reserveRecorder(_ id: UUID, admission: CaptureAdmission, capture: GuidedTemplateCapturing) throws {
+        guard let acquired = admission.acquire(.guidedTemplate) else { throw GuidedTemplateFailure("Finish the other recording first.") }
+        lease = acquired; suspension = suspend()
+        try capture.reserve(session: id, lease: acquired)
+    }
+    /// Runs `invalidate` (Begin: earlier dictation authority; Record after park: queued starts only),
+    /// then waits behind prior queue work before any capture.
+    private func admitBehindQueue(_ id: UUID, enqueue: Enqueue, invalidate: () -> Void, ready: @escaping () -> Void) {
+        busy = true; barrierOwed = true
+        invalidate()
+        message = "Getting ready…"
+        enqueue(PendingOperation(name: "Guided form admission barrier"), {}, { [weak self] in
+            await MainActor.run {
+                guard let self, self.identity == id else { return }
+                self.barrierOwed = false; self.busy = false
+                if self.session == nil { self.dispose() }
+                else if self.boundary() != nil { ready() }
+            }
+        })
+    }
+    /// Hub or app focus loss: drop any live take, give the recorder and the dictation shortcut back,
+    /// keep the form (answers, position, expiry). Record takes them back; Cancel/expiry still dispose.
+    func park() {
+        guard session != nil else { return } // a stopping form releases only after actual exit
+        guard !security() else { cancel("Form canceled because a password field was active."); return }
+        if recording { discardTake(); notice("Recording stopped. Record the field again.") }
+        releaseRecorder()
+    }
+    /// Screen lock, sleep or session switch: a parked form's answers go, as with Cancel. No-op otherwise.
+    func disposeParked(_ reason: String = "Form canceled.") { if session != nil, lease == nil { cancel(reason) } }
+    private func releaseRecorder() {
+        if let id = identity, let lease { capture?.release(session: id, lease: lease); admission?.release(lease) }
+        if let suspension { unsuspend(suspension) }
+        lease = nil; suspension = nil
+    }
+    private func resume(_ id: UUID) {
+        guard let admission, let capture, let enqueue else { return }
+        guard allowed() else { notice("Finish the other recording first."); return }
+        do { try reserveRecorder(id, admission: admission, capture: capture) }
+        catch { releaseRecorder(); notice(error.localizedDescription); return }
+        // Parking again before the barrier clears the lease, so this never records in the background.
+        admitBehindQueue(id, enqueue: enqueue, invalidate: invalidateQueuedStarts) { [weak self] in
+            if self?.lease != nil { self?.start() } else { self?.message = "Ready. Record each field." }
+        }
     }
     /// Security is checked before all other stale/configuration guards.
     @discardableResult func boundary() -> Settings? {
@@ -123,12 +159,15 @@ final class GuidedTemplateOwner: ObservableObject {
               let saved = try? store.savedRetrySnapshot(), !saved.recognitionConfigurationInvalid,
               Configuration(saved) == configuration,
               saved.guidedTemplates.definitions.contains(session.definition),
-              currentPreparationRefusal(configuration.request) == nil else {
+              holdsNoRecognition || currentPreparationRefusal(configuration.request) == nil else {
             cancel("Form canceled because settings changed."); return nil
         }
         guard draftReady() else { notice("Wait for your settings to save, then try again."); return nil }
         return saved
     }
+    /// Parked or waiting behind the queue: another operation's model use is contention, not a settings change.
+    /// The barrier re-checks preparation in full before any capture.
+    private var holdsNoRecognition: Bool { operation == nil && (lease == nil || barrierOwed) }
     private func isDiscarded(_ attempt: PendingOperation) -> Bool {
         discardedTake?.operation === attempt && session?.take == discardedTake?.take
     }
@@ -161,7 +200,8 @@ final class GuidedTemplateOwner: ObservableObject {
     }
     func start() {
         guard !busy, !recording, boundary() != nil, permission(), var state = session,
-              let lease, let capture, let configuration else { return }
+              let capture, let configuration else { return }
+        guard let lease else { resume(state.id); return } // parked
         do {
             let take = try state.start(now: clock()); session = state
             try capture.start(session: state.id, capture: take.capture, lease: lease, inputUID: configuration.inputUID)
@@ -268,11 +308,10 @@ final class GuidedTemplateOwner: ObservableObject {
     private var recordingCapture: UUID?
     private func dispose() {
         guard !barrierOwed, operation == nil, !recording else { return }
-        if let id = identity, let lease { capture?.release(session: id, lease: lease); admission?.release(lease) }
-        if let suspension { unsuspend(suspension) }
+        releaseRecorder()
         if let lifetime { lifetime.finish(); MainActor.assumeIsolated { local?.exited(lifetime) } }
         cancelExpiry?(); cancelExpiry = nil; cancelTakeLimit?(); cancelTakeLimit = nil
-        lease = nil; suspension = nil; lifetime = nil; identity = nil; configuration = nil
+        lifetime = nil; identity = nil; configuration = nil
         frozenPreparation = nil; frozenSelection = nil; recordingCapture = nil; discardedTake = nil; session = nil; busy = false; route = MicrophoneRoute()
     }
 }

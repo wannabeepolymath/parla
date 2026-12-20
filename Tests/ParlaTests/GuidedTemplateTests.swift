@@ -320,6 +320,28 @@ final class GuidedTemplateConnectedTests: XCTestCase {
         r.history.delete(sealed.id); r.hub.saveCompletedTemplate(); XCTAssertTrue(r.history.entries.isEmpty)
         try await r.close()
     }
+    @MainActor func testSaveToHistoryIsBlockedWithAReasonOnlyWhileHistoryIsOff() async throws {
+        let r = try GuidedRig(); await r.begin(); await r.take(); r.owner.accept(); try r.approve()
+        XCTAssertNil(r.hub.templateSaveBlocked)
+        r.hub.loading = true; r.hub.settings.historyEnabled = false; XCTAssertEqual(r.hub.templateSaveBlocked, "History is off")
+        r.hub.settings.historyEnabled = true; r.hub.loading = false; r.hub.saveCompletedTemplate()
+        XCTAssertTrue(r.owner.session!.saved); XCTAssertEqual(r.owner.message, "Saved to history.")
+        try await r.close()
+    }
+    @MainActor func testCloudEngineRefusesBeginWithLocalEngineReasonAndLocalEngineStarts() async throws {
+        for consented in [false, true] {
+            let r = try GuidedRig(), original = try r.store.savedRetrySnapshot()
+            var cloud = original; cloud.recognitionEngine = .cloud; cloud.language = "en"
+            if consented { cloud.cloudTranscription.consentedHost = CloudTranscriptionSettings.host(cloud.cloudTranscription.baseURL) }
+            r.memory.settings = try JSONEncoder().encode(cloud)
+            await r.begin()
+            XCTAssertEqual(r.owner.message, "Voice Templates use a local speech engine. Choose Whisper, Apple Speech or Parakeet in General.")
+            XCTAssertNil(r.owner.session); XCTAssertEqual(r.queued, 0); XCTAssertEqual(r.engine.starts, 0)
+            r.memory.settings = try JSONEncoder().encode(original)
+            await r.begin(); XCTAssertTrue(r.owner.ownsSession); XCTAssertEqual(r.owner.message, "Ready. Record each field.")
+            try await r.close()
+        }
+    }
     @MainActor func testT03NarrowEditorSavePreservesUnrelatedPendingDraftBaseAndCallback() async throws {
         let r = try GuidedRig(); let base = r.hub.settingsBase, bytes = r.memory.settings
         r.hub.settings.showHudAlways.toggle(); XCTAssertTrue(r.hub.hasPendingSettingsSave)
@@ -730,5 +752,32 @@ extension GuidedTemplateConnectedTests {
         r.hub.editTemplate(nil); r.hub.templateEditor?.name = "Second draft"
         r.hub.leaveTemplates(); XCTAssertNil(r.hub.templateEditor)
         try await r.close()
+    }
+}
+
+extension GuidedTemplateConnectedTests {
+    /// Review item S3: Record after returning keeps what another app's dictation left to recover.
+    @MainActor func testRecordAfterParkKeepsOtherDictationsOriginalAndResult() async throws {
+        let r = try GuidedRig(fields:["title","steps"]), h = try GuidedOrdinaryControl(r)
+        r.owner.invalidateQueuedStarts = {h.host.inputAuthority.invalidateQueuedMouseStarts()}
+        await r.begin(); XCTAssertEqual(r.invalidations,1)
+        await r.take("first answer"); r.owner.accept(); r.owner.park()
+        // An automation result and an ordinary dictation made elsewhere while the form is parked.
+        let automation = try await h.runtime.broker.startOrJoin().get(); r.engine.feed()
+        _ = try await h.runtime.broker.stop(sessionID:automation.sessionID).get(); await r.chain?.value
+        r.native.outputs = [.init(status:0,segments:["native original"])]
+        XCTAssertTrue(h.start()); r.engine.feed(); h.send(.stopRequested); await r.chain?.value
+        XCTAssertGreaterThan(h.insertions,0); let token = try XCTUnwrap(h.originals.refresh().token)
+        XCTAssertNotNil(h.runtime.results.read())
+        await withCheckedContinuation {c in DispatchQueue.main.async {c.resume()}}
+        let mouse = h.host.inputAuthority.snapshot.epoch
+        r.owner.start(); await r.chain?.value; XCTAssertTrue(r.owner.recording)
+        XCTAssertEqual(r.invalidations,1,"Record after returning is not a new Begin.")
+        XCTAssertEqual(h.originals.refresh().token,token); XCTAssertTrue(h.originals.copyOriginal(token:token))
+        XCTAssertNotNil(h.runtime.results.read())
+        XCTAssertNotEqual(h.host.inputAuthority.snapshot.epoch,mouse,"A queued mouse start still cannot begin after Record.")
+        await r.take("second answer"); r.owner.accept(); try r.approve()
+        XCTAssertEqual(r.owner.session?.completion?.body,"Title: first answer\r\nSteps: second answer")
+        h.runtime.broker.quit(); try await r.close()
     }
 }

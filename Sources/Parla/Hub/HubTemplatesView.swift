@@ -108,9 +108,12 @@ struct HubTemplatesView: View {
                         bodyText(completion.body)
                         HStack(spacing: 8) {
                             Spacer()
+                            if !state.saved, let reason = model.templateSaveBlocked {
+                                Text(reason).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                            }
                             Button("Copy") { model.copyTemplate() }.buttonStyle(HubButtonStyle())
                             Button(state.saved ? "Saved" : "Save to History") { model.saveCompletedTemplate() }
-                                .buttonStyle(HubButtonStyle()).disabled(state.saved)
+                                .buttonStyle(HubButtonStyle()).disabled(state.saved || model.templateSaveBlocked != nil)
                             Button("Done") { owner.cancel() }.buttonStyle(HubButtonStyle(kind: .primary))
                         }
                     } else if let preview = state.preview {
@@ -284,7 +287,7 @@ struct HubTemplatesView: View {
         })
     }
 
-    /// A question that's cleared (or has no letters yet) keeps its last key, so the
+    /// A question that's cleared (or has no Latin letters) keeps its last key, so the
     /// rename resumes once a new question is typed and `{{}}` never appears.
     static func renamingField(_ editor: GuidedTemplateDefinition, at index: Int, to label: String) -> GuidedTemplateDefinition {
         guard editor.fields.indices.contains(index) else { return editor }
@@ -293,15 +296,33 @@ struct HubTemplatesView: View {
         let others = Set(editor.fields.enumerated().filter { $0.offset != index }.map(\.element.key))
         let previous = derivedKey(field.label, avoiding: others)
         let inStep = field.key.isEmpty || previous.isEmpty || field.key == previous
-        let key = derivedKey(label, avoiding: others)
+        var key = derivedKey(label, avoiding: others)
+        // A question with no Latin letters or digits (Hindi, Japanese…) still needs a marker: field1, field2…
+        if key.isEmpty, field.key.isEmpty, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            key = (1...).lazy.map { "field\($0)" }.first { !others.contains($0) }!
+        }
         if inStep, !key.isEmpty, key != field.key {
             if !field.key.isEmpty {
-                editor.body = editor.body.replacingOccurrences(of: "{{\(field.key)}}", with: "{{\(key)}}")
+                editor.body = renamingPlaceholder(editor.body, from: field.key, to: key)
             }
             editor.fields[index].key = key
         }
         editor.fields[index].label = label
         return editor
+    }
+
+    /// Rewrites real `{{old}}` placeholders only. `{{{{` and `}}}}` escapes are copied first, in the
+    /// same byte order GuidedTemplateProgram scans, so escaped literal markers stay byte-identical.
+    static func renamingPlaceholder(_ body: String, from old: String, to new: String) -> String {
+        let bytes = Array(body.utf8), target = Array("{{\(old)}}".utf8)
+        var output: [UInt8] = [], index = 0
+        while index < bytes.count {
+            let rest = bytes[index...]
+            if rest.starts(with: "{{{{".utf8) || rest.starts(with: "}}}}".utf8) { output += rest.prefix(4); index += 4 }
+            else if rest.starts(with: target) { output += "{{\(new)}}".utf8; index += target.count }
+            else { output.append(bytes[index]); index += 1 }
+        }
+        return String(decoding: output, as: UTF8.self)
     }
 
     /// "Steps to reproduce" → "steps_to_reproduce": lowercase letters, digits and _,

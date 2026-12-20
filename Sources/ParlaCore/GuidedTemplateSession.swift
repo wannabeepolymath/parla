@@ -65,6 +65,7 @@ public struct GuidedTemplateSession: Sendable {
     public mutating func discardCandidate() { guard take == nil, completion == nil else { return }; candidate = nil; preview = nil }
     public mutating func review() throws {
         guard take == nil, completion == nil, allAnswered else { throw GuidedTemplateFailure("Accept or skip every field first.") }
+        guard candidate == nil else { throw GuidedTemplateFailure("Accept or discard the new recording first.") }
         let values = accepted.mapValues { value in if case .accepted(let text) = value { return text }; return "" }
         preview = Preview(id: UUID(), body: try program.render(values))
     }

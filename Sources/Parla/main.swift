@@ -174,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.canceledCaptureUndo.invalidate(); self.clearDictationRecovery(); self.physicalInput.invalidateQueuedMouseStarts()
             MainActor.assumeIsolated { self.invocation.clearResult() }
         }
+        templates.invalidateQueuedStarts = { [weak self] in self?.physicalInput.invalidateQueuedMouseStarts() }
         templates.enqueue = { [weak self] operation, work, finished in
             guard let self else { operation.revoke(); operation.finish(); Task { await finished() }; return }
             self.processTask = PendingOperationQueue.enqueue(previous: self.processTask, operation: operation, completes: true, work: work, finished: finished)
@@ -786,7 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return canceledCaptureTermination.request()
     }
 
-    func applicationDidResignActive(_ notification: Notification) { templates.cancel("Form canceled."); activeMicrophoneTest?.lifecycle(.resign); scratchpad.focusLost() }
+    func applicationDidResignActive(_ notification: Notification) { templates.park(); activeMicrophoneTest?.lifecycle(.resign); scratchpad.focusLost() }
 
     func applicationWillTerminate(_ notification: Notification) {
         templates.cancel("Form canceled.")

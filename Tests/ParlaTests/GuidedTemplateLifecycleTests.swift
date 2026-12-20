@@ -170,7 +170,12 @@ final class GuidedTemplateLifecycleTests: XCTestCase {
             await r.begin(); r.owner.start(); r.engine.feed()
             switch action {
             case 0: window.windowWillClose(Notification(name:NSWindow.willCloseNotification))
-            case 1: window.windowDidResignKey(Notification(name:NSWindow.didResignKeyNotification))
+            case 1:
+                // Focus loss parks the form: the take is dropped and the recorder freed, the form stays.
+                window.windowDidResignKey(Notification(name:NSWindow.didResignKeyNotification))
+                XCTAssertNotNil(r.owner.session); XCTAssertNil(r.owner.session?.take)
+                XCTAssertFalse(r.engine.isRunning); XCTAssertTrue(r.admission.isAvailable)
+                r.owner.cancel()
             case 2: r.hub.requestedPage = .general; r.hub.requestedPage = nil
             case 3: r.hub.editTemplate(r.hub.selectedTemplateID); r.hub.cancelTemplateEditor()
             default: r.hub.leaveTemplates()
@@ -1435,5 +1440,196 @@ extension GuidedTemplateLifecycleTests {
         XCTAssertTrue(r.memory.copies.isEmpty); XCTAssertTrue(r.history.entries.isEmpty)
         if revoke == 1 { XCTAssertNotEqual(s.core.admissionEpoch, epoch) }
         try await s.close()
+    }
+}
+
+/// Records which hotkey suspensions the form holds, without touching the global monitor.
+private final class GuidedSuspensions {
+    var held: Set<UUID> = []
+    init(_ owner: GuidedTemplateOwner) {
+        owner.suspend = { [unowned self] in let id = UUID(); held.insert(id); return id }
+        owner.unsuspend = { [unowned self] in held.remove($0) }
+    }
+}
+
+/// Focus loss parks the form: answers stay, the recorder and the dictation shortcut go back.
+final class GuidedTemplateParkTests: XCTestCase {
+    @MainActor func testResignKeyParksFormKeepsAnswersAndFreesRecorderUntilRecord() async throws {
+        let r = try GuidedRig(fields:["title","steps"]), s = GuidedSuspensions(r.owner), window = HubWindowController(model:r.hub)
+        await r.begin(); await r.take("first answer"); r.owner.accept(); XCTAssertEqual(s.held.count,1)
+        r.owner.start(); r.engine.feed(); XCTAssertTrue(r.owner.recording)
+        window.windowDidResignKey(Notification(name:NSWindow.didResignKeyNotification))
+        let state = try XCTUnwrap(r.owner.session)
+        XCTAssertEqual(state.index,1); XCTAssertEqual(state.accepted.count,1); XCTAssertNil(state.take); XCTAssertNil(state.candidate)
+        XCTAssertTrue(r.owner.ownsSession); XCTAssertFalse(r.owner.recording); XCTAssertFalse(r.engine.isRunning)
+        XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        let meeting = try XCTUnwrap(r.admission.acquire(.meeting)); r.admission.release(meeting)
+        // Record after return takes the recorder and the shortcut back; the form finishes as usual.
+        r.owner.start(); await r.chain?.value
+        XCTAssertTrue(r.owner.recording); XCTAssertFalse(r.admission.isAvailable); XCTAssertEqual(s.held.count,1)
+        await r.take("second answer"); XCTAssertEqual(r.owner.session?.candidate,"second answer")
+        r.owner.accept(); try r.approve()
+        XCTAssertEqual(r.owner.session?.completion?.body,"Title: first answer\r\nSteps: second answer")
+        try await r.close(); XCTAssertTrue(s.held.isEmpty)
+    }
+    @MainActor func testResignActiveParksAndRecordRefusesWhileAnotherRecordingHoldsRecorder() async throws {
+        let r = try GuidedRig(fields:["title","steps"]), s = GuidedSuspensions(r.owner)
+        await r.begin(); await r.take("kept candidate")
+        r.owner.park() // AppDelegate.applicationDidResignActive
+        XCTAssertEqual(r.owner.session?.candidate,"kept candidate"); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        let dictation = try XCTUnwrap(r.admission.acquire(.dictation)), starts = r.engine.starts
+        r.owner.start(); await r.chain?.value
+        XCTAssertEqual(r.owner.message,"Finish the other recording first."); XCTAssertEqual(r.engine.starts,starts)
+        XCTAssertEqual(r.owner.session?.candidate,"kept candidate"); XCTAssertTrue(r.admission.owns(dictation)); XCTAssertTrue(s.held.isEmpty)
+        r.admission.release(dictation); r.allowed = false
+        r.owner.start(); await r.chain?.value
+        XCTAssertEqual(r.owner.message,"Finish the other recording first."); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        r.allowed = true; r.owner.accept() // answers move on without the recorder
+        XCTAssertEqual(r.owner.session?.index,1); XCTAssertTrue(r.admission.isAvailable)
+        r.owner.start(); await r.chain?.value; XCTAssertTrue(r.owner.recording); XCTAssertEqual(s.held.count,1)
+        try await r.close(); XCTAssertTrue(s.held.isEmpty)
+    }
+    @MainActor func testParkDuringTranscriptionFreesRecorderAndStillShowsTheText() async throws {
+        let r = try GuidedRig(), s = GuidedSuspensions(r.owner)
+        await r.begin(); r.native.outputs = [.init(status:0,segments:["late text"])]
+        r.owner.start(); r.engine.feed(); r.owner.stop(); XCTAssertTrue(r.owner.busy)
+        r.owner.park(); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        await r.chain?.value
+        XCTAssertEqual(r.owner.session?.candidate,"late text"); XCTAssertFalse(r.owner.busy)
+        // Leaving again while Record is still getting ready never records in the background.
+        r.owner.start(); r.owner.park(); await r.chain?.value
+        XCTAssertFalse(r.owner.recording); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        XCTAssertEqual(r.owner.message,"Ready. Record each field.")
+        // A canceled form that is still stopping keeps the recorder until its work actually exits.
+        r.native.outputs = [.init(status:0,segments:["again"])]
+        r.owner.start(); await r.chain?.value; r.engine.feed(); r.owner.stop(); r.owner.cancel(); r.owner.park()
+        XCTAssertTrue(r.owner.ownsSession); XCTAssertFalse(r.admission.isAvailable); XCTAssertEqual(s.held.count,1)
+        await r.chain?.value; XCTAssertTrue(r.owner.readyForRestart); XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        try await r.close()
+    }
+    @MainActor func testCancelAndExpiryDisposeParkedAndActiveFormsAlike() async throws {
+        for parked in [true,false] { for expire in [true,false] {
+            let r = try GuidedRig(fields:["title","steps"]), s = GuidedSuspensions(r.owner)
+            await r.begin(); await r.take(); r.owner.accept()
+            if parked { r.owner.park() }
+            if expire { r.clock.advance(1_200) } else { r.owner.cancel() }
+            XCTAssertNil(r.owner.session); XCTAssertFalse(r.owner.ownsSession); XCTAssertTrue(r.owner.readyForRestart)
+            XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+            XCTAssertEqual(r.owner.message,expire ? "Form expired after 20 minutes." : "Form canceled.")
+            r.owner.start(); await r.chain?.value; XCTAssertNil(r.owner.session); XCTAssertTrue(s.held.isEmpty)
+            try await r.close()
+        } }
+    }
+}
+
+/// Review items S1/S2: a parked form against another dictation's model load and a password field.
+extension GuidedTemplateParkTests {
+    @MainActor func testParkedFormSurvivesAnotherDictationsModelLoadAndRecordWaitsForIt() async throws {
+        for duringTranscription in [false, true] {
+            let s = try GuidedSafeStartRig(fields: ["title", "steps"]), r = s.r
+            await r.begin(); await r.take("first answer"); r.owner.accept()
+            let form = try XCTUnwrap(r.owner.session?.id)
+            if duringTranscription { r.native.outputs = [.init(status: 0, segments: ["late answer"])]; r.owner.start(); r.engine.feed(); r.owner.stop() }
+            r.owner.park()
+            // A real ordinary acquisition queued behind the form; its Safe Start model load is held open.
+            let mayEnter = RecognitionTestLatch(), entered = expectation(description: "other dictation's model load held")
+            let leave = DispatchSemaphore(value: 0), other = PendingOperation(name: "ordinary dictation")
+            defer { mayEnter.signal(); leave.signal() }
+            let request = s.request, selection = r.selection, epoch = s.core.admissionEpoch, factory = try XCTUnwrap(r.factoryProvider)()
+            var otherFactory = factory
+            otherFactory.guardedNative = { path, compute, permit in
+                try permit.nativeEntry { entered.fulfill(); leave.wait(); return try factory.native(path, compute) }
+            }
+            r.chain = PendingOperationQueue.enqueue(previous: r.chain, operation: other, completes: true, work: {
+                await mayEnter.wait()
+                do { _ = try await RecognitionAcquisition.acquire(request: request, resident: nil, factory: otherFactory,
+                    operation: other, selectionEpoch: selection, preparationEpoch: epoch) }
+                catch { XCTFail("Other dictation unexpectedly failed: \(error)") }
+            })
+            mayEnter.signal(); await fulfillment(of: [entered], timeout: 3)
+            await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+            s.refresh(); XCTAssertEqual(s.core.cachedRefusal(for: s.request.selection), .busy)
+            XCTAssertEqual(r.owner.session?.id, form, "Another dictation's model load must not cancel a parked form.")
+            XCTAssertEqual(r.owner.session?.accepted.count, 1)
+            if duringTranscription { XCTAssertEqual(r.owner.session?.candidate, "late answer") }
+            // Record queues behind the other dictation instead of failing the form on its model load.
+            let starts = r.engine.starts; r.owner.start()
+            XCTAssertEqual(r.owner.message, "Getting ready…"); XCTAssertEqual(r.engine.starts, starts); XCTAssertFalse(r.owner.recording)
+            r.owner.preparationChanged(); XCTAssertEqual(r.owner.session?.id, form)
+            leave.signal(); await r.chain?.value
+            await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+            XCTAssertTrue(other.hasExited); XCTAssertFalse(s.core.hasActiveEntry)
+            XCTAssertTrue(r.owner.recording); XCTAssertEqual(r.engine.starts, starts + 1)
+            await r.take("second answer"); r.owner.accept(); try r.approve()
+            XCTAssertEqual(r.owner.session?.completion?.body, "Title: first answer\r\nSteps: second answer")
+            try await s.close()
+        }
+    }
+    @MainActor func testParkedFormOutlastsContentionAndStillCancelsOnRealChanges() async throws {
+        let busy = PreparationRefusal.busy.description, changed = "Form canceled because settings changed."
+        let r = try GuidedRig(fields: ["title", "steps"])
+        await r.begin(); await r.take("first answer"); r.owner.accept(); r.owner.park()
+        r.refusal = busy; r.owner.preparationChanged(); r.owner.observeSaved(); XCTAssertEqual(r.owner.session?.accepted.count, 1)
+        r.refusal = nil; r.owner.start(); await r.chain?.value; XCTAssertTrue(r.owner.recording)
+        // Holding the recorder, the same refusal still ends the form as before.
+        r.refusal = busy; r.owner.preparationChanged(); XCTAssertNil(r.owner.session); XCTAssertEqual(r.owner.message, changed)
+        r.refusal = nil; try await r.close()
+        for change in 0..<4 {
+            let r = try GuidedRig(fields: ["title", "steps"])
+            await r.begin(); await r.take(); r.owner.accept(); r.owner.park()
+            var saved = try r.store.savedRetrySnapshot()
+            switch change {
+            case 0: r.preparation = UUID(); r.owner.preparationChanged() // model/engine preparation replaced
+            case 1: saved.guidedTemplates.definitions[0].body += "\r\nEdited"; r.memory.settings = try JSONEncoder().encode(saved); r.owner.observeSaved()
+            case 2: saved.guidedTemplates.definitions = []; r.memory.settings = try JSONEncoder().encode(saved); r.owner.observeSaved()
+            default: saved.language = "en"; r.memory.settings = try JSONEncoder().encode(saved); r.owner.observeSaved()
+            }
+            XCTAssertNil(r.owner.session, "change \(change)"); XCTAssertEqual(r.owner.message, changed)
+            XCTAssertTrue(r.owner.readyForRestart); XCTAssertTrue(r.admission.isAvailable)
+            try await r.close()
+        }
+        // A refusal that outlives the contention is checked in full once Record gets past the queue.
+        let p = try GuidedRig(fields: ["title", "steps"])
+        await p.begin(); await p.take(); p.owner.accept(); p.owner.park()
+        p.refusal = PreparationRefusal.consentRequired.description; p.owner.preparationChanged(); XCTAssertNotNil(p.owner.session)
+        let starts = p.engine.starts; p.owner.start(); await p.chain?.value
+        XCTAssertNil(p.owner.session); XCTAssertEqual(p.owner.message, changed); XCTAssertEqual(p.engine.starts, starts)
+        XCTAssertTrue(p.admission.isAvailable); p.refusal = nil; try await p.close()
+        // The form's own transcription still in flight keeps the full check while parked.
+        let q = try GuidedRig()
+        await q.begin(); q.native.outputs = [.init(status: 0, segments: ["late text"])]
+        q.owner.start(); q.engine.feed(); q.owner.stop(); q.owner.park()
+        q.refusal = PreparationRefusal.revoked.description; q.owner.preparationChanged()
+        XCTAssertNil(q.owner.session); XCTAssertEqual(q.owner.message, changed); await q.chain?.value
+        XCTAssertNil(q.owner.session); XCTAssertTrue(q.owner.readyForRestart); q.refusal = nil; try await q.close()
+    }
+    @MainActor func testParkIntoPasswordFieldCancelsTheForm() async throws {
+        for recording in [false, true] {
+            let r = try GuidedRig(fields: ["title", "steps"]), s = GuidedSuspensions(r.owner)
+            await r.begin(); await r.take("first answer"); r.owner.accept()
+            if recording { r.owner.start(); r.engine.feed() }
+            r.secure = true; r.owner.park()
+            XCTAssertNil(r.owner.session); XCTAssertEqual(r.owner.message, "Form canceled because a password field was active.")
+            XCTAssertFalse(r.owner.recording); XCTAssertFalse(r.engine.isRunning); XCTAssertTrue(r.owner.readyForRestart)
+            XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+            r.secure = false; try await r.close()
+        }
+    }
+    @MainActor func testDisposeParkedClearsOnlyAParkedForm() async throws {
+        let r = try GuidedRig(fields: ["title", "steps"]), s = GuidedSuspensions(r.owner)
+        r.owner.disposeParked(); XCTAssertNil(r.owner.message) // nothing open
+        await r.begin(); await r.take("first answer"); r.owner.accept()
+        r.owner.disposeParked(); XCTAssertEqual(r.owner.session?.accepted.count, 1); XCTAssertEqual(s.held.count, 1) // open, not parked
+        r.owner.park(); r.owner.disposeParked()
+        XCTAssertNil(r.owner.session); XCTAssertEqual(r.owner.message, "Form canceled."); XCTAssertTrue(r.owner.readyForRestart)
+        XCTAssertTrue(r.admission.isAvailable); XCTAssertTrue(s.held.isEmpty)
+        try await r.close()
+        // Parked while its last answer is still transcribing: the text never lands.
+        let t = try GuidedRig()
+        await t.begin(); t.native.outputs = [.init(status: 0, segments: ["late text"])]
+        t.owner.start(); t.engine.feed(); t.owner.stop(); t.owner.park(); t.owner.disposeParked()
+        XCTAssertNil(t.owner.session); await t.chain?.value
+        XCTAssertNil(t.owner.session); XCTAssertTrue(t.owner.readyForRestart); XCTAssertTrue(t.admission.isAvailable)
+        try await t.close()
     }
 }

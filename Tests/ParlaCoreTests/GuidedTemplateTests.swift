@@ -92,6 +92,24 @@ final class GuidedTemplateCoreTests: XCTestCase {
         XCTAssertThrowsError(try required.start(now: 11))
         XCTAssertTrue(required.isExpired(now: 1210)); XCTAssertFalse(required.isExpired(now: 1209.999))
     }
+    func testReviewRefusesWhileARetakeOfAnAcceptedFieldIsUnaccepted() throws {
+        let d = definition(body: "Title: {{title}}")
+        var state = try GuidedTemplateSession(definition: d, now: 10)
+        let first = try state.start(now: 10); state.settle(first, text: "kept answer"); try state.accept()
+        let retake = try state.start(now: 11); state.settle(retake, text: "pending retake")
+        XCTAssertThrowsError(try state.review()) { XCTAssertEqual($0.localizedDescription, "Accept or discard the new recording first.") }
+        XCTAssertNil(state.preview); XCTAssertEqual(state.candidate, "pending retake")
+        XCTAssertEqual(state.accepted[d.fields[0].id], .accepted("kept answer"))
+        state.discardCandidate(); try state.review()
+        XCTAssertEqual(state.preview?.body, "Title: kept answer")
+    }
+    func testReviewAfterAcceptingEveryFieldIsUnchanged() throws {
+        var state = try GuidedTemplateSession(definition: definition(body: "Title: {{title}}"), now: 10)
+        let take = try state.start(now: 10); state.settle(take, text: "Crash on launch"); try state.accept()
+        try state.review(); XCTAssertEqual(state.preview?.body, "Title: Crash on launch")
+        let retake = try state.start(now: 11); state.settle(retake, text: "Crash on wake"); try state.accept()
+        try state.review(); XCTAssertEqual(state.preview?.body, "Title: Crash on wake")
+    }
     func testT02NarrowRevisionCRUDAndFullWriterPreserveFreshDefinitionsWithoutCredentials() throws {
         let backend = FakeCredentialBackend()
         var initial = Settings(); initial.cleanup.provider = "apple-intelligence"
