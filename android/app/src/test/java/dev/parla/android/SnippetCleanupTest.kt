@@ -23,6 +23,11 @@ class SnippetCleanupTest {
             Triple("please add my address, thanks", "My address.", "please add <A>, thanks"),
             Triple("add my sig", "sig", "add my <A>"),
             Triple("print sig_value now", "sig", "print sig_value now"),
+            Triple("asig now", "sig", "asig now"),
+            // The early first-differing-character reject never skips a composed, decomposed or compatibility spelling.
+            Triple("pay the Cafe\u0301 now", "café", "pay the <A> now"),
+            Triple("pay the café now", "cafe\u0301", "pay the <A> now"),
+            Triple("ship 5 \u212Ag today", "5 kg", "ship <A> today"),
             Triple("take the second one", "two", "take the second one"),
             Triple("take two of these", "two", "take <A> of these"),
             Triple("It was twenty. One more.", "twenty one", "It was twenty. One more."),
@@ -68,6 +73,19 @@ class SnippetCleanupTest {
         TextRules.replace(text, emptyList(), sn(trigger to "X"))
         TextRules.spokenSnippets(text, sn(trigger to "X"))
         assertTrue(System.nanoTime() - start < 1_000_000_000L)
+    }
+
+    @Test fun manyUnusedLongTriggersStayFast() {
+        val words = listOf("please", "send", "the", "quarterly", "report", "to", "my", "address", "before", "friday")
+        val text = (0 until 4600).joinToString(" ") { words[(it * 7) % words.size] }.take(32_000)
+        // Unused triggers that share the transcript's words and first letters; 250 of about 50 characters.
+        val unused = (0 until 250).map { n -> Snippet(trigger = "please send the quarterly report to my office $n", expansion = "x") }
+        val start = System.nanoTime()
+        assertEquals(text, TextRules.replace(text, emptyList(), unused))
+        assertTrue(TextRules.spokenSnippets(text, unused).isEmpty())
+        val ms = (System.nanoTime() - start) / 1_000_000
+        // About 1.5 s before the first-differing-character reject, about 0.3 s after (cold JVM, M-series Mac).
+        assertTrue("$ms ms", ms < 750)
     }
 
     @Test fun providerFailureExpandsLocallyAndKeepsTheOriginalPreservedMessage() = runBlocking {

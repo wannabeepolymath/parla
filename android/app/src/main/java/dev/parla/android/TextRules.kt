@@ -58,7 +58,10 @@ object TextRules {
      * One pass. [snippets] expand in the same pass, so replacements never touch an expansion. Unlike replacements
      * they ignore case and a trailing `.,!?;:`, and a Han, kana or Thai edge needs no word boundary.
      */
-    fun replace(text: String, rules: List<LiteralReplacement>, snippets: List<Snippet> = emptyList()): String {
+    fun replace(text: String, rules: List<LiteralReplacement>, snippets: List<Snippet> = emptyList()) =
+        replace(text, graphemes.findAll(text).map { it.value }.toList(), rules, snippets)
+    /** [characters] are [text]'s graphemes, split once by a caller that scans the same text repeatedly. */
+    private fun replace(text: String, characters: List<String>, rules: List<LiteralReplacement>, snippets: List<Snippet>): String {
         class Rule(val source: String, val replacement: String, val snippet: Boolean) {
             val parts = graphemes.findAll(source).map { it.value }.toList()
             val key = if (snippet) fold(source) else source.canonical()
@@ -67,21 +70,31 @@ object TextRules {
         // Stable sort: equal lengths keep snippets first, then rule order (Mac LiteralReplacement.write).
         val sorted = (triggers + rules.map { Rule(it.source, it.replacement, false) }).filter { it.source.isNotEmpty() }.sortedByDescending { it.parts.size }
         fun bounded(edge: String, snippet: Boolean) = word(edge) && !(snippet && unspaced(edge))
-        val characters = graphemes.findAll(text).toList()
-        val out = StringBuilder(); var i = 0
+        // Mac scanner: stop at the first differing character. A grapheme that is one ASCII character is its own NFC and
+        // fold, so it can be compared alone; anything else falls through to the full comparison below.
+        // ponytail: only ASCII rejects early; non-ASCII text still folds the whole span. Extend if such lists grow large.
+        fun differs(r: Rule, i: Int): Boolean {
+            for (j in 0 until minOf(r.parts.size, r.key.length)) {
+                val g = characters[i + j]
+                if (g.length != 1 || g[0] >= '\u0080' || r.key[j] >= '\u0080') return false
+                if ((if (r.snippet) g[0].lowercaseChar() else g[0]) != r.key[j]) return true
+            }
+            return false
+        }
+        val out = StringBuilder(); var i = 0; var start = 0
         while (i < characters.size) {
-            val start = characters[i].range.first
             val match = sorted.firstOrNull { r ->
                 val n = r.parts.size
-                if (i + n > characters.size) false else {
-                    val span = text.substring(start, characters[i + n - 1].range.last + 1)
+                if (i + n > characters.size || differs(r, i)) false else {
+                    val span = text.substring(start, start + (i until i + n).sumOf { characters[it].length })
                     (if (r.snippet) fold(span) else span.canonical()) == r.key &&
-                        (!bounded(r.parts.first(), r.snippet) || i == 0 || !word(characters[i-1].value)) &&
-                        (!bounded(r.parts.last(), r.snippet) || i+n == characters.size || !word(characters[i+n].value))
+                        (!bounded(r.parts.first(), r.snippet) || i == 0 || !word(characters[i-1])) &&
+                        (!bounded(r.parts.last(), r.snippet) || i+n == characters.size || !word(characters[i+n]))
                 }
             }
-            if (match != null) { out.append(match.replacement); i += match.parts.size }
-            else { out.append(characters[i].value); i++ }
+            val n = match?.parts?.size ?: 1
+            out.append(match?.replacement ?: characters[i])
+            repeat(n) { start += characters[i++].length }
         }
         return out.toString()
     }
@@ -92,9 +105,10 @@ object TextRules {
     // ponytail: one scan per snippet, O(snippets x transcript); index the folded words if snippet lists grow huge.
     fun spokenSnippets(transcript: String, snippets: List<Snippet>): List<Snippet> {
         val folded = (listOf(transcript) + transcript.split(Regex("[.!?\\n。！？]"))).map { " " + WER.normalize(it) + " " }
+        val characters = graphemes.findAll(transcript).map { it.value }.toList()
         return snippets.filter { sn ->
             val key = WER.normalize(sn.trigger)
-            replace(transcript, emptyList(), listOf(sn.copy(expansion = "\u0000"))) != transcript ||
+            replace(transcript, characters, emptyList(), listOf(sn.copy(expansion = "\u0000"))) != transcript ||
                 key.isNotEmpty() && folded.any { it.contains(if (unspaced(key)) key else " $key ") }
         }
     }
