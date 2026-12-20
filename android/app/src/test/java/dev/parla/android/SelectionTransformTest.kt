@@ -44,10 +44,10 @@ class SelectionTransformTest {
             val data = LocalData(compatible(server.url("/v1").toString()))
             val pipeline = Pipeline(ApiClient(OkHttpClient()))
             val none: (String) -> String = { fail("no request may be prepared"); "" }
-            assertEquals("Select some text to change, then try again. · nothing changed", pipeline.transform("", "make it formal", data, none).warning)
-            assertEquals("No instruction was heard. Try again. · nothing changed", pipeline.transform("text", "  ", data, none).warning)
+            assertEquals("Select some text to change, then try again. · nothing changed", pipeline.transform("", "make it formal", data, key = none).warning)
+            assertEquals("No instruction was heard. Try again. · nothing changed", pipeline.transform("text", "  ", data, key = none).warning)
             assertEquals("Turn on AI cleanup in Output settings to change selected text. · nothing changed",
-                pipeline.transform("text", "x", data.copy(settings = data.settings.copy(cleanupEnabled = false)), none).warning)
+                pipeline.transform("text", "x", data.copy(settings = data.settings.copy(cleanupEnabled = false)), key = none).warning)
             assertEquals(0, server.requestCount)
             server.enqueue(reply("   "))
             assertNotNull(pipeline.transform("text", "x", data) { "k" }.warning)

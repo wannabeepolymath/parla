@@ -23,11 +23,12 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
         }
         return try {
             val transform = s.outputMode == "selectedPreset"
-            val instruction = if(transform) {
+            val preset = if(transform) {
                 outputCheck(raw.isNotEmpty(), "There is no text to change")
                 outputCheck(s.cleanupEnabled, "Turn on AI cleanup in Output settings to use a preset")
-                selectedIntent(data)
+                selectedPreset(data)
             } else null
+            val instruction = preset?.intent
             // Mac spokenSnippets: the provider sees only snippets plausibly spoken here; the length bound still counts all of them.
             val sent = if(transform) data else data.copy(snippets = TextRules.spokenSnippets(raw, data.snippets))
             fun keyFor(scope: String) = keyFor(key, scope)
@@ -64,7 +65,7 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
                     .also { outputCheck(!NearbyText.echoes(nearby.prefix, it.text, raw), "Cleanup repeated nearby text") } else first
                 if(!nearby.authorized()) throw ApiFailure("Nearby text was turned off or changed.", ApiFailure.Kind.setup)
                 out
-            } else api.generateWithUsage(raw, sent, category, singleLine, instruction, primary, keyFor(primary.scope))
+            } else api.generateWithUsage(raw, sent, category, singleLine, instruction, primary, keyFor(primary.scope), keepLanguage = preset?.keepsLanguage == true)
             val result = if(transform) output.text.trim() else PromptBuilder.sanitize(output.text)
             outputCheck(result.isNotEmpty(), "Cleanup returned no text")
             if(transform) outputCheck(result.countCharacters() <= maxOf(2000, 6 * raw.countCharacters()), "The preset returned too much text")
@@ -80,13 +81,14 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
     /**
      * Mac IntentionalTransform on a frozen selection: [instruction] (a preset intent or spoken command) applied to
      * [source] with dictionary spellings only. Trim-only bounded output. A failure returns a warning, never text to write.
+     * [keepLanguage] comes from the chosen preset ([TransformPreset.keepsLanguage]); a spoken command passes false.
      */
-    suspend fun transform(source: String, instruction: String, data: LocalData, key: (String) -> String): CleanupResult = try {
+    suspend fun transform(source: String, instruction: String, data: LocalData, keepLanguage: Boolean = false, key: (String) -> String): CleanupResult = try {
         outputCheck(source.isNotEmpty(), "Select some text to change, then try again.")
         outputCheck(instruction.isNotBlank(), "No instruction was heard. Try again.")
         outputCheck(data.settings.cleanupEnabled, "Turn on AI cleanup in Output settings to change selected text.")
         val primary = data.settings.endpoint()
-        val output = api.generateWithUsage(source, data, AppCategory.unknown, false, instruction, primary, keyFor(key, primary.scope))
+        val output = api.generateWithUsage(source, data, AppCategory.unknown, false, instruction, primary, keyFor(key, primary.scope), keepLanguage = keepLanguage)
         val result = output.text.trim()
         outputCheck(result.isNotEmpty() && result.countCharacters() <= maxOf(2000, 6 * source.countCharacters()), "The provider returned no usable text.")
         CleanupResult(result, usage = output.usage)
@@ -94,14 +96,16 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
     catch(e: Exception) { CleanupResult(source, (if(e is ApiFailure) e.message.orEmpty() else "Text change failed") + " · nothing changed") }
 
     /** The selected preset's exact intent, shared by dictated and selected-text presets. */
-    fun selectedIntent(data: LocalData): String {
+    fun selectedIntent(data: LocalData) = selectedPreset(data).intent
+    /** The selected, valid preset; its [TransformPreset.intent] and [TransformPreset.keepsLanguage] travel together. */
+    fun selectedPreset(data: LocalData): TransformPreset {
         val matches = data.presets.filter { it.id == data.settings.selectedPresetID }
         outputCheck(matches.size == 1, "Choose a saved preset in Output settings.")
         val preset = matches.single()
         try { preset.validate() } catch (_: IllegalArgumentException) {
             throw ApiFailure("The selected preset is invalid. Edit it in Output settings.")
         }
-        return preset.intent
+        return preset
     }
     private fun keyFor(key: (String) -> String, scope: String) = try { key(scope) } catch(c: CancellationException) { throw c } catch(e: IllegalStateException) {
         // Store's own fixed messages (paused data, Keystore failure); never provider text.
@@ -122,3 +126,6 @@ internal fun cleanupLengthFailure(raw: String, result: String, snippets: List<Sn
     return if(result.countCharacters() > allowance) "Cleanup returned invalid text"
         else if(raw.countCharacters() >= 80 && result.countCharacters() < raw.countCharacters()/5) "Cleanup returned truncated text" else null
 }
+
+/** Mac localPreserveSourceLanguage: only a rewrite preset may keep the language; a translation preset never does. */
+internal val TransformPreset.keepsLanguage get() = kind == "rewrite" && preserveSourceLanguage

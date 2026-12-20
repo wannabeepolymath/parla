@@ -171,7 +171,7 @@ class ParlaService : Service() {
         val anchor = capture(owner, selected = true) ?: return
         val effective = store.data.value.forApp(anchor.snapshot.packageName)
         val frozen = if (anchor.privateEditor) effective.copy(settings = effective.settings.copy(noHistory = true, keepLastOriginal = false)) else effective
-        val instruction = runCatching { Pipeline().selectedIntent(frozen) }.getOrElse {
+        val preset = runCatching { Pipeline().selectedPreset(frozen) }.getOrElse {
             owner.release(anchor); fail(it.message ?: "Choose a saved preset in Output settings."); return
         }
         val selection = anchor.snapshot.text.substring(minOf(anchor.snapshot.selectionStart, anchor.snapshot.selectionEnd), maxOf(anchor.snapshot.selectionStart, anchor.snapshot.selectionEnd))
@@ -180,7 +180,7 @@ class ParlaService : Service() {
         session = scope.launch {
             try {
                 op.advance(PendingOperation.Stage.recognizing)
-                transformFlow(op, owner, anchor, frozen, selection, 0) { instruction }
+                transformFlow(op, owner, anchor, frozen, selection, 0, preset.keepsLanguage) { preset.intent }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (error: Exception) { if (!op.revoked) fail(error.message?.take(250) ?: "Couldn’t change the selected text.")
             } finally {
@@ -192,7 +192,7 @@ class ParlaService : Service() {
     }
 
     private suspend fun transformFlow(op: PendingOperation, owner: ParlaAccessibilityService, anchor: EditorAnchor, frozen: LocalData,
-                                      selection: String, duration: Long, instruction: suspend () -> String) {
+                                      selection: String, duration: Long, keepLanguage: Boolean, instruction: suspend () -> String) {
         var spoken = ""
         DictationFlow().run(op, frozen, TextRules.category(anchor.snapshot.packageName), anchor.snapshot.inputType and 0x20000 == 0, duration,
             transcribe = { spoken = instruction(); selection },
@@ -200,7 +200,7 @@ class ParlaService : Service() {
             deliver = { text, authorize -> owner.insert(anchor, text, authorize, learn = frozen.dictionary.takeUnless { anchor.privateEditor }) },
             stage = { stage, message -> if (!op.revoked) mutableStatus.value = DictationStatus(if (stage == PendingOperation.Stage.finished) Phase.IDLE else Phase.PROCESSING, message) },
             app = anchor.snapshot.packageName,
-            transform = { source, key -> Pipeline().transform(source, spoken, frozen, key) })
+            transform = { source, key -> Pipeline().transform(source, spoken, frozen, keepLanguage, key) })
     }
 
     private fun saveHistory(entry: HistoryEntry, existing: Boolean) = store.update { local ->
@@ -342,7 +342,7 @@ class ParlaService : Service() {
                 val elapsed = SystemClock.elapsedRealtime()-startedAt
                 val editor = anchor.snapshot
                 if (command) transformFlow(op, owner, anchor, frozen,
-                    editor.text.substring(minOf(editor.selectionStart, editor.selectionEnd), maxOf(editor.selectionStart, editor.selectionEnd)), elapsed, speech)
+                    editor.text.substring(minOf(editor.selectionStart, editor.selectionEnd), maxOf(editor.selectionStart, editor.selectionEnd)), elapsed, false, speech)
                 else {
                     // Re-checked against live settings before sending and before accepting the reply.
                     val nearby = anchor.context.takeIf { it.isNotEmpty() }?.let { prefix ->

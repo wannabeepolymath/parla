@@ -28,11 +28,23 @@ class PresetLanguageTest {
             val data = saved(server.url("/v1").toString()) { it.put("localPreserveSourceLanguage", true) }
             val pipeline = Pipeline(ApiClient(OkHttpClient()))
             server.enqueue(reply("Ship it.")); pipeline.clean("ship it", data) { "k" }
-            server.enqueue(reply("Ship it.")); pipeline.transform("ship it", pipeline.selectedIntent(data), data) { "k" }
+            server.enqueue(reply("Ship it.")); pipeline.transform("ship it", pipeline.selectedIntent(data), data, keepLanguage = true) { "k" }
             repeat(2) { assertTrue(server.system().startsWith(PromptBuilder.system(LocalData(), AppCategory.unknown, false, transforming = true) + line)) }
             // A spoken command is not the preset: its prompt stays the ordinary transform prompt.
             server.enqueue(reply("Ship it.")); pipeline.transform("ship it", "translate this into German", data) { "k" }
             assertFalse(server.system().contains(line.trim()))
+        }
+    }
+
+    /** Mac IntentionalTransform carries the chosen preset: a spoken command never gets the line, even word for word a preset's request. */
+    @Test fun commandMatchingAPresetsRequestGetsNoLineButThePresetDoes() = runBlocking {
+        MockWebServer().use { server ->
+            val data = saved(server.url("/v1").toString()) { it.put("instruction", "translate this into German").put("localPreserveSourceLanguage", true) }
+            val pipeline = Pipeline(ApiClient(OkHttpClient()))
+            server.enqueue(reply("Versand.")); pipeline.transform("ship it", "translate this into German", data) { "k" }
+            assertFalse(server.system().contains(line.trim()))
+            server.enqueue(reply("Versand.")); pipeline.transform("ship it", pipeline.selectedIntent(data), data, keepLanguage = true) { "k" }
+            assertTrue(server.system().contains(line.trim()))
         }
     }
 
