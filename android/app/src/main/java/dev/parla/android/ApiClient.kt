@@ -109,7 +109,7 @@ class ApiClient(client: OkHttpClient = OkHttpClient()) {
     internal suspend fun generateWithUsage(source: String, data: LocalData, category: AppCategory, singleLine: Boolean, instruction: String?,
                                            endpoint: Endpoint, key: String, sendTimeoutMs: () -> Long = { TIMEOUT_MS }, preceding: String? = null): Generated {
         requireKey(endpoint, key)
-        val system = PromptBuilder.system(data, category, singleLine, instruction != null, preceding != null)
+        val system = PromptBuilder.system(data, category, singleLine, instruction != null, preceding != null, instruction)
         val user = PromptBuilder.user(source, instruction, preceding)
         val model = model(endpoint, key)
         val json = complete(endpoint, model, key, system, user, if (endpoint.anthropic && instruction != null) 8192 else 4096, sendTimeoutMs)
