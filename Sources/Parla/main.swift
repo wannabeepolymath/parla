@@ -173,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.canceledCaptureUndo.invalidate(); self.clearDictationRecovery(); self.physicalInput.invalidateQueuedMouseStarts()
             MainActor.assumeIsolated { self.invocation.clearResult() }
         }
+        templates.invalidateQueuedStarts = { [weak self] in self?.physicalInput.invalidateQueuedMouseStarts() }
         templates.enqueue = { [weak self] operation, work, finished in
             guard let self else { operation.revoke(); operation.finish(); Task { await finished() }; return }
             self.processTask = PendingOperationQueue.enqueue(previous: self.processTask, operation: operation, completes: true, work: work, finished: finished)

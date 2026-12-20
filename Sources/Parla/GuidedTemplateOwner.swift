@@ -43,6 +43,8 @@ final class GuidedTemplateOwner: ObservableObject {
     var operationPreparationRefusal: ((RecognitionRequest, PendingOperation, UUID?, UUID?) -> String?)?
     var discardedPreparationAuthority: ((RecognitionRequest, PendingOperation, UUID?, UUID?) -> String?)?
     var invalidatePriorAuthority: () -> Void = {}
+    /// Record after park: only queued shortcut starts. Other dictations' undo and recovery stay theirs.
+    var invalidateQueuedStarts: () -> Void = {}
     var suspend: () -> UUID = HotkeyMonitor.acquireSuspension
     var unsuspend: (UUID) -> Void = HotkeyMonitor.releaseSuspension
     var enqueue: Enqueue?
@@ -99,7 +101,7 @@ final class GuidedTemplateOwner: ObservableObject {
             cancelExpiry = schedule(1_200) { [weak self] in
                 guard self?.identity == state.id else { return }; self?.cancel("Form expired after 20 minutes.")
             }
-            admitBehindQueue(state.id, enqueue: enqueue) { [weak self] in self?.message = "Ready. Record each field." }
+            admitBehindQueue(state.id, enqueue: enqueue, invalidate: invalidatePriorAuthority) { [weak self] in self?.message = "Ready. Record each field." }
         } catch { notice(error.localizedDescription) }
     }
     /// Recorder lease, hotkey suspension and recorder reservation. Begin and Record-after-park share it.
@@ -108,10 +110,11 @@ final class GuidedTemplateOwner: ObservableObject {
         lease = acquired; suspension = suspend()
         try capture.reserve(session: id, lease: acquired)
     }
-    /// Clears earlier dictation authority and waits behind prior queue work before any capture.
-    private func admitBehindQueue(_ id: UUID, enqueue: Enqueue, ready: @escaping () -> Void) {
+    /// Runs `invalidate` (Begin: earlier dictation authority; Record after park: queued starts only),
+    /// then waits behind prior queue work before any capture.
+    private func admitBehindQueue(_ id: UUID, enqueue: Enqueue, invalidate: () -> Void, ready: @escaping () -> Void) {
         busy = true; barrierOwed = true
-        invalidatePriorAuthority()
+        invalidate()
         message = "Getting ready…"
         enqueue(PendingOperation(name: "Guided form admission barrier"), {}, { [weak self] in
             await MainActor.run {
@@ -126,9 +129,12 @@ final class GuidedTemplateOwner: ObservableObject {
     /// keep the form (answers, position, expiry). Record takes them back; Cancel/expiry still dispose.
     func park() {
         guard session != nil else { return } // a stopping form releases only after actual exit
+        guard !security() else { cancel("Form canceled because a password field was active."); return }
         if recording { discardTake(); notice("Recording stopped. Record the field again.") }
         releaseRecorder()
     }
+    /// Screen lock, sleep or session switch: a parked form's answers go, as with Cancel. No-op otherwise.
+    func disposeParked(_ reason: String = "Form canceled.") { if session != nil, lease == nil { cancel(reason) } }
     private func releaseRecorder() {
         if let id = identity, let lease { capture?.release(session: id, lease: lease); admission?.release(lease) }
         if let suspension { unsuspend(suspension) }
@@ -140,7 +146,7 @@ final class GuidedTemplateOwner: ObservableObject {
         do { try reserveRecorder(id, admission: admission, capture: capture) }
         catch { releaseRecorder(); notice(error.localizedDescription); return }
         // Parking again before the barrier clears the lease, so this never records in the background.
-        admitBehindQueue(id, enqueue: enqueue) { [weak self] in
+        admitBehindQueue(id, enqueue: enqueue, invalidate: invalidateQueuedStarts) { [weak self] in
             if self?.lease != nil { self?.start() } else { self?.message = "Ready. Record each field." }
         }
     }
@@ -153,12 +159,15 @@ final class GuidedTemplateOwner: ObservableObject {
               let saved = try? store.savedRetrySnapshot(), !saved.recognitionConfigurationInvalid,
               Configuration(saved) == configuration,
               saved.guidedTemplates.definitions.contains(session.definition),
-              currentPreparationRefusal(configuration.request) == nil else {
+              holdsNoRecognition || currentPreparationRefusal(configuration.request) == nil else {
             cancel("Form canceled because settings changed."); return nil
         }
         guard draftReady() else { notice("Wait for your settings to save, then try again."); return nil }
         return saved
     }
+    /// Parked or waiting behind the queue: another operation's model use is contention, not a settings change.
+    /// The barrier re-checks preparation in full before any capture.
+    private var holdsNoRecognition: Bool { operation == nil && (lease == nil || barrierOwed) }
     private func isDiscarded(_ attempt: PendingOperation) -> Bool {
         discardedTake?.operation === attempt && session?.take == discardedTake?.take
     }
