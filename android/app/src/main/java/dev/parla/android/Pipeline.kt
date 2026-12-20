@@ -19,7 +19,7 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
         if(s.outputMode == "raw") return CleanupResult(raw)
         if(s.outputMode != "selectedPreset") {
             TextRules.snippetExpansion(raw, data.snippets)?.let { return CleanupResult(it) }
-            if(!s.cleanupEnabled) return CleanupResult(TextRules.replace(raw, data.replacements))
+            if(!s.cleanupEnabled) return CleanupResult(TextRules.replace(raw, data.replacements, data.snippets))
         }
         return try {
             val transform = s.outputMode == "selectedPreset"
@@ -28,6 +28,8 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
                 outputCheck(s.cleanupEnabled, "Turn on AI cleanup in Output settings to use a preset")
                 selectedIntent(data)
             } else null
+            // Mac spokenSnippets: the provider sees only snippets plausibly spoken here; the length bound still counts all of them.
+            val sent = if(transform) data else data.copy(snippets = TextRules.spokenSnippets(raw, data.snippets))
             fun keyFor(scope: String) = keyFor(key, scope)
             val primary = s.endpoint()
             var contextual = false
@@ -41,7 +43,7 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
                 fun unverified(index: Int, g: Generated) = g.copy(usage = g.usage.copy(model = if(index == 0) "Experimental primary; model identity unverified; unpriced"
                     else if(chain[index].anthropic) "Anthropic backup; model identity unverified; unpriced" else "Compatible backup; model identity unverified; unpriced"))
                 CleanupFailover.run(chain, clock) { index, endpoint, sendTimeout ->
-                    if(index == 0) return@run unverified(0, api.generateWithUsage(raw, data, category, singleLine, null, endpoint, keyFor(endpoint.scope), sendTimeout))
+                    if(index == 0) return@run unverified(0, api.generateWithUsage(raw, sent, category, singleLine, null, endpoint, keyFor(endpoint.scope), sendTimeout))
                     val backup = s.backups[index - 1]
                     authorize()
                     val k = if(backup.keyless) "" else keyFor(endpoint.scope)
@@ -49,20 +51,20 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
                     coroutineScope {
                         // Revocation while the backup is in flight cancels the call; coroutineScope drains it.
                         val watch = launch { failover.first { !authorized(it) }; throw revoked() }
-                        try { api.generateWithUsage(raw, data, category, singleLine, null, endpoint, k, sendTimeoutMs = { authorize(); sendTimeout() }) } finally { watch.cancel() }
+                        try { api.generateWithUsage(raw, sent, category, singleLine, null, endpoint, k, sendTimeoutMs = { authorize(); sendTimeout() }) } finally { watch.cancel() }
                     }.also { authorize() }.let { unverified(index, it) }
                 }
             } else if(!transform && nearby != null && nearby.prefix.isNotEmpty() && nearby.authorized() &&
-                (PromptBuilder.system(data, category, singleLine, preceding = true) + PromptBuilder.user(raw, preceding = nearby.prefix)).toByteArray().size <= NearbyText.MAX_REQUEST_BYTES) {
+                (PromptBuilder.system(sent, category, singleLine, preceding = true) + PromptBuilder.user(raw, preceding = nearby.prefix)).toByteArray().size <= NearbyText.MAX_REQUEST_BYTES) {
                 val k = keyFor(primary.scope)
                 contextual = true
-                val first = api.generateWithUsage(raw, data, category, singleLine, null, primary, k, preceding = nearby.prefix)
+                val first = api.generateWithUsage(raw, sent, category, singleLine, null, primary, k, preceding = nearby.prefix)
                 // Mac: one context-free retry when the reply copies nearby text; a second copy fails the cleanup.
-                val out = if(NearbyText.echoes(nearby.prefix, first.text, raw)) api.generateWithUsage(raw, data, category, singleLine, null, primary, k)
+                val out = if(NearbyText.echoes(nearby.prefix, first.text, raw)) api.generateWithUsage(raw, sent, category, singleLine, null, primary, k)
                     .also { outputCheck(!NearbyText.echoes(nearby.prefix, it.text, raw), "Cleanup repeated nearby text") } else first
                 if(!nearby.authorized()) throw ApiFailure("Nearby text was turned off or changed.", ApiFailure.Kind.setup)
                 out
-            } else api.generateWithUsage(raw, data, category, singleLine, instruction, primary, keyFor(primary.scope))
+            } else api.generateWithUsage(raw, sent, category, singleLine, instruction, primary, keyFor(primary.scope))
             val result = if(transform) output.text.trim() else PromptBuilder.sanitize(output.text)
             outputCheck(result.isNotEmpty(), "Cleanup returned no text")
             if(transform) outputCheck(result.countCharacters() <= maxOf(2000, 6 * raw.countCharacters()), "The preset returned too much text")
@@ -72,7 +74,7 @@ class Pipeline(private val api: ApiClient = ApiClient(), private val clock: () -
         catch(e: Exception) {
             // Library exceptions can include entire header values. Only our bounded, safe failures reach UI/history.
             val reason = if(e is ApiFailure) e.message.orEmpty() else "Text cleanup failed"
-            CleanupResult(if(s.outputMode == "selectedPreset") raw else TextRules.replace(raw, data.replacements), "$reason · original preserved")
+            CleanupResult(if(s.outputMode == "selectedPreset") raw else TextRules.replace(raw, data.replacements, data.snippets), "$reason · original preserved")
         }
     }
     /**

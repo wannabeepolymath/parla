@@ -50,25 +50,53 @@ object TextRules {
     private val wordTypes = setOf(Character.DECIMAL_DIGIT_NUMBER, Character.LETTER_NUMBER, Character.OTHER_NUMBER, Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK, Character.CONNECTOR_PUNCTUATION).map { it.toInt() }.toSet()
     private fun word(cp: Int) = Character.isLetter(cp) || Character.getType(cp) in wordTypes
     private fun word(grapheme: String) = grapheme.codePoints().anyMatch { word(it) }
-    fun replace(text: String, rules: List<LiteralReplacement>): String {
-        val sorted = rules.filter { it.source.isNotEmpty() }.sortedByDescending { it.source.countCharacters() }
-            .map { it to graphemes.findAll(it.source).map { part -> part.value }.toList() }
+    private val unspacedScript = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsThai}]")
+    /** Han, kana or Thai: scripts written without spaces between words. */
+    fun unspaced(text: String) = unspacedScript.containsMatchIn(text)
+    private fun fold(text: String) = text.canonical().lowercase(Locale.ROOT)
+    /**
+     * One pass. [snippets] expand in the same pass, so replacements never touch an expansion. Unlike replacements
+     * they ignore case and a trailing `.,!?;:`, and a Han, kana or Thai edge needs no word boundary.
+     */
+    fun replace(text: String, rules: List<LiteralReplacement>, snippets: List<Snippet> = emptyList()): String {
+        class Rule(val source: String, val replacement: String, val snippet: Boolean) {
+            val parts = graphemes.findAll(source).map { it.value }.toList()
+            val key = if (snippet) fold(source) else source.canonical()
+        }
+        val triggers = snippets.sortedBy { it.trigger }.map { Rule(it.trigger.trim().trimEnd('.', ',', '!', '?', ';', ':').trim(), it.expansion, true) }
+        // Stable sort: equal lengths keep snippets first, then rule order (Mac LiteralReplacement.write).
+        val sorted = (triggers + rules.map { Rule(it.source, it.replacement, false) }).filter { it.source.isNotEmpty() }.sortedByDescending { it.parts.size }
+        fun bounded(edge: String, snippet: Boolean) = word(edge) && !(snippet && unspaced(edge))
         val characters = graphemes.findAll(text).toList()
         val out = StringBuilder(); var i = 0
         while (i < characters.size) {
             val start = characters[i].range.first
-            val match = sorted.firstOrNull { (r, parts) ->
-                if (i + parts.size > characters.size) false else {
-                    val end = characters[i + parts.size - 1].range.last + 1
-                    text.substring(start, end).canonical() == r.source.canonical() &&
-                        (!word(parts.first()) || i == 0 || !word(characters[i-1].value)) &&
-                        (!word(parts.last()) || i+parts.size == characters.size || !word(characters[i+parts.size].value))
+            val match = sorted.firstOrNull { r ->
+                val n = r.parts.size
+                if (i + n > characters.size) false else {
+                    val span = text.substring(start, characters[i + n - 1].range.last + 1)
+                    (if (r.snippet) fold(span) else span.canonical()) == r.key &&
+                        (!bounded(r.parts.first(), r.snippet) || i == 0 || !word(characters[i-1].value)) &&
+                        (!bounded(r.parts.last(), r.snippet) || i+n == characters.size || !word(characters[i+n].value))
                 }
             }
-            if (match != null) { out.append(match.first.replacement); i += match.second.size }
+            if (match != null) { out.append(match.replacement); i += match.parts.size }
             else { out.append(characters[i].value); i++ }
         }
         return out.toString()
+    }
+    /**
+     * The snippets a provider may see: a loose superset of local expansion. Every trigger [replace] would expand,
+     * plus one whose [WER.normalize] words occur in the folded transcript or in one of its sentences.
+     */
+    // ponytail: one scan per snippet, O(snippets x transcript); index the folded words if snippet lists grow huge.
+    fun spokenSnippets(transcript: String, snippets: List<Snippet>): List<Snippet> {
+        val folded = (listOf(transcript) + transcript.split(Regex("[.!?\\n。！？]"))).map { " " + WER.normalize(it) + " " }
+        return snippets.filter { sn ->
+            val key = WER.normalize(sn.trigger)
+            replace(transcript, emptyList(), listOf(sn.copy(expansion = "\u0000"))) != transcript ||
+                key.isNotEmpty() && folded.any { it.contains(if (unspaced(key)) key else " $key ") }
+        }
     }
     fun stripNonSpeech(text: String): String {
         if (text.replace(Regex("\\[[^\\]]*\\]|\\([^)]*\\)|\\*[^*]*\\*"), " ").isBlank()) return ""
