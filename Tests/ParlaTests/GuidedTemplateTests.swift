@@ -754,3 +754,30 @@ extension GuidedTemplateConnectedTests {
         try await r.close()
     }
 }
+
+extension GuidedTemplateConnectedTests {
+    /// Review item S3: Record after returning keeps what another app's dictation left to recover.
+    @MainActor func testRecordAfterParkKeepsOtherDictationsOriginalAndResult() async throws {
+        let r = try GuidedRig(fields:["title","steps"]), h = try GuidedOrdinaryControl(r)
+        r.owner.invalidateQueuedStarts = {h.host.inputAuthority.invalidateQueuedMouseStarts()}
+        await r.begin(); XCTAssertEqual(r.invalidations,1)
+        await r.take("first answer"); r.owner.accept(); r.owner.park()
+        // An automation result and an ordinary dictation made elsewhere while the form is parked.
+        let automation = try await h.runtime.broker.startOrJoin().get(); r.engine.feed()
+        _ = try await h.runtime.broker.stop(sessionID:automation.sessionID).get(); await r.chain?.value
+        r.native.outputs = [.init(status:0,segments:["native original"])]
+        XCTAssertTrue(h.start()); r.engine.feed(); h.send(.stopRequested); await r.chain?.value
+        XCTAssertGreaterThan(h.insertions,0); let token = try XCTUnwrap(h.originals.refresh().token)
+        XCTAssertNotNil(h.runtime.results.read())
+        await withCheckedContinuation {c in DispatchQueue.main.async {c.resume()}}
+        let mouse = h.host.inputAuthority.snapshot.epoch
+        r.owner.start(); await r.chain?.value; XCTAssertTrue(r.owner.recording)
+        XCTAssertEqual(r.invalidations,1,"Record after returning is not a new Begin.")
+        XCTAssertEqual(h.originals.refresh().token,token); XCTAssertTrue(h.originals.copyOriginal(token:token))
+        XCTAssertNotNil(h.runtime.results.read())
+        XCTAssertNotEqual(h.host.inputAuthority.snapshot.epoch,mouse,"A queued mouse start still cannot begin after Record.")
+        await r.take("second answer"); r.owner.accept(); try r.approve()
+        XCTAssertEqual(r.owner.session?.completion?.body,"Title: first answer\r\nSteps: second answer")
+        h.runtime.broker.quit(); try await r.close()
+    }
+}
