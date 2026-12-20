@@ -61,6 +61,18 @@ final class AppleIntelligenceCleanupTests: XCTestCase {
         }
     }
 
+    func testProfileLanguageOverridesLegacyLocalCleanupLocale() throws {
+        let data = try JSONSerialization.data(withJSONObject: ["cleanup": ["provider": "apple-intelligence", "localSourceLocale": "fr_CA"]])
+        let legacy = try JSONDecoder().decode(Settings.self, from: data)
+        var profile = DictationProfile(); profile.name = "App"; profile.target = "app"
+        // A profile without its own language keeps the upgraded user's cleanup locale.
+        XCTAssertEqual(LocalCleanupConfiguration(settings: ProfileResolver.speechSettings(for: profile, in: legacy)).sourceLocale, "fr_CA")
+        profile.language = "hi"
+        XCTAssertEqual(LocalCleanupConfiguration(settings: ProfileResolver.speechSettings(for: profile, in: legacy)).sourceLocale, "hi")
+        profile.language = "auto"
+        XCTAssertNil(LocalCleanupConfiguration(settings: ProfileResolver.speechSettings(for: profile, in: legacy)).sourceLocale)
+    }
+
     private func settings() -> Settings {
         var settings = Settings(); settings.cleanup.provider = "apple-intelligence"; settings.cleanup.localSourceLocale = "en"
         settings.cleanup.baseURL = "invalid inactive binding"; settings.cleanup.model = "remote-model"

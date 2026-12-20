@@ -188,7 +188,7 @@ public enum ProfileResolver {
         if let model = profile.parakeetModelID { effective.parakeetModelID = model }
         if let filter = profile.parakeetLanguageFilter { effective.parakeetLanguageFilter = filter == "none" ? nil : filter }
         if let language = profile.language {
-            effective.resolvedLanguage = language == "auto" ? nil : language
+            effective.language = language == "auto" ? nil : language
         } else if let hint = profile.legacyLanguage {
             effective.resolvedLanguage = effective.legacyLanguage(whisper: hint)
         } else if engine == .appleSpeech, let locale = profile.appleSpeechLocale {
