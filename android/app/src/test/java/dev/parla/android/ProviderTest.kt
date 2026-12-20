@@ -270,8 +270,8 @@ class ProviderTest {
 
     /** Primary at /a, backups at /b and /c on one mock server; each path is its own address and key scope. */
     private class Chain(val server: MockWebServer, val respond: (String) -> MockResponse) {
-        val hits = CopyOnWriteArrayList<String>()
-        init { server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse { val p = request.path!!.substring(1, 2); hits += p; return respond(p) } } }
+        val hits = CopyOnWriteArrayList<String>(); val bodies = CopyOnWriteArrayList<String>()
+        init { server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse { val p = request.path!!.substring(1, 2); hits += p; bodies += request.body.readUtf8(); return respond(p) } } }
         fun settings(backups: Int = 2): Settings {
             val s = compatible(server.url("/a/v1").toString(), "primary").copy(backups = listOf("b", "c").take(backups).map { CleanupBackup("custom", server.url("/$it/v1").toString(), "model-$it", keyless = true) })
             return s.copy(backupReview = CleanupFailover.digest(s))
@@ -282,6 +282,16 @@ class ProviderTest {
     @Test fun transientPrimaryFailureAdvancesToReviewedBackups() = chain({ p -> if (p == "c") MockResponse().setBody(chat("Hello there.")) else MockResponse().setResponseCode(if (p == "a") 503 else 429) }) { c ->
         val result = Pipeline(api).dictate("hello there", LocalData(c.settings())) { "" }
         assertNull(result.warning); assertEquals("Hello there.", result.text); assertEquals(listOf("a", "b", "c"), c.hits)
+    }
+
+    @Test fun primaryAndBackupRequestsListOnlySpokenSnippets() = chain({ p -> if (p == "a") MockResponse().setResponseCode(503) else MockResponse().setBody(chat("Send it to my address.")) }) { c ->
+        val snippets = listOf(Snippet(trigger = "my address", expansion = "1 Main"), Snippet(trigger = "sig", expansion = "Best"))
+        assertNull(Pipeline(api).dictate("send it to my address", LocalData(c.settings(), snippets = snippets)) { "" }.warning)
+        assertEquals(listOf("a", "b"), c.hits)
+        for (body in c.bodies) {
+            val system = JSONObject(body).getJSONArray("messages").getJSONObject(0).getString("content")
+            assertTrue(system, system.contains("- \"my address\" -> 1 Main")); assertFalse(system, system.contains("sig"))
+        }
     }
 
     @Test fun authenticationContentAndConfigurationErrorsStopTheChain() {
