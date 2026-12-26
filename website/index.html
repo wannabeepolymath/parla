@@ -23,6 +23,8 @@
     <a class="wordmark" href="#top"><img src="assets/parla-mark.svg" alt="" width="18" height="20">Parla</a>
     <ul class="bar-links">
       <li><a class="link" href="#how">How it works</a></li>
+      <li><a class="link" href="#notes">Notes</a></li>
+      <li><a class="link" href="#languages">Languages</a></li>
       <li><a class="link" href="#privacy">Privacy</a></li>
       <li><a class="link nav-price" href="#price" aria-label="Price: free forever"><span aria-hidden="true">Price</span><svg class="nav-strike" viewBox="0 0 60 24" preserveAspectRatio="none" aria-hidden="true"><path d="M2 18 Q 26 3, 58 4"/></svg><span class="nav-free" aria-hidden="true">Free forever</span></a></li>
       <li><a class="link" href="https://github.com/wannabeepolymath/parla">GitHub</a></li>
@@ -192,6 +194,58 @@
     </ul>
   </section>
 
+  <!-- Notes: each point opens on the words behind it (native details, no script) -->
+  <section class="section notes wrap grid" id="notes" aria-labelledby="notes-title">
+    <div class="half-text">
+      <h2 class="head" id="notes-title" data-reveal>Notes you can check</h2>
+      <p data-reveal>Parla Notes arrives in the next Mac release, v0.11.0. Press ⌃⌘R to record a meeting or a thought, press it again to stop, and Parla turns what was said into a short, structured note.</p>
+      <p data-reveal>Every point carries the time it came from. Click it to read those lines of the transcript and hear the moment again. A point that can’t be tied to the transcript is left out.</p>
+      <p data-reveal>On a call, record your microphone and another app’s audio together, so the note has both sides. That needs macOS 14.2 or later.</p>
+      <p data-reveal>Notes use a speech engine that runs on your Mac, so the audio is never uploaded. By default it’s kept with the note until you delete it. You choose who writes the note: Apple Intelligence on Macs that have it, or your AI provider, which gets the transcript text. Or keep just the transcript.</p>
+    </div>
+    <figure class="half-side" data-reveal>
+      <div class="mail" data-ui>
+        <div class="mail-row"><span>Note</span>Launch review</div>
+        <div class="mail-row"><span>Type</span>Meeting</div>
+        <p class="note-head">Decisions</p>
+        <details class="note-point" open>
+          <summary><span>The launch moves to Thursday.</span> <span class="note-time">4:12</span></summary>
+          <p><b>Others</b> “Let’s push it to Thursday, then QA gets a full day.”</p>
+        </details>
+        <p class="note-head">Action items</p>
+        <details class="note-point">
+          <summary><span>Send Priya the final build.</span> <span class="note-time">6:40</span></summary>
+          <p><b>You</b> “I’ll send Priya the final build tonight.”</p>
+        </details>
+        <p class="note-head">Open questions</p>
+        <details class="note-point">
+          <summary><span>Who writes the release notes?</span> <span class="note-time">9:05</span></summary>
+          <p><b>Others</b> “Do we know who’s writing the release notes?”</p>
+        </details>
+      </div>
+      <figcaption>An example. Ten note types, each with its own sections: meeting, one-on-one, client call, interview, lecture, appointment, brainstorm, journal, quick thought and to-do list.</figcaption>
+    </figure>
+  </section>
+
+  <!-- Languages, cloud transcription, Witty -->
+  <section class="section wrap grid" id="languages" aria-labelledby="languages-title">
+    <div class="half-text">
+      <h2 class="head" id="languages-title" data-reveal>Speak your own language</h2>
+      <p data-reveal>Parla takes dictation in about 100 languages, on your Mac, with a multilingual Whisper model you download in the app. Pick your language, or choose Auto-detect and Parla works out which one you’re speaking.</p>
+      <p data-reveal>Cleanup is told to keep the language you spoke, not translate it. And you can set a different language for each app.</p>
+    </div>
+    <div class="half-side">
+      <div data-reveal>
+        <h3 class="feat-say">Cloud transcription, if you want it.</h3>
+        <p>Your Mac does the transcribing unless you say otherwise. If you’d rather use Groq, OpenAI or any compatible server, choose Cloud and add your key. Parla asks before the first upload, then sends each finished dictation there. If the server can’t answer, Parla can fall back to the model on your Mac.</p>
+      </div>
+      <div class="half-next" data-reveal>
+        <h3 class="feat-say">Works with Witty.</h3>
+        <p><a class="link-plain" href="https://github.com/wannabeepolymath/myApps/releases/tag/witty">Witty</a> is a voice helper that sees your screen, for macOS 15 or later. With both apps open, your dictation shows in the Mac’s notch. If you agree, they share API keys too, so a key you save in one is there in the other.</p>
+      </div>
+    </div>
+  </section>
+
   <!-- History: the subject's own world -->
   <section class="section history wrap" id="history" aria-labelledby="history-title">
     <div class="hist-top">
@@ -263,7 +317,7 @@
       <p class="figure" aria-label="Zero dollars"><span class="figure-cur">$</span>0</p>
       <span class="pill pill-static figure-pill" data-ui aria-hidden="true"><span class="pill-dot"></span><span class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="pill-label">Listening</span></span>
       <ul class="included" role="list">
-        <li>Speech to text on your Mac, in English or, with the large model, 98 more languages</li>
+        <li>Speech to text on your Mac, in English or, with a multilingual model, <a class="link-plain" href="#languages">about 100 languages</a></li>
         <li>Command mode, dictionary and snippets</li>
         <li>No account, no word limit</li>
         <li>Signed and notarized, for Apple silicon and Intel</li>
@@ -283,6 +337,8 @@
           <div class="a" id="a2" role="region" aria-labelledby="q2" hidden><p>No. Without one, Parla types exactly what Whisper heard. Add an Anthropic, OpenAI, Groq or Gemini key, or point it at Ollama or LM Studio, to get the cleaned-up sentence.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a3" id="q3">Which apps does it type into?</button>
           <div class="a" id="a3" role="region" aria-labelledby="q3" hidden><p>Any text field you can paste into: mail, chat, docs, editors, terminals, ChatGPT. Parla checks you’re still in the same field before it types.</p></div></li>
+        <li><button type="button" class="q" aria-expanded="false" aria-controls="a7" id="q7">Can I dictate in other languages?</button>
+          <div class="a" id="a7" role="region" aria-labelledby="q7" hidden><p>Yes, in about 100 with a multilingual Whisper model. In General, download one, then choose your language or Auto-detect. English is the default until you do.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a4" id="q4">What about my clipboard?</button>
           <div class="a" id="a4" role="region" aria-labelledby="q4" hidden><p>Parla borrows it for a moment to paste, then puts back everything that was there. If you copy something new in between, yours wins.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a5" id="q5">Which Macs does it run on?</button>
