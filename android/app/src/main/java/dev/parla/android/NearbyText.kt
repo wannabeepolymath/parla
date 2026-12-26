@@ -124,7 +124,7 @@ internal object NearbyText {
     var review by remember { mutableStateOf<Pair<String, String>?>(null) }
     HorizontalDivider()
     Text("Nearby text", style = MaterialTheme.typography.titleMedium)
-    Text("Off unless you turn it on for an app. About 256 characters before the cursor are then sent to your AI provider with each dictation, to help get names and sentences right. It’s never saved. Needs AI cleanup on, Clean up speech output, a model ID and no backup providers. Browsers, terminals and password managers can’t use it.")
+    Text("Off unless you turn it on for an app. About 256 characters before the cursor are then sent to your AI provider with each dictation, to help get names and sentences right. It’s never saved. Needs AI cleanup on, Clean up speech output, a model ID and no backup providers. Browsers, terminals, code editors, password managers and remote-control apps that parla recognizes can’t use it.")
     data.profiles.filter { it.enabled }.distinctBy { it.target }.forEach { p ->
         val on = NearbyText.granted(data, p.target)
         val signature = NearbyText.signature(data, p.target)
