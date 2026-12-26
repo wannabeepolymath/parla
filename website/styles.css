@@ -362,6 +362,25 @@ p + p { margin-top: 0.9em; }
   .exchange:nth-of-type(3) { grid-column: 1 / 10; }
 }
 
+/* ---------- notes, languages ---------- */
+.notes { background: var(--surface); }
+.half-text { grid-column: 1 / 6; }
+.half-text h2 { margin-bottom: 1.75rem; }
+.half-side { grid-column: 7 / 13; align-self: start; }
+.half-next { margin-top: 3.25rem; }
+.note-head { margin-top: 22px; font-size: 13px; color: var(--soft); }
+.note-point summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 44px; line-height: 1.45; cursor: pointer; list-style: none; }
+.note-point summary::-webkit-details-marker { display: none; }
+.note-time { flex: none; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; text-decoration: underline; text-underline-offset: 0.25em; }
+.note-point[open] .note-time { color: var(--ink); }
+.note-point p { padding: 12px 14px; background: var(--ground); border-radius: 8px; line-height: 1.5; }
+.note-point b { margin-right: 0.35em; font-weight: 500; }
+@media (max-width: 900px) {
+  .bar-links { gap: 1.1rem; }
+  .half-text, .half-side { grid-column: 1 / -1; }
+  .half-side { margin-top: 3rem; }
+}
+
 /* ---------- history ---------- */
 .history { display: grid; gap: clamp(3rem, 6vw, 6rem); }
 .hist-top, .hist-bottom { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--gutter); align-items: start; }

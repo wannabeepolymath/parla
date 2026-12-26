@@ -115,7 +115,7 @@ private struct KeyRow: View {
         case .openrouter: return "Cleanup with many models through one key"
         case .deepinfra: return "Cleanup with fast open models"
         case .google: return "Cleanup with Gemini models"
-        case .deepgram: return "Saved for Witty. Parla’s own transcription stays on this Mac."
+        case .deepgram: return "Saved only to share with Witty. Parla never uses this key itself."
         }
     }
 }
