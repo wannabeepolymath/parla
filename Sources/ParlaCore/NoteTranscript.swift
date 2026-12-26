@@ -17,7 +17,10 @@ public struct NoteTranscript: Codable, Equatable, Sendable {
     }
     public struct Gap: Codable, Equatable, Sendable {
         public let track: Int, start: Int64, end: Int64? // nil: something is missing and its length is unknown
-        public init(track: Int, start: Int64, end: Int64?) { self.track = track; self.start = start; self.end = end }
+        public let measured: Bool?
+        public init(track: Int, start: Int64, end: Int64?, measured: Bool? = nil) {
+            self.track = track; self.start = start; self.end = end; self.measured = measured
+        }
     }
     /// 10 ms units from the start of the chunk's samples.
     public struct Cue: Equatable, Sendable {
