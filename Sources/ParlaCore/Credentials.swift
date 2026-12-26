@@ -7,7 +7,7 @@ public struct CredentialScope: Hashable, Sendable {
     public let account: String
     public let baseURL: String
     public static let anthropic = CredentialScope(account: "anthropic", baseURL: "https://api.anthropic.com")
-    /// Kept for Witty; Parla's own transcription stays on this Mac.
+    /// Kept only to share with Witty; Parla itself never uses this key.
     public static let deepgram = CredentialScope(account: "deepgram", baseURL: "https://api.deepgram.com")
 
     public static func compatible(_ raw: String?) throws -> CredentialScope {

@@ -1171,7 +1171,7 @@ struct PrivacyPage: View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
             HubSection(nil) {
                 if model.settings.recognitionEngine == .cloud, model.settings.cloudTranscription.consented {
-                    HubRow("Speech recognition uses the cloud", detail: "Each recording goes to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription. Online cleanup, if you use it, gets text only.")
+                    HubRow("Speech recognition uses the cloud", detail: "Your dictations go to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary, unless a profile uses another engine. Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
                 } else {
                     HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
                 }
