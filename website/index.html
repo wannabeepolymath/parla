@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Parla: say it messy, get it right. Dictation for the Mac.</title>
-  <meta name="description" content="Parla is dictation for your Mac. Hold fn, talk the way you talk, and the sentence you meant is typed into the app you're in. Transcribed on your Mac, free and open source.">
+  <meta name="description" content="Parla is dictation for your Mac. Hold fn, talk the way you talk, and the sentence you meant is typed into the app you're in. Transcribed on your Mac by default, free and open source.">
   <meta property="og:title" content="Parla: say it messy, get it right">
   <meta property="og:description" content="Hold fn, talk the way you talk, and the sentence you meant is typed into the app you're in.">
   <meta name="theme-color" content="#1a1a1a">
@@ -198,7 +198,7 @@
       <div class="hist-text">
         <h2 class="head" id="history-title" data-reveal>Dictation took two people</h2>
         <p data-reveal>For most of a century, one person spoke into a machine and another put on headphones and typed it up, ums and all, then tidied it by hand.</p>
-        <p data-reveal>Parla does both jobs on your Mac, the moment you let go of the key.</p>
+        <p data-reveal>Parla does both jobs, the moment you let go of the key.</p>
       </div>
       <figure class="hist-fig hist-fig-a" data-reveal>
         <img src="assets/thomas-edison-watching-a-demonstration-of-the.jpg" width="1920" height="1555" alt="A typist with earphones transcribes from a wax-cylinder dictating machine while Thomas Edison watches, 1914." loading="lazy" decoding="async">
@@ -222,10 +222,11 @@
   <section class="section privacy" id="privacy" aria-labelledby="privacy-title">
     <div class="wrap grid">
       <div class="privacy-text">
-        <h2 class="head" id="privacy-title" data-reveal>Your voice stays here</h2>
-        <p data-reveal>Parla turns speech into text on your Mac. No account, no server of ours, no sync. The only thing that can leave is the text, and only if you turn on AI cleanup, to the provider you pick, on your own key.</p>
+        <h2 class="head" id="privacy-title" data-reveal>Your voice stays here, unless you say so</h2>
+        <p data-reveal>By default, Parla turns speech into text on your Mac. No account, no server of ours, no sync. Two things of yours can leave, and only once you set them up: text, for AI cleanup by the provider you pick, and recordings, if you choose cloud transcription.</p>
+        <p data-reveal>Cloud transcription is off until you choose it. Parla names the server and asks first, then sends each finished dictation there with your dictionary words as spelling hints. Change the server and it asks again.</p>
         <p data-reveal>The AI is yours too. You can bring a key from Anthropic, OpenAI, Groq, Gemini or any OpenAI-compatible service, pick any model it offers, and switch whenever you like. The request goes straight from your Mac to them, with no middleman and no markup.</p>
-        <p data-reveal>Or run the model on your Mac with Ollama or LM Studio, and nothing leaves at all.</p>
+        <p data-reveal>Or keep transcription on your Mac, run the cleanup model there too with Ollama or LM Studio, and nothing you say leaves at all.</p>
       </div>
 
       <div class="ledger" data-ui data-reveal>
@@ -239,8 +240,9 @@
         <table>
           <caption class="sr-only">What leaves your Mac for each kind of data</caption>
           <tbody>
-            <tr><th scope="row">Your voice</th><td class="no">Never</td><td>Transcribed on this Mac. The recording is deleted once the text is back.</td></tr>
+            <tr><th scope="row">Your voice</th><td class="no">Not by default</td><td>Transcribed on this Mac, unless you choose cloud transcription and agree to send recordings to that server.</td></tr>
             <tr><th scope="row">The words</th><td class="yes" data-cloud="To Anthropic" data-local="Never">To Anthropic</td><td data-cloud="One request per dictation, on your key, for cleanup." data-local="Cleaned up by a model running on this Mac.">One request per dictation, on your key, for cleanup.</td></tr>
+            <tr><th scope="row">Text already on screen</th><td class="yes" data-cloud="Only if you ask" data-local="Never">Only if you ask</td><td data-cloud="Text you select for Parla to change, and about 256 characters before the cursor in an app where you turn that on." data-local="Used by the model running on this Mac.">Text you select for Parla to change, and about 256 characters before the cursor in an app where you turn that on.</td></tr>
             <tr><th scope="row">Which app you’re in</th><td class="no">Never</td><td>Turned into a tone hint on your Mac.</td></tr>
             <tr><th scope="row">Password fields</th><td class="no">Never</td><td>Parla refuses to listen into them.</td></tr>
             <tr><th scope="row">The AI and its key</th><td class="no">Yours</td><td>Any provider, any model, your own key. Change it any time.</td></tr>
@@ -255,7 +257,7 @@
   <section class="section price wrap" id="price" aria-labelledby="price-title">
     <div class="price-text">
       <h2 class="head-mid" id="price-title" data-reveal>Free, and yours to read</h2>
-      <p data-reveal>Parla is open source under the AGPL. Transcription costs nothing because your Mac does it. AI cleanup is optional; your provider bills you for it directly, and Parla shows an estimate from your history.</p>
+      <p data-reveal>Parla is open source under the AGPL. Transcription costs nothing when your Mac does it. AI cleanup and cloud transcription are optional; your provider bills you for them directly, and Parla shows an estimate for cleanup from your history.</p>
     </div>
     <div class="price-figure" data-reveal>
       <p class="figure" aria-label="Zero dollars"><span class="figure-cur">$</span>0</p>
@@ -276,7 +278,7 @@
       <h2 class="faq-title" id="faq-title">Fair questions</h2>
       <ul class="qs" role="list">
         <li><button type="button" class="q" aria-expanded="true" aria-controls="a1" id="q1">Does my audio leave my Mac?</button>
-          <div class="a" id="a1" role="region" aria-labelledby="q1"><p>No. Whisper runs on your Mac. A recording is kept on disk only until its transcript comes back, so a crash can’t lose what you said, then it’s deleted.</p></div></li>
+          <div class="a" id="a1" role="region" aria-labelledby="q1"><p>Not unless you choose cloud transcription and agree to it. By default Whisper runs on your Mac. A dictation’s recording is deleted once its transcript comes back. If transcription fails, it stays on your Mac for 7 days so you can try again; you can change that or turn it off. Parla Notes, coming in v0.11.0, keeps audio on your Mac with the note.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a2" id="q2">Do I need an AI key?</button>
           <div class="a" id="a2" role="region" aria-labelledby="q2" hidden><p>No. Without one, Parla types exactly what Whisper heard. Add an Anthropic, OpenAI, Groq or Gemini key, or point it at Ollama or LM Studio, to get the cleaned-up sentence.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a3" id="q3">Which apps does it type into?</button>
@@ -289,7 +291,7 @@
           <div class="a" id="a6" role="region" aria-labelledby="q6" hidden><p>The Mac app is the one to use today. iPhone and Android apps are coming soon. A Linux version is in the repository and still being tested on real hardware.</p></div></li>
       </ul>
     </div>
-    <div class="faq-pane" aria-hidden="true"><p id="faq-pane-text">No. Whisper runs on your Mac. A recording is kept on disk only until its transcript comes back, so a crash can’t lose what you said, then it’s deleted.</p></div>
+    <div class="faq-pane" aria-hidden="true"><p id="faq-pane-text">Not unless you choose cloud transcription and agree to it. By default Whisper runs on your Mac. A dictation’s recording is deleted once its transcript comes back. If transcription fails, it stays on your Mac for 7 days so you can try again; you can change that or turn it off. Parla Notes, coming in v0.11.0, keeps audio on your Mac with the note.</p></div>
   </section>
 </main>
 
