@@ -748,11 +748,12 @@ extension AudioImportTests {
         let (r, p, url) = try timedRig()
         var settings = try r.store.savedRetrySnapshot()
         for engine in [RecognitionEngine.appleSpeech, .parakeet] {
-            settings.recognitionEngine = engine; settings.appleSpeechLocale = "en-US"
+            settings.recognitionEngine = engine; settings.appleSpeechLocale = "en-US"; settings.language = "en" // both engines speak it
             try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
             await runTimed(r, url); XCTAssertNil(r.owner.review); XCTAssertEqual(p.constructions, 0)
+            XCTAssertEqual(r.owner.message, "Timestamps need Whisper."); XCTAssertNil(r.owner.job); XCTAssertNil(r.chain); XCTAssertEqual(r.reads, 0)
         }
-        settings.recognitionEngine = .whisper; try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
+        settings.recognitionEngine = .whisper; settings.language = "hi"; try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
         // The production post-reader origin gate, with authored conversion facts;
         // no new native conversion experiment is run for timed mode.
         let converted = ImportedAudio.SourceInfo(sourceRate: 44_100, sourceFrames: 352_800, outputFrames: 128_000, origin: .systemPCMConversion, clippedSamples: 0)
@@ -771,8 +772,8 @@ extension AudioImportTests {
     @MainActor func testTimedAutoDetectWithAMultilingualModelRefusesBeforeAnyJobAndChosenLanguageStillTimes() async throws {
         let (r, p, url) = try timedRig(), message = "Timestamps need a chosen language. Choose one in General, or transcribe without timestamps."
         var settings = try r.store.savedRetrySnapshot()
-        for path in ["/fake/global.bin", "/fake/ggml-small-q5_1.bin"] {
-            settings.whisperModelPath = path; settings.language = nil
+        for (path, language) in [("/fake/global.bin", nil), ("/fake/ggml-small-q5_1.bin", nil), ("/fake/ggml-small-q5_1.bin", "auto")] as [(String, String?)] {
+            settings.whisperModelPath = path; settings.language = language
             try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
             await runTimed(r, url)
             XCTAssertEqual(r.owner.message, message); XCTAssertNil(r.owner.job); XCTAssertFalse(r.owner.busy)
@@ -788,7 +789,7 @@ extension AudioImportTests {
         try await r.close()
     }
     func testTimestampsRowNeedsAChosenLanguageOnlyForMultilingualModelsOnAutoDetect() {
-        for (model, language, available) in [("ggml-base.bin", nil, false), ("ggml-large-v3-turbo-q5_0.bin", nil, false), ("custom.bin", nil, false),
+        for (model, language, available) in [("ggml-base.bin", nil, false), ("ggml-large-v3-turbo-q5_0.bin", nil, false), ("custom.bin", nil, false), ("ggml-base.bin", "auto", false),
                                              ("ggml-base.bin", "hi", true), ("custom.bin", "hi", true),
                                              ("ggml-base.en.bin", nil, true), ("ggml-base.en.bin", "en", true)] as [(String, String?, Bool)] {
             var settings = Settings(); settings.whisperModelPath = "/fake/" + model; settings.language = language
@@ -797,18 +798,28 @@ extension AudioImportTests {
         }
     }
     /// Settings from before the shared language keep Auto-detect, and a renamed English-only model decodes English.
-    /// Its name can't say so: only the loaded model decides between timing it and the same specific message.
+    /// Its name can't say so, even a catalog name outside Parla's model directory: only the loaded model decides
+    /// between timing it and the same specific message.
     @MainActor func testTimedAutoDetectWithARenamedLegacyModelIsDecidedByTheLoadedModel() async throws {
-        let (r, p, url) = try timedRig()
-        let settings = try JSONDecoder().decode(Settings.self, from: Data(#"{"whisperModelPath":"/fake/renamed.bin","dictionary":["Parla"]}"#.utf8))
-        XCTAssertNil(settings.language)
-        try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
-        p.multilingual = false; p.language = "en"
-        await runTimed(r, url); XCTAssertEqual(r.owner.review?.segments?.cues.map(\.text), p.cueText); XCTAssertEqual(p.timed, [true])
-        p.multilingual = true
-        await runTimed(r, url); XCTAssertNil(r.owner.review); XCTAssertEqual(p.calls, 1)
-        XCTAssertEqual(r.owner.message, "Timestamps need a chosen language. Choose one in General, or transcribe without timestamps.")
-        try await r.close()
+        let message = "Timestamps need a chosen language. Choose one in General, or transcribe without timestamps."
+        func legacy(_ path: String) throws -> ParlaCore.Settings {
+            let settings = try JSONDecoder().decode(Settings.self, from: Data(#"{"whisperModelPath":"\#(path)","dictionary":["Parla"]}"#.utf8))
+            XCTAssertNil(settings.language); return settings
+        }
+        for path in ["/fake/renamed.bin", "/fake/ggml-base.bin"] {
+            let (r, p, url) = try timedRig(), settings = try legacy(path)
+            XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, settings: settings), path)
+            try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
+            p.multilingual = false; p.language = "en"
+            await runTimed(r, url); XCTAssertEqual(r.owner.review?.segments?.cues.map(\.text), p.cueText, path); XCTAssertEqual(p.timed, [true], path)
+            p.multilingual = true
+            await runTimed(r, url); XCTAssertNil(r.owner.review, path); XCTAssertEqual(p.calls, 1, path); XCTAssertEqual(p.constructions, 2, path)
+            XCTAssertEqual(r.owner.message, message, path)
+            try await r.close()
+        }
+        // Parla's own multilingual download is known by name, so it is still refused before loading.
+        let owned = ModelCatalog.directory.appendingPathComponent("ggml-base.bin").path
+        XCTAssertEqual(AudioImportOwner.timestampsUnavailable(.wav, settings: try legacy(owned)), message)
     }
     @MainActor func testB47T4T6RealPreparationPermitTimedPositiveRetryOnlyRefusalAndRevocation() async throws {
         let (r, p, url) = try timedRig()

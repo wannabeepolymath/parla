@@ -84,8 +84,8 @@ final class AudioImportOwner: ObservableObject {
         let request = RecognitionRequest(settings: settings)
         guard request.language == nil, !ModelCatalog.isEnglishOnly(path: request.modelPath) else { return nil }
         // Legacy settings let a renamed English-only model decode English on Auto-detect. Only loading
-        // a custom file tells, so `AudioImportExecution` decides that one case.
-        if ModelCatalog.model(atPath: request.modelPath) == nil, request.loadedModelRefusal(.englishOnly) == nil { return nil }
+        // a file outside the model directory tells, so `AudioImportExecution` decides that one case.
+        if RecognitionFactory.ownedModel(path: request.modelPath) == nil, request.loadedModelRefusal(.englishOnly) == nil { return nil }
         return timestampsNeedLanguage
     }
     static func keepUnavailable(_ format: ImportedAudio.SourceFormat?) -> String? {
