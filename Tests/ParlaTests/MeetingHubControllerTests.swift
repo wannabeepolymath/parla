@@ -1242,6 +1242,46 @@ extension MeetingHubControllerTests {
         XCTAssertEqual(record.failedStep,"transcript"); XCTAssertEqual(record.failure,"This recording couldn't be transcribed.")
         XCTAssertNil(r.controller.activeNote); XCTAssertEqual(r.controller.queuedNotes,[], "a failed note waits for Retry, not the queue")
     }
+    @MainActor func testRecoveredNoteUsesPlacedTimesForTranscriptAndDuration() async throws {
+        let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
+        var settings = r.settings.current; settings.notesRoute = "off"; r.settings.current = settings
+        let note = UUID(), session = UUID(), source = UUID(), segment = UUID(), epoch = UUID(), now = r.clock
+        try r.library.create(.init(id:note,created:now,sources:[.init(label:"Microphone",kind:"microphone")],
+                                   status:.recording,route:"off",audioKept:true))
+        let bottom = try r.notes.bottom(note:note)
+        let store = MeetingSessionStore(root:bottom.rootURL,profile:.init(),bottom:bottom,wallClock:{now})
+        func timing(_ micros: Int64,_ frame: UInt64) -> MeetingSession.Timing {
+            .init(pts:micros,denominator:1_000_000,sample:frame,rate:16_000,epoch:epoch,mapping:.validated)
+        }
+        _ = try store.admit(owner:UUID(),session:session,selections:[.init(instance:source,kind:.microphone,label:"Microphone",generation:1)],
+                            segments:[.init(id:segment,track:0,generation:1,timing:timing(10_000_000,0),canonicalStart:0)],authorized:{true})
+        // Two half-second chunks separated by two seconds of missing audio. Quit before pressing Stop.
+        let wav = Self.halfSecondWAV()
+        for (index,host) in [10_000_000,12_500_000].enumerated() {
+            let frame = UInt64(index) * 8_000
+            let input = try MeetingSessionStore.ChunkInput(session:session,source:source,id:UUID(),generation:1,track:0,
+                sourceGeneration:1,segment:segment,sequence:UInt64(index),start:frame,frames:8_000,timing:timing(Int64(host),frame),bytes:wav)
+            let a = try store.chunkA(input,authorized:{true}), b = try store.chunkB(a,bytes:wav,authorized:{true})
+            _ = try store.chunkC(b,authorized:{true})
+        }
+        store.reserveQuit(); try store.detach()
+        r.controller.maintainSavedMeeting(); guard await drained(r) else { return }
+        let saved = try r.library.load(note), t = try transcript(r,note)
+        XCTAssertEqual(saved.status,.ready)
+        XCTAssertEqual(saved.durationMs,3_000)
+        XCTAssertEqual(t.lines.map(\.start),[0,250,2_500,2_750])
+        XCTAssertEqual(t.lines.map(\.offset),[0,250,0,250])
+        XCTAssertEqual(t.gaps,[.init(track:0,start:500,end:2_500,measured:true),.init(track:0,start:3_000,end:nil)])
+        XCTAssertFalse(t.approximate)
+    }
+
+    private static func halfSecondWAV() -> Data {
+        func le(_ n: Int,_ count: Int) -> Data { Data((0..<count).map { UInt8(truncatingIfNeeded:n >> ($0*8)) }) }
+        var bytes = Data("RIFF".utf8) + le(16_036,4) + Data("WAVEfmt ".utf8) + le(16,4) + le(1,2) + le(1,2)
+        bytes += le(16_000,4) + le(32_000,4) + le(2,2) + le(16,2) + Data("data".utf8) + le(16_000,4)
+        return bytes + Data(repeating:64,count:16_000)
+    }
+
     @MainActor func testTranscriptRebuildsFromAcceptedTextsAfterRestart() async throws {
         let r = try MeetingHubRig(automaticProcessing:true); defer { r.release() }
         guard await hubSaved(r) else { return }
@@ -1254,6 +1294,8 @@ extension MeetingHubControllerTests {
         next.controller.maintainSavedMeeting(); guard await hubComplete({await next.controller.drainActions()}) else { return }
         XCTAssertEqual(next.enqueues,0, "accepted text is read back, not transcribed again")
         XCTAssertEqual(try next.library.load(note).status,.ready)
+        XCTAssertEqual(next.controller.storeChunks(note)?.map { $0.timing.mapping },[.unknown])
+        XCTAssertTrue(try transcript(next,note).approximate)
         XCTAssertEqual(try transcript(next,note).lines,
                        [.init(id:1,track:0,start:0,end:500,text:"Literal raw text\nkept verbatim.",audio:chunk.id.uuidString,offset:0)],
                        "cues lived only in memory: the chunk falls back to one line")
