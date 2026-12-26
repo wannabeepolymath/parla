@@ -24,6 +24,7 @@ private final class ImportTimedNative: @unchecked Sendable {
     var starts: [Int64] = [100, 700], ends: [Int64] = [200, 800]
     var calls = 0, constructions = 0, releases = 0, probes = 0
     var timed: [Bool] = []
+    var multilingual = true, language = "hi"
     var hold: (() -> Void)?
     init(cueText: [String]? = nil) {
         self.cueText = cueText ?? ["A & B --> <v X>", "NOTE\nSTYLE\nREGION\nمرحبا 123 שלום 45\nनमस्ते 👩🏽‍💻"]
@@ -36,12 +37,12 @@ private final class ImportTimedNative: @unchecked Sendable {
     deinit { for pointer in pointers { pointer.deallocate() } }
     func context() -> WhisperCContext {
         constructions += 1
-        var api = WhisperCContext.API(); api.multilingual = true
+        var api = WhisperCContext.API(); api.multilingual = multilingual
         api.knowsLanguage = { ["hi", "en"].contains($0) }
         api.spokenLanguage = { self.probes += 1; return "en" }
         api.full = { params, _, count in
             self.calls += 1; self.timed.append(!params.no_timestamps)
-            XCTAssertEqual(count, 128_000); XCTAssertEqual(String(cString: params.language), "hi")
+            XCTAssertEqual(count, 128_000); XCTAssertEqual(String(cString: params.language), self.language)
             XCTAssertEqual(params.initial_prompt.map { String(cString: $0) }, "Parla")
             self.hold?(); return 0
         }
@@ -765,6 +766,39 @@ extension AudioImportTests {
         } catch { XCTAssertEqual(p.constructions, 0); XCTAssertEqual(p.calls, 0) }
         op.finish()
         await runTimed(r, url); XCTAssertNotNil(r.owner.review?.segments); XCTAssertEqual(p.calls, 1)
+        try await r.close()
+    }
+    @MainActor func testTimedAutoDetectWithAMultilingualModelRefusesBeforeAnyJobAndChosenLanguageStillTimes() async throws {
+        let (r, p, url) = try timedRig(), message = "Timestamps need a chosen language. Choose one in General, or transcribe without timestamps."
+        var settings = try r.store.savedRetrySnapshot()
+        for path in ["/fake/global.bin", "/fake/ggml-small-q5_1.bin"] {
+            settings.whisperModelPath = path; settings.language = nil
+            try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
+            await runTimed(r, url)
+            XCTAssertEqual(r.owner.message, message); XCTAssertNil(r.owner.job); XCTAssertFalse(r.owner.busy)
+            XCTAssertNil(r.chain); XCTAssertEqual(r.reads, 0); XCTAssertEqual(p.constructions, 0)
+        }
+        // The untouched selection still transcribes on Auto-detect with timestamps off.
+        XCTAssertNotNil(r.owner.source)
+        r.bind(); r.hub.startAudioImport(); await r.chain?.value
+        XCTAssertEqual(r.owner.review?.entry.raw, "native original"); XCTAssertEqual(r.owner.message, "Transcript ready.")
+        r.bind(factory: p.factory())
+        settings.language = "hi"; try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
+        await runTimed(r, url); XCTAssertEqual(r.owner.review?.segments?.cues.map(\.text), p.cueText); XCTAssertEqual(p.timed, [true])
+        try await r.close()
+    }
+    /// Settings from before the shared language keep Auto-detect, and a renamed English-only model decodes English.
+    /// Its name can't say so: only the loaded model decides between timing it and the same specific message.
+    @MainActor func testTimedAutoDetectWithARenamedLegacyModelIsDecidedByTheLoadedModel() async throws {
+        let (r, p, url) = try timedRig()
+        let settings = try JSONDecoder().decode(Settings.self, from: Data(#"{"whisperModelPath":"/fake/renamed.bin","dictionary":["Parla"]}"#.utf8))
+        XCTAssertNil(settings.language)
+        try r.store.save(settings); r.hub.refreshAudioImportConfiguration()
+        p.multilingual = false; p.language = "en"
+        await runTimed(r, url); XCTAssertEqual(r.owner.review?.segments?.cues.map(\.text), p.cueText); XCTAssertEqual(p.timed, [true])
+        p.multilingual = true
+        await runTimed(r, url); XCTAssertNil(r.owner.review); XCTAssertEqual(p.calls, 1)
+        XCTAssertEqual(r.owner.message, "Timestamps need a chosen language. Choose one in General, or transcribe without timestamps.")
         try await r.close()
     }
     @MainActor func testB47T4T6RealPreparationPermitTimedPositiveRetryOnlyRefusalAndRevocation() async throws {
