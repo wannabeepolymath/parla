@@ -75,10 +75,18 @@ final class AudioImportOwner: ObservableObject {
 
     /// Saved imports store raw text only (see the feature doc), so the Save path never times.
     static let keepDetail = "Saves the chosen file, then transcribes it without timestamps"
-    /// Why a page control can't succeed for this file or engine; nil when it can. The refusals in
+    static let timestampsNeedLanguage = "Timestamps need a chosen language. Choose one in General, or transcribe without timestamps."
+    /// Why a page control can't succeed for this file or these settings; nil when it can. The refusals in
     /// `start` and `takeSourceForSaved` stay as defence in depth.
-    static func timestampsUnavailable(_ format: ImportedAudio.SourceFormat, engine: RecognitionEngine) -> String? {
-        format != .wav ? "Timestamps need a 16 kHz mono WAV." : engine != .whisper ? "Timestamps need Whisper." : nil
+    static func timestampsUnavailable(_ format: ImportedAudio.SourceFormat, settings: Settings) -> String? {
+        guard format == .wav else { return "Timestamps need a 16 kHz mono WAV." }
+        guard settings.recognitionEngine == .whisper else { return "Timestamps need Whisper." }
+        let request = RecognitionRequest(settings: settings)
+        guard request.language == nil, !ModelCatalog.isEnglishOnly(path: request.modelPath) else { return nil }
+        // Legacy settings let a renamed English-only model decode English on Auto-detect. Only loading
+        // a custom file tells, so `AudioImportExecution` decides that one case.
+        if ModelCatalog.model(atPath: request.modelPath) == nil, request.loadedModelRefusal(.englishOnly) == nil { return nil }
+        return timestampsNeedLanguage
     }
     static func keepUnavailable(_ format: ImportedAudio.SourceFormat?) -> String? {
         format == .m4a || format == .mp3 ? "M4A and MP3 files can’t be kept yet." : nil
@@ -136,6 +144,7 @@ final class AudioImportOwner: ObservableObject {
             message = "Timestamps need a 16 kHz mono WAV. Use Transcribe for this file."
             return nil // Keep the untouched selection available for explicit raw Start.
         }
+        if mode == .experimentalTimed, let reason = Self.timestampsUnavailable(source.format, settings: settings) { message = reason; return nil }
         let job = Job(source: source, settings: settings, selectionEpoch: selectionEpoch, preparationEpoch: preparationEpoch, diagnostics: diagnostics, mode: mode)
         self.source = nil; self.job = job; review = nil; busy = true
         message = "Transcribing…"
@@ -281,7 +290,13 @@ final class AudioImportOwner: ObservableObject {
                         return decoded.samples
                     },
                     validate: { guard job.current else { throw CancellationError() } }, active: { job.current },
-                    authorize: { job.authorize(store) }, rawOnly: true, timed: job.mode == .experimentalTimed, enter: enter, load: load)
+                    authorize: { job.authorize(store) }, rawOnly: true, timed: job.mode == .experimentalTimed, enter: enter, load: { request in
+                        let handle = try await load(request)
+                        guard job.mode != .experimentalTimed || request.language != nil || handle.client.capabilities.modelLanguages != .multilingual else {
+                            throw RecordingStore.Failure(AudioImportOwner.timestampsNeedLanguage)
+                        }
+                        return handle
+                    })
                 guard let sourceInfo else { throw CancellationError() }
                 result = .success(AudioImportOwner.Completed(raw: recognition.raw, sourceInfo: sourceInfo, segments: recognition.segments,
                                                              recognition: recognition.recognition))

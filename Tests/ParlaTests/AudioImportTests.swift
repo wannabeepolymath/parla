@@ -787,6 +787,15 @@ extension AudioImportTests {
         await runTimed(r, url); XCTAssertEqual(r.owner.review?.segments?.cues.map(\.text), p.cueText); XCTAssertEqual(p.timed, [true])
         try await r.close()
     }
+    func testTimestampsRowNeedsAChosenLanguageOnlyForMultilingualModelsOnAutoDetect() {
+        for (model, language, available) in [("ggml-base.bin", nil, false), ("ggml-large-v3-turbo-q5_0.bin", nil, false), ("custom.bin", nil, false),
+                                             ("ggml-base.bin", "hi", true), ("custom.bin", "hi", true),
+                                             ("ggml-base.en.bin", nil, true), ("ggml-base.en.bin", "en", true)] as [(String, String?, Bool)] {
+            var settings = Settings(); settings.whisperModelPath = "/fake/" + model; settings.language = language
+            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(.wav, settings: settings),
+                           available ? nil : "Timestamps need a chosen language. Choose one in General, or transcribe without timestamps.", "\(model) \(language ?? "auto")")
+        }
+    }
     /// Settings from before the shared language keep Auto-detect, and a renamed English-only model decodes English.
     /// Its name can't say so: only the loaded model decides between timing it and the same specific message.
     @MainActor func testTimedAutoDetectWithARenamedLegacyModelIsDecidedByTheLoadedModel() async throws {
@@ -1472,21 +1481,22 @@ final class AudioImportPageControlTests: XCTestCase {
     }
     func testTimestampsAndKeepAreUnavailableForFilesThatCannotUseThem() {
         for format in [ImportedAudio.SourceFormat.m4a, .mp3, .mov] {
-            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(format, engine: .whisper), "Timestamps need a 16 kHz mono WAV.")
+            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(format, settings: Settings()), "Timestamps need a 16 kHz mono WAV.")
         }
         for format in [ImportedAudio.SourceFormat.m4a, .mp3] {
             XCTAssertEqual(AudioImportOwner.keepUnavailable(format), "M4A and MP3 files can’t be kept yet.")
         }
         // An eligible WAV with Whisper still offers timestamps; WAV and MOV can still be kept.
-        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, engine: .whisper))
+        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, settings: Settings()))
         XCTAssertNil(AudioImportOwner.keepUnavailable(.wav)); XCTAssertNil(AudioImportOwner.keepUnavailable(.mov))
         XCTAssertNil(AudioImportOwner.keepUnavailable(nil))
     }
     func testTimestampsNeedWhisper() {
         for engine in [RecognitionEngine.appleSpeech, .parakeet] {
-            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(.wav, engine: engine), "Timestamps need Whisper.")
+            var settings = Settings(); settings.recognitionEngine = engine
+            XCTAssertEqual(AudioImportOwner.timestampsUnavailable(.wav, settings: settings), "Timestamps need Whisper.")
         }
-        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, engine: .whisper))
+        XCTAssertNil(AudioImportOwner.timestampsUnavailable(.wav, settings: Settings()))
     }
     func testByteLimitMessageSaysHowLongA48kHzWAVCanBe() throws {
         let physical = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil)); defer { free(physical) }

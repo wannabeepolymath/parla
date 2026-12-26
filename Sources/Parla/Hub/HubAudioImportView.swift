@@ -31,7 +31,7 @@ struct HubAudioImportView: View {
                         }
                     }
                     HubDivider()
-                    let noTimestamps = AudioImportOwner.timestampsUnavailable(source.format, engine: model.settings.recognitionEngine)
+                    let noTimestamps = AudioImportOwner.timestampsUnavailable(source.format, settings: model.settings)
                     HubToggleRow("Include timestamps",
                                  detail: noTimestamps ?? "Needs Whisper, a 16 kHz WAV and a chosen language",
                                  isOn: Binding(get: { timestamps && noTimestamps == nil }, set: { timestamps = $0 }))
