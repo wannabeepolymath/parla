@@ -1183,7 +1183,7 @@ struct PrivacyPage: View {
                 HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text, notes", isExpanded: $showDetails)
                 if showDetails {
                     HubDivider()
-                    HubRow("Password fields are protected", detail: "Parla never types, saves or sends anything in a password field")
+                    HubRow("No dictation in password fields", detail: "Parla won’t start in one, and checks again before it uploads audio, cleans up online or types")
                     HubDivider()
                     HubRow("Your clipboard is restored", detail: "Parla pastes through the clipboard, then puts back what was there")
                     HubDivider()
