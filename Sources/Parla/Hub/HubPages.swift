@@ -414,7 +414,7 @@ extension View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Parla will send each recording to \(host) for transcription. If the cloud is unavailable, Parla uses your local model.")
+            Text("Parla will send your dictations and words from your dictionary to \(host) for transcription, but never audio from spoken commands, Notes or imported files. If the cloud is unavailable, Parla uses your Whisper model, if it is downloaded and supports your language.")
         }
     }
 }
@@ -1170,13 +1170,17 @@ struct PrivacyPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
             HubSection(nil) {
-                if model.settings.recognitionEngine == .cloud, model.settings.cloudTranscription.consented {
-                    HubRow("Speech recognition uses the cloud", detail: "Your dictations go to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary, unless a profile uses another engine. Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
+                // A profile can pick the Cloud engine while the main engine is local; consent is still required to upload.
+                let everywhere = model.settings.recognitionEngine == .cloud
+                if model.settings.cloudTranscription.consented,
+                   everywhere || model.settings.profiles.contains(where: { $0.recognitionEngine == .cloud }) {
+                    HubRow(everywhere ? "Speech recognition uses the cloud" : "Speech recognition uses the cloud in some apps",
+                           detail: "\(everywhere ? "Your dictations go" : "Dictations in apps whose profile uses the Cloud engine go") to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary\(everywhere ? ", unless a profile uses another engine" : "; everywhere else your audio stays on this Mac"). Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
                 } else {
                     HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
                 }
                 HubDivider()
-                HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text", isExpanded: $showDetails)
+                HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text, notes", isExpanded: $showDetails)
                 if showDetails {
                     HubDivider()
                     HubRow("Password fields are protected", detail: "Parla never types, saves or sends anything in a password field")
@@ -1189,6 +1193,8 @@ struct PrivacyPage: View {
                            + (model.surroundingPolicy?.revision != nil ? "Currently on for one app." : "Currently off.")) {
                         Button("Manage") { model.requestedPage = .profiles }.buttonStyle(HubButtonStyle())
                     }
+                    HubDivider()
+                    HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text.")
                 }
             }
 

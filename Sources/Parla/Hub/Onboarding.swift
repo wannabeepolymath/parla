@@ -23,8 +23,8 @@ struct OnboardingView: View {
     private static let subtitles = [
         // The mic is opened per dictation by default (warm mic is opt-in).
         "Parla listens while you dictate and types what you say into the app you’re using.",
-        // Scoped to audio on purpose: online cleanup does send text.
-        "Speech recognition runs on this Mac. Your audio never leaves it.",
+        // Local is the default here; the Cloud engine can be chosen later in General.
+        "Speech recognition runs on this Mac, and your audio stays here unless you later choose the Cloud engine. Online cleanup, if you use it, gets text only.",
         "" // step 3 names the configured key, see subtitle
     ]
     /// One centered column for header, steps and footer controls.
