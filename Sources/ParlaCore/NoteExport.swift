@@ -27,7 +27,7 @@ public enum NoteExport {
                 let box = item.type == "task" ? (record.checked.contains(item.id) ? "[x] " : "[ ] ") : ""
                 let extra = [item.owner,item.due].compactMap { $0 }.map(literal)
                 let text = item.type == "quote" ? "“\(literal(item.text))”" : literal(item.text)
-                return "- \(box)\(text)\(extra.isEmpty ? "" : " (\(extra.joined(separator:", ")))") [\(clock(start(item,starts) ?? 0))]"
+                return "- \(box)\(text)\(extra.isEmpty ? "" : " (\(extra.joined(separator:", ")))")\(start(item,starts).map { " [\(clock($0))]" } ?? "")"
             }.joined(separator:"\n") + "\n"
         }
         return out
@@ -49,12 +49,13 @@ public enum NoteExport {
     }
 
     /// Sections in kind order with their display heading (nil when the kind hides it). An item is kept only when every
-    /// line it cites exists; a section left with no items is omitted.
+    /// line it cites exists; a line citing nothing is kept only in edited notes, where a person added it. A section left
+    /// with no items is omitted.
     public static func visibleSections(_ document: NoteDocument?, starts: [Int: Int64]) -> [(id: String, heading: String?, items: [NoteDocument.Item])] {
         guard let document else { return [] }
         let kind = NoteKind.named(document.kind)
         return document.sections.compactMap { section in
-            let items = section.items.filter { !$0.lines.isEmpty && $0.lines.allSatisfy { starts[$0] != nil } }
+            let items = section.items.filter { (document.edited == true || !$0.lines.isEmpty) && $0.lines.allSatisfy { starts[$0] != nil } }
             guard !items.isEmpty else { return nil }
             let definition = kind?.sections.first { $0.id == section.id }
             return (section.id,definition.map { $0.showsHeading ? $0.heading : nil } ?? section.id,items)
@@ -89,7 +90,7 @@ public enum NoteExport {
     /// route is overwritten by later attempts, and notes.json does not record the provider, so it is never named.
     /// `device` names where on-device notes ran: "Mac" or "iPhone".
     public static func processed(_ document: NoteDocument?, device: String = "Mac") -> String? {
-        document.map { $0.route == "provider" ? "Notes written by your AI provider" : "Notes written on this \(device)" }
+        document.map { ($0.route == "provider" ? "Notes written by your AI provider" : "Notes written on this \(device)") + ($0.edited == true ? ", edited by you" : "") }
     }
 
     /// "28 Nov 2026, 3:10 PM".

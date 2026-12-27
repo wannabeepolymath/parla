@@ -13,6 +13,7 @@ struct HubNotesView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var confirmDelete = false
+    @FocusState private var editing: String?
 
     init(hub: HubModel, controller: MeetingHubController, openSettings: @escaping () -> Void) {
         self.hub = hub; self.controller = controller; self.openSettings = openSettings
@@ -43,6 +44,11 @@ struct HubNotesView: View {
         .alert("Delete this note and its recording? This can't be undone.",isPresented:$confirmDelete) {
             Button("Cancel",role:.cancel) {}
             Button("Delete",role:.destructive) { notes.delete() }
+        }
+        // Constant: each button answers, and the answer closes the alert.
+        .alert(notes.rewriteConfirmation ?? "",isPresented:.constant(notes.rewriteConfirmation != nil)) {
+            Button("Cancel",role:.cancel) { notes.confirmRewrite(false) }
+            Button("Write again") { notes.confirmRewrite(true) }
         }
     }
 
@@ -105,8 +111,14 @@ struct HubNotesView: View {
             }
             Spacer(minLength:8)
             if notes.note != nil {
-                Button("Copy",action:notes.copy).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport)
-                Button("Export",action:export).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport)
+                if notes.draft != nil {
+                    Button("Cancel",action:notes.cancelEdits).buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityHint("Discards your edits.")
+                    Button("Done",action:notes.saveEdits).buttonStyle(HubButtonStyle()).accessibilityHint("Saves your edits.")
+                } else {
+                    Button("Edit",action:notes.beginEditing).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canEdit)
+                }
+                Button("Copy",action:notes.copy).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport).help(notes.editWait ?? "")
+                Button("Export",action:export).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport).help(notes.editWait ?? "")
             }
             Menu {
                 ForEach(notes.sourceOptions) { option in
@@ -189,7 +201,7 @@ struct HubNotesView: View {
             } label: {
                 Text(notes.switchingKind ? "Writing notes…" : (NoteKind.named(note.kind)?.name ?? "Kind"))
             }
-            .menuStyle(.borderlessButton).fixedSize().disabled(!notes.canSwitchKind)
+            .menuStyle(.borderlessButton).fixedSize().disabled(!notes.canSwitchKind).help(notes.editWait ?? "")
             .accessibilityLabel("Kind of note: \(NoteKind.named(note.kind)?.name ?? "none")")
             if note.kindChosen == nil,notes.document != nil { Text("picked automatically").font(.system(size:12)) }
         }
@@ -205,7 +217,10 @@ struct HubNotesView: View {
             if let document = notes.document {
                 if document.dropped > 0 { Text("\(document.dropped) \(document.dropped == 1 ? "line" : "lines") left out because they had no source.") }
             }
-            if notes.hasPrevious { Button("Restore previous",action:notes.restorePrevious) }
+            if notes.hasPrevious {
+                Button("Restore previous",action:notes.restorePrevious).disabled(notes.editWait != nil)
+                if let wait = notes.editWait { Text(wait) }
+            }
             Divider()
             Button("Delete note…",role:.destructive) { confirmDelete = true }.disabled(!notes.canDelete)
         } label: { Image(systemName:"ellipsis.circle") }
@@ -225,12 +240,13 @@ struct HubNotesView: View {
             ForEach(Array(notes.banners.enumerated()),id:\.offset) { _,banner in
                 HubBanner(text:banner.detail.map { "\(banner.title) \($0)" } ?? banner.title,
                           actionTitle:banner.retry ? "Retry" : nil,action:notes.retry)
-                    .padding(.top,12)
+                    .disabled(notes.editWait != nil).help(notes.editWait ?? "").padding(.top,12)
             }
             if note.status != .ready,note.status != .failed,let status = HubNotesModel.status(note) {
                 Text(status).font(.system(size:13)).foregroundStyle(Theme.muted).padding(.top,20)
             }
-            ForEach(notes.sections,id:\.id) { section in
+            if let draft = notes.draft { ForEach(draft.sections) { editSection($0) } }
+            ForEach(notes.draft == nil ? notes.sections : [],id:\.id) { section in
                 if let heading = section.heading {
                     Text(heading).font(.system(size:12.5,weight:.semibold)).foregroundStyle(Theme.muted).padding(.top,20).padding(.bottom,2)
                 } else { Spacer().frame(height:12) }
@@ -240,8 +256,37 @@ struct HubNotesView: View {
         }
     }
 
+    private func editSection(_ section: HubNotesModel.DraftSection) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(section.heading).font(.system(size:12.5,weight:.semibold)).foregroundStyle(Theme.muted)
+            ForEach(section.lines) { line in
+                HStack(alignment:.top,spacing:8) {
+                    VStack(alignment:.leading,spacing:4) {
+                        TextField("Line",text:Binding(get:{ line.text },set:{ notes.editLine(line.id,text:$0) }),axis:.vertical)
+                            .hubField().labelsHidden().focused($editing,equals:line.id).accessibilityLabel("Line in \(section.heading)")
+                        if line.type == "task" {
+                            HStack(spacing:8) {
+                                TextField("Owner",text:Binding(get:{ line.owner },set:{ notes.editLine(line.id,text:notes.draftText(line.id) ?? line.text,owner:$0) }))
+                                TextField("Due",text:Binding(get:{ line.due },set:{ notes.editLine(line.id,text:notes.draftText(line.id) ?? line.text,due:$0) }))
+                            }
+                            .hubField()
+                        }
+                    }
+                    HubIconButton("trash",label:"Delete line: \(line.text)") { notes.deleteLine(line.id) }
+                }
+            }
+            Button("Add a line") {
+                notes.addLine(to:section.id,text:"")
+                let added = notes.draft?.sections.first { $0.id == section.id }?.lines.last?.id
+                DispatchQueue.main.async { editing = added } // once its field exists
+            }
+            .buttonStyle(.plain).font(.system(size:12.5)).foregroundStyle(Theme.accent).accessibilityLabel("Add a line to \(section.heading)")
+        }
+        .padding(.top,20)
+    }
+
     private func itemView(_ item: NoteDocument.Item, type: String) -> some View {
-        let open = notes.openProof == item.id, start = NoteExport.start(item,notes.starts) ?? 0
+        let open = notes.openProof == item.id, start = NoteExport.start(item,notes.starts)
         return VStack(alignment:.leading,spacing:0) {
             HStack(alignment:.firstTextBaseline,spacing:10) {
                 if type == "task" {
@@ -250,25 +295,29 @@ struct HubNotesView: View {
                 } else if type != "prose",type != "quote" {
                     Circle().fill(Theme.text).frame(width:5,height:5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
                 }
-                Button { notes.openProof = open ? nil : item.id } label: {
-                    HStack(alignment:.firstTextBaseline,spacing:12) {
-                        itemText(item,type:type).frame(maxWidth:.infinity,alignment:.leading)
-                        Label(NoteExport.clock(start),systemImage:"play.fill")
-                            .font(.system(size:11.5).monospacedDigit()).labelStyle(.titleAndIcon)
-                            .foregroundStyle(open ? Theme.onAccent : Theme.muted)
-                            .padding(.horizontal,8).padding(.vertical,2)
-                            .background(Capsule().fill(open ? Theme.accent : Color.clear))
-                            .overlay(Capsule().stroke(open ? Color.clear : Theme.border))
+                if let start {
+                    Button { notes.openProof = open ? nil : item.id } label: {
+                        HStack(alignment:.firstTextBaseline,spacing:12) {
+                            itemText(item,type:type).frame(maxWidth:.infinity,alignment:.leading)
+                            Label(NoteExport.clock(start),systemImage:"play.fill")
+                                .font(.system(size:11.5).monospacedDigit()).labelStyle(.titleAndIcon)
+                                .foregroundStyle(open ? Theme.onAccent : Theme.muted)
+                                .padding(.horizontal,8).padding(.vertical,2)
+                                .background(Capsule().fill(open ? Theme.accent : Color.clear))
+                                .overlay(Capsule().stroke(open ? Color.clear : Theme.border))
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .modifier(ItemKeys(open:{ notes.openProof = notes.openProof == item.id ? nil : item.id },play:{
+                        guard let proof = notes.proof(item) else { return }
+                        notes.openProof = item.id; notes.play(proof,key:item.id)
+                    }))
+                    .accessibilityLabel("\(item.text), at \(spoken(start)), has source")
+                    .accessibilityHint(open ? "Closes the words it came from" : "Opens the words it came from")
+                } else { // a line the person added: nothing to play or open
+                    itemText(item,type:type).frame(maxWidth:.infinity,alignment:.leading)
                 }
-                .buttonStyle(.plain)
-                .modifier(ItemKeys(open:{ notes.openProof = notes.openProof == item.id ? nil : item.id },play:{
-                    guard let proof = notes.proof(item) else { return }
-                    notes.openProof = item.id; notes.play(proof,key:item.id)
-                }))
-                .accessibilityLabel("\(item.text), at \(spoken(start)), has source")
-                .accessibilityHint(open ? "Closes the words it came from" : "Opens the words it came from")
             }
             .padding(.vertical,type == "prose" ? 6 : 9)
             if open,let proof = notes.proof(item) { proofView(proof,key:item.id).padding(.bottom,12) }

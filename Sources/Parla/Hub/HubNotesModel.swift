@@ -22,8 +22,36 @@ import ParlaCore
     struct Banner: Equatable { let title: String; let detail: String?; let retry: Bool }
     struct SourceOption: Identifiable, Equatable { let id: String; let label: String } // id: bundle id, "" for the mic alone
     enum Tab: Hashable { case notes, transcript }
+    struct DraftLine: Identifiable {
+        let id: String, type: String, lines: [Int]  // id: the item's id when opened; a new one for an added line
+        var text: String, owner: String, due: String
+        /// nil when the text is blank: saving leaves the line out.
+        var item: NoteDocument.Item? {
+            let parts = [text,owner,due].map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
+            return parts[0].isEmpty ? nil : .init(type:type,text:parts[0],owner:parts[1].isEmpty ? nil : parts[1],due:parts[2].isEmpty ? nil : parts[2],lines:lines)
+        }
+    }
+    struct DraftSection: Identifiable { let id: String, heading: String, type: String; var lines: [DraftLine] }
+    /// The open editor: its own note, bytes and lines, so a later selection or reload cannot redirect a save.
+    struct Draft {
+        let note: UUID, opened: Data, document: NoteDocument, unchanged: [NoteDocument.Section]
+        var sections: [DraftSection]
+        init(note: UUID, opened: Data, document: NoteDocument, sections: [DraftSection]) {
+            self.note = note; self.opened = opened; self.document = document; self.sections = sections; unchanged = Self.written(sections)
+        }
+        var written: [NoteDocument.Section] { Self.written(sections) }
+        /// Identical lines merge, as in `NoteGenerator`; a section left with no lines goes.
+        private static func written(_ sections: [DraftSection]) -> [NoteDocument.Section] {
+            var seen = Set<String>()
+            return sections.compactMap { section in
+                let items = section.lines.compactMap(\.item).filter { seen.insert($0.id).inserted }
+                return items.isEmpty ? nil : .init(id:section.id,items:items)
+            }
+        }
+    }
     static let waitText = "Available when the current note finishes."
     static let unknownSource = "Part of this recording may be missing."
+    static let retryOff = "Retry is off because you edited these notes."
 
     let controller: MeetingHubController
     private let savedSource: () -> NotesSource, saveSource: (NotesSource) -> Void, settings: () -> Settings
@@ -37,10 +65,22 @@ import ParlaCore
     @Published private(set) var unreadable = 0
     @Published var search = "" { didSet { if search != oldValue { refreshSearch() } } }
     @Published private(set) var matches: Set<UUID>?
-    @Published var selected: UUID? { didSet { if selected != oldValue { openProof = nil; stopPlayback(); if !applying { loadSelected() } } } }
+    @Published var selected: UUID? {
+        didSet {
+            guard selected != oldValue else { return }
+            if let note = draft?.note,note != selected {
+                saveEdits()
+                if draft != nil { selected = note; return } // not saved: stay on the note being edited
+            }
+            openProof = nil; rewrite = nil; stopPlayback(); if !applying { loadSelected() }
+        }
+    }
     @Published private(set) var transcript: NoteTranscript?
     @Published private(set) var document: NoteDocument?
     @Published private(set) var hasPrevious = false
+    @Published private(set) var draft: Draft?
+    @Published private var rewrite: (() -> Void)?
+    private var notesData: Data?, previousEdited = false // the exact bytes `document` was read from; the kept copy's flag
     /// The selected note's read has finished; Copy and Export wait for it so they never leave out its content.
     @Published private(set) var noteRead = false
     @Published private(set) var switchingKind = false
@@ -61,6 +101,7 @@ import ParlaCore
         self.controller = controller; self.savedSource = savedSource; self.saveSource = saveSource; self.settings = settings
         self.startRecording = startRecording; self.stopRecording = stopRecording; copyText = copy
         controller.onNoteChanged = { [weak self] _ in self?.reload() }
+        controller.saveEdits = { [weak self] in self?.saveEdits() }
         subscriptions = [
             // A recording starting stops playback; a change in what the controller is doing refreshes gating.
             controller.$activeNote.dropFirst().sink { [weak self] value in if value != nil { self?.stopPlayback() } },
@@ -86,11 +127,11 @@ import ParlaCore
     /// Lists the library, then reads the selected note (the requested one, the current one, else the newest).
     func reload() { load(listing:true) }
 
-    private func loadSelected() { transcript = nil; document = nil; hasPrevious = false; noteRead = false; load(listing:false) }
+    private func loadSelected() { transcript = nil; document = nil; notesData = nil; hasPrevious = false; previousEdited = false; noteRead = false; load(listing:false) }
 
     private struct Loaded: Sendable {
         var listed: [NoteRecord]?, unreadable = 0, id: UUID?
-        var transcript: NoteTranscript?, document: NoteDocument?, hasPrevious = false
+        var transcript: NoteTranscript?, document: NoteDocument?, notesData: Data?, hasPrevious = false, previousEdited = false
     }
 
     private func load(listing: Bool) {
@@ -112,8 +153,10 @@ import ParlaCore
                 guard let id = ids.first else { return out }
                 out.id = id
                 out.transcript = (try? library.readTranscript(id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteTranscript.self,from:$0) }
-                out.document = (try? library.readNotes(id)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(NoteDocument.self,from:$0) }
+                out.notesData = (try? library.readNotes(id)).flatMap { $0 }
+                out.document = out.notesData.flatMap { try? JSONDecoder().decode(NoteDocument.self,from:$0) }
                 out.hasPrevious = (try? library.hasPreviousNotes(id)) ?? false
+                out.previousEdited = (try? library.editedNotes(id))?.previous ?? false
                 return out
             }.value
             self?.apply(loaded,listing:listing ? lists : nil,reads:reads,requested:requested)
@@ -128,7 +171,9 @@ import ParlaCore
         }
         guard reads == noteGeneration,listing == nil || loaded.listed != nil else { return }
         applying = true; selected = loaded.id; applying = false
-        transcript = loaded.transcript; document = loaded.document; hasPrevious = loaded.hasPrevious; noteRead = true
+        guard selected == loaded.id else { return } // an unsaved draft kept its own note selected
+        transcript = loaded.transcript; document = loaded.document; notesData = loaded.notesData
+        hasPrevious = loaded.hasPrevious; previousEdited = loaded.previousEdited; noteRead = true
     }
 
     /// Waits for the reads in flight (tests, and callers that act on what the page shows).
@@ -271,13 +316,13 @@ import ParlaCore
     func time(_ ms: Int64, proof: Bool = false) -> String { (proof && transcript?.approximate == true ? "about " : "") + NoteExport.clock(ms) }
 
     /// `chunks` is the note's store when it is open, nil when not checked (see `MeetingHubController.retryStep`). A gap's
-    /// Retry is offered only while the note's audio exists.
+    /// Retry is offered only while the note's audio exists. `edited` is the current or the kept notes.
     static func banners(_ note: NoteRecord, transcript: NoteTranscript?, document: NoteDocument?, unknownCoverage: Bool,
-                        audioGone: Bool, route: String, chunks: [MeetingSessionStore.ChunkMetadata]? = nil) -> [Banner] {
+                        audioGone: Bool, route: String, chunks: [MeetingSessionStore.ChunkMetadata]? = nil, edited: Bool = false) -> [Banner] {
         guard note.status == .ready || note.status == .failed else { return [] }
         var out: [Banner] = []
         let chunks = audioGone ? [] : chunks
-        let retry = MeetingHubController.retryStep(note,transcript:transcript,document:document,chunks:chunks)
+        let retry = MeetingHubController.retryStep(note,transcript:transcript,document:document,chunks:chunks,edited:edited)
         if note.status == .failed { out.append(.init(title:note.failure ?? "This note couldn't be finished.",detail:nil,retry:retry != nil)) }
         let gaps = transcript?.gaps ?? []
         let retried = note.status == .ready && retry == .saved ? gaps.firstIndex { MeetingHubController.retranscribable($0,chunks) } : nil
@@ -285,6 +330,9 @@ import ParlaCore
             out.append(.init(title:"Not captured, \(NoteExport.clock(gap.start)) to \(NoteExport.clock(gap.end ?? gap.start)).",
                              detail:gap.track == 1 ? "The other side's audio stopped and came back." : "Your microphone stopped and came back.",
                              retry:index == retried))
+        }
+        if edited,MeetingHubController.retryStep(note,transcript:transcript,document:document,chunks:chunks) == .saved {
+            out.append(.init(title:retryOff,detail:nil,retry:false))
         }
         if unknownCoverage || gaps.contains(where:{ $0.end == nil }) { out.append(.init(title:unknownSource,detail:nil,retry:false)) }
         if let windows = document?.incompleteWindows,!windows.isEmpty {
@@ -302,7 +350,7 @@ import ParlaCore
         guard let note = note else { return [] }
         let live = controller.loadedNote == note.id ? controller.model.metadata : nil
         return Self.banners(note,transcript:transcript,document:document,unknownCoverage:live?.unknownCoverage == true,audioGone:audioGone,
-                            route:settings().notesRoute,chunks:live?.chunks)
+                            route:settings().notesRoute,chunks:live?.chunks,edited:document?.edited == true || previousEdited)
     }
 
     static func gone(_ metadata: MeetingSessionStore.Metadata) -> Bool {
@@ -333,37 +381,91 @@ import ParlaCore
 
     func delete() {
         guard canDelete,let id = selected else { return }
+        let open = draft; draft = nil // leaving during the delete must not save to this note
         stopPlayback()
         Task {
             do { try await controller.deleteNote(id); selected = nil }
-            catch { message = "Couldn't finish deleting. Try again." }
+            catch { message = "Couldn't finish deleting. Try again."; if selected == id,draft == nil { draft = open } }
             reload()
         }
     }
 
-    // MARK: Written notes (inert until the editor is implemented)
+    // MARK: Editing the written notes
 
-    var canEdit: Bool { false }
-    var editWait: String? { nil }
-    func beginEditing() {}
-    func draftText(_ id: String) -> String? { nil }
-    func editLine(_ id: String, text: String, owner: String? = nil, due: String? = nil) {}
-    func addLine(to section: String, text: String) {}
-    func saveEdits() {}
-    func cancelEdits() {}
-    var rewriteConfirmation: String? { nil }
-    func confirmRewrite(_ confirmed: Bool) {}
+    var canEdit: Bool {
+        guard draft == nil,noteRead,document != nil,transcript != nil,let note = note,!controller.regenerating.contains(note.id) else { return false }
+        return note.status == .ready || note.status == .failed
+    }
+    var editWait: String? { draft == nil ? nil : "Finish editing first." }
+
+    /// Opens the lines the page shows, plus every section of the kind, empty ones too.
+    func beginEditing() {
+        guard canEdit,let id = selected,let document,let notesData else { return }
+        openProof = nil; stopPlayback(); message = nil; tab = .notes
+        let shown = sections, kind = NoteKind.named(document.kind)?.sections ?? []
+        let all = kind.map { ($0.id,$0.heading,$0.type) }
+            + shown.filter { section in !kind.contains { $0.id == section.id } }.map { ($0.id,$0.heading ?? $0.id,sectionType($0.id)) }
+        draft = Draft(note:id,opened:notesData,document:document,sections:all.map { id,heading,type in
+            DraftSection(id:id,heading:heading,type:type,lines:shown.filter { $0.id == id }.flatMap(\.items).map {
+                DraftLine(id:$0.id,type:$0.type,lines:$0.lines,text:$0.text,owner:$0.owner ?? "",due:$0.due ?? "")
+            })
+        })
+    }
+    func draftText(_ id: String) -> String? { draft?.sections.flatMap(\.lines).first { $0.id == id }?.text }
+    /// A nil owner or due stays as it is; an empty one is cleared.
+    func editLine(_ id: String, text: String, owner: String? = nil, due: String? = nil) {
+        guard let s = draft?.sections.firstIndex(where:{ $0.lines.contains { $0.id == id } }),
+              var line = draft?.sections[s].lines.first(where:{ $0.id == id }) else { return }
+        line.text = text; line.owner = owner ?? line.owner; line.due = due ?? line.due
+        draft?.sections[s].lines = draft?.sections[s].lines.map { $0.id == id ? line : $0 } ?? []
+    }
+    func addLine(to section: String, text: String) {
+        guard let s = draft?.sections.firstIndex(where:{ $0.id == section }),let type = draft?.sections[s].type else { return }
+        draft?.sections[s].lines.append(DraftLine(id:UUID().uuidString,type:type,lines:[],text:text,owner:"",due:""))
+    }
+    func deleteLine(_ id: String) {
+        for s in draft?.sections.indices ?? 0..<0 { draft?.sections[s].lines.removeAll { $0.id == id } }
+    }
+
+    /// Done, and every way out of the editor. Saves to the note the draft was opened from, whatever is selected now; on
+    /// failure the draft stays for another try.
+    func saveEdits() {
+        guard let draft else { return }
+        let old = draft.document, sections = draft.written
+        guard sections != draft.unchanged else { return cancelEdits() }
+        let document = NoteDocument(kind:old.kind,title:old.title,sections:sections,route:old.route,model:old.model,generatedAt:old.generatedAt,
+                                    dropped:old.dropped,incompleteWindows:old.incompleteWindows,edited:true)
+        do {
+            let data = try controller.saveNotes(draft.note,document,opened:draft.opened,
+                                                lines:draft.sections.flatMap(\.lines).compactMap { line in line.item.map { (line.id,$0.id) } })
+            if selected == draft.note { self.document = document; notesData = data }
+            cancelEdits()
+        } catch NoteLibrary.Failure.missing { cancelEdits() // the note was deleted: nothing to save to
+        } catch { message = "Couldn't save your edits." }
+    }
+    func cancelEdits() { draft = nil; message = nil }
+
+    /// Set while a rewrite of edited notes waits for the person's answer.
+    var rewriteConfirmation: String? {
+        rewrite == nil ? nil : "Write these notes again? Your edited notes will be replaced. You can bring them back with Restore."
+            + (previousEdited ? " The older edited copy will be deleted." : "")
+    }
+    func confirmRewrite(_ confirmed: Bool) { let run = rewrite; rewrite = nil; if confirmed { run?() } }
+    private func confirmingEdits(_ run: @escaping () -> Void) { if document?.edited == true { rewrite = run } else { run() } }
 
     // MARK: Never wait
 
     var canSwitchKind: Bool {
-        guard let note = note,!switchingKind,settings().notesRoute != "off",transcript?.lines.isEmpty == false else { return false }
+        guard draft == nil,let note = note,!switchingKind,settings().notesRoute != "off",transcript?.lines.isEmpty == false else { return false }
         return note.status == .ready || (note.status == .failed && note.failedStep == "notes")
     }
 
     /// nil is Auto. On failure the old notes stay on screen with the message.
     func switchKind(_ kind: String?) {
         guard canSwitchKind,let id = selected else { return }
+        confirmingEdits { [weak self] in self?.writeKind(id,kind) }
+    }
+    private func writeKind(_ id: UUID, _ kind: String?) {
         switchingKind = true; message = nil
         Task {
             do { try await controller.regenerateNote(id,kind:kind) }
@@ -373,14 +475,17 @@ import ParlaCore
     }
 
     func restorePrevious() {
-        guard let id = selected else { return }
+        guard draft == nil,let id = selected else { return }
         do { try controller.restorePreviousNotes(id) } catch { message = "Couldn't restore the previous notes." }
         reload()
     }
 
-    var canRetry: Bool { banners.contains(where:\.retry) }
+    var canRetry: Bool { draft == nil && noteRead && banners.contains(where:\.retry) }
     func retry() {
-        guard let id = selected else { return }
+        guard canRetry,let id = selected else { return }
+        confirmingEdits { [weak self] in self?.runRetry(id) }
+    }
+    private func runRetry(_ id: UUID) {
         retrying = Task {
             do { try await controller.retryNote(id) }
             catch MeetingSession.Failure.held { message = Self.waitText }
@@ -393,7 +498,7 @@ import ParlaCore
     func isChecked(_ item: NoteDocument.Item) -> Bool { note?.checked.contains(item.id) == true }
     func toggle(_ item: NoteDocument.Item) { if let id = selected { controller.setTask(id,item:item.id,checked:!isChecked(item)) } }
 
-    var canExport: Bool { note != nil && noteRead }
+    var canExport: Bool { draft == nil && note != nil && noteRead }
     func copy() {
         guard canExport,let note = note else { return }
         copyText(NoteExport.notes(record:note,document:document,transcript:transcript))
@@ -450,5 +555,5 @@ import ParlaCore
     func stopPlayback() { timer?.invalidate(); timer = nil; player?.stop(); player = nil; playing = nil }
 
     /// Leaving the page or closing the window.
-    func leave() { stopPlayback() }
+    func leave() { stopPlayback(); saveEdits() }
 }
