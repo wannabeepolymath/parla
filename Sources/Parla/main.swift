@@ -769,6 +769,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reply: { NSApp.reply(toApplicationShouldTerminate: $0) },
         failure: { [weak self] in
             self?.canceledCaptureUndo.quitCanceled()
+            MainActor.assumeIsolated { self?.invocation.quitRefused() } // before the message, which its progress pill would cover
             let message = self?.savedImports.shutdownRefusal.map { "Couldn’t quit: " + $0 } ?? (self?.nativePreparation.core.persistenceFailed == true
                 ? "Couldn’t quit: Safe Start couldn’t save. Open Safe Start."
                 : "Couldn’t quit: your clipboard hasn’t been restored yet.")

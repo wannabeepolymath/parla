@@ -101,6 +101,26 @@ import ParlaCore
         }
     }
 
+    func testRefusedQuitStopsOnlyAWithdrawnRecordingAndKeepsItsAudio() async throws {
+        let rig = AutomationRig()
+        rig.keyboard()
+        let s = try XCTUnwrap(rig.accepted)
+        rig.host.quitRefused() // no quit touched it: the person is still dictating
+        XCTAssertTrue(rig.machine.isCapturing); XCTAssertEqual(rig.stops, 0)
+        s.operation.revoke(withdrawing: true)
+        rig.host.quitRefused(); rig.host.quitRefused()
+        rig.send(.stopRequested) // the late key-up
+        XCTAssertEqual(rig.stops, 1); XCTAssertEqual(rig.finalizations, 1); XCTAssertTrue(rig.abortions.isEmpty)
+        await rig.run(s).value
+        XCTAssertEqual(rig.machine.state, .idle); XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
+
+        rig.keyboard()
+        let discarded = try XCTUnwrap(rig.accepted)
+        discarded.operation.revoke()
+        rig.host.quitRefused()
+        XCTAssertEqual(rig.stops, 1) // a person's own discard is not a quit's to finish
+    }
+
     func testWithdrawalInsideTransformInsertionSuppressesRemainingEffects() throws {
         let rig = AutomationRig()
         rig.settings.historyEnabled = true

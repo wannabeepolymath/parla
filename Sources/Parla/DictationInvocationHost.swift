@@ -190,6 +190,13 @@ import ParlaCore
         send(.captureEnded(gen: generation, reason: reason))
         synchronizeInput()
     }
+    /// A refused quit leaves a withdrawn recording that can no longer give text. Stop it now, so nobody keeps talking
+    /// to it; its audio is kept like any stopped dictation's.
+    func quitRefused() {
+        guard case .recording(let session) = machine.state, session.operation.isWithdrawn else { return }
+        send(.stopRequested)
+        synchronizeInput()
+    }
     /// `suspendHotkeys: false` is shortcut practice: the tap must stay live to
     /// see the release, and `ShortcutPractice` keeps every edge away from dictation.
     func beginTryout(suspendHotkeys: Bool = true) -> Bool {
