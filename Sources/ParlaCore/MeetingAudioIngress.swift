@@ -71,7 +71,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     private static let doubtBudget = 50
     private let recordsChunkTimes: Bool, spareChunks: Int
     /// `expected`: the next sample. `previousEnd`: the last chunk's end, nil if unknown. `knownEnd`: the last known end.
-    private var expected: Int64?, previousEnd: Int64?, knownEnd: Int64?, doubts = 0
+    private var expected: Int64?, previousEnd: Int64?, knownEnd: Int64?, doubts = 0, splits = 0
     /// `spareChunks`: ledger chunks this track may use on splits and still record its full length.
     public init(context: Context, recordsChunkTimes: Bool = false, spareChunks: Int = 0) {
         self.context = context; self.recordsChunkTimes = recordsChunkTimes; self.spareChunks = spareChunks
@@ -153,8 +153,8 @@ public final class MeetingAudioIngress: @unchecked Sendable {
         if host-expected >= Self.tolerance {
             self.expected = host
             if let active = buffers.first(where:{$0.mode == .active}),active.frames > 0 {
-                if active.frames >= 6_400,doubts < min(Self.doubtBudget,spareChunks),let standby = buffers.first(where:{$0.mode == .standby}) {
-                    freeze(active); doubts += 1; begin(standby,at:host)
+                if active.frames >= 6_400,doubts < Self.doubtBudget,splits < spareChunks,let standby = buffers.first(where:{$0.mode == .standby}) {
+                    freeze(active); doubts += 1; splits += 1; begin(standby,at:host) // only a split uses a spare chunk
                 } else { doubt(active) }
             }
         }

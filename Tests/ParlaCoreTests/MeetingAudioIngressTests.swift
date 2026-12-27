@@ -43,6 +43,14 @@ final class MeetingAudioIngressTests: XCTestCase {
         try ingress.retire(d.permit); XCTAssertTrue(ingress.facts.settled)
     }
 
+    func testMissingStampDoesNotSpendTheOnlySpareChunk() throws {
+        let ingress = try make(timed:true,spare:1)
+        try feed(ingress,frames:6_399,host:160_000)
+        try feed(ingress,frames:1)
+        try feed(ingress,frames:8_000,host:182_400)
+        XCTAssertNotNil(ingress.readyPermit)
+    }
+
     func testOnlyTwoSplitsFitTwoSpareChunks() throws {
         let ingress = try make(timed:true,spare:2)
         try feed(ingress,frames:480_000,host:160_000)
