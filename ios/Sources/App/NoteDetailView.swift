@@ -276,8 +276,13 @@ struct NoteDetailView: View {
 
     @ViewBuilder private var transcriptTab: some View {
         if let transcript = model.transcript {
+            let pauses = model.pausesBeforeLine
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(transcript.lines, id: \.id) { line in
+                    ForEach(Array((pauses[line.id] ?? []).enumerated()), id: \.offset) { pause in
+                        Text(pause.element).font(.caption).foregroundStyle(Self.soft).frame(maxWidth: .infinity).padding(.vertical, 7)
+                        Rectangle().fill(Self.line).frame(height: 1)
+                    }
                     Button { model.play(line) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(NoteExport.clock(line.start)).font(.caption.monospacedDigit()).foregroundStyle(Self.soft).frame(minWidth: clockWidth, alignment: .leading)

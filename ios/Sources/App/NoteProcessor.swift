@@ -77,8 +77,9 @@ import ParlaCore
             again = false
             while !Task.isCancelled, await step() {}
         } while again && !Task.isCancelled
-        // The handle is held for the recording and released at stop; a cancelled one may be revoked, so it goes too.
-        if recorder.current == nil || Task.isCancelled { recognizer = nil }
+        // The handle is held for the recording and released at stop and while the person has paused; a cancelled one may be
+        // revoked, so it goes too.
+        if recorder.current == nil || recorder.pausedAt != nil || Task.isCancelled { recognizer = nil }
         work = nil; active = nil
         // A request that came in while this worker was finishing or cancelled (resume after expiry) gets a new worker,
         // which keeps the background time that request started.
@@ -136,7 +137,7 @@ import ParlaCore
                                  cues: c.heard?.cues?.map { .init(start: $0.start, end: $0.end, text: $0.text) }, lost: c.heard?.lost ?? true)
         }
         let transcript = NoteTranscript.build(chunks: chunks, speakers: [],
-                                              measuredGaps: capture.gaps.map { .init(track: 0, start: $0.startMs, end: $0.endMs) }, approximate: false)
+                                              measuredGaps: capture.gaps.filter { $0.pausedMs == nil }.map { .init(track: 0, start: $0.startMs, end: $0.endMs) }, approximate: false)
         let unheard = chunks.contains(where: \.lost) && !chunks.contains { $0.text != nil || $0.cues?.isEmpty == false }
         do { try library.writeTranscript(id, JSONEncoder().encode(transcript)) } catch {
             return update(id) { $0.status = .failed; $0.failedStep = "transcript"; $0.failure = Self.untranscribed }

@@ -28,6 +28,7 @@ struct NoteCapture: Codable, Equatable {
     struct Gap: Codable, Equatable {
         var startMs: Int64
         var endMs: Int64?            // nil: audio is missing and its length is unknown
+        var pausedMs: Int64?         // set only on a person's pause: a zero-length marker, nothing is missing
     }
     var state = State.recording
     var chunks: [Chunk] = []
@@ -112,6 +113,8 @@ enum NoteFiles {
     static let saveFailed = "Recording stopped because it couldn't be saved. Everything before that was kept."
     static let inputLost = "Recording stopped because the microphone was lost. Saved."
     static let pausedByCall = "Paused by a call"
+    static let pauseExpired = "Paused for four hours, so the note ended. Saved."
+    static let resumeFailed = "Couldn't resume. Try again."
     nonisolated static let closedEarly = "Recording stopped when the app was closed."
     static let unreadable = "Recording stopped: the microphone audio couldn't be read."
     /// More unreadable audio than this in a row (about a second) stops the note; less is a gap.
@@ -119,6 +122,8 @@ enum NoteFiles {
 
     @Published private(set) var current: UUID?
     @Published private(set) var paused = false
+    /// Set only while the person has paused; a call leaves it nil. The visible timer stops here.
+    @Published private(set) var pausedAt: Date?
     @Published private(set) var notice: String?
     @Published private(set) var started: Date?
     /// RMS of the latest buffer; the recording screen samples it, so it is not published.
@@ -138,6 +143,7 @@ enum NoteFiles {
     private var buffer: [Float] = []
     private var origin: Int64 = 0       // clock at the start of this part
     private var chunkStart: Int64 = 0   // ms since `origin` of buffer[0]
+    private var pausedFrom: Int64 = 0   // clock when the person paused
     private var part = 1
     private var generation = 0          // bumped when the source stops; input from an earlier start is dropped
     private var unread = 0              // consecutive unreadable frames
@@ -212,16 +218,9 @@ enum NoteFiles {
     }
     /// Without iOS's permission to resume, the note stays paused with its gap open; Stop still saves it.
     func interruptionEnded(shouldResume: Bool) {
-        guard let id = current, paused, shouldResume else { return }
+        guard paused, pausedAt == nil, shouldResume else { return }
         do { try listen() } catch { return }
-        let at = clock() - origin
-        do {
-            var capture = try NoteCapture.load(Self.folder(root, id))
-            if let last = capture.gaps.indices.last, capture.gaps[last].endMs == nil { capture.gaps[last].endMs = max(at, capture.gaps[last].startMs) }
-            try capture.save(Self.folder(root, id))
-        } catch { return end(notice: Self.saveFailed, seal: false) }
-        chunkStart = at; paused = false; notice = nil
-        showActivity(RecordingActivity.ContentState.noteRecording)
+        goOn()
     }
     /// Route change or media reset: reinstall the tap on the new input. A gap is recorded only if samples were lost.
     func inputChanged() {
@@ -236,17 +235,54 @@ enum NoteFiles {
         chunkStart = at
     }
 
+    /// The person's pause: the microphone goes off and stays off until `resume`, for at most four hours.
+    func pause() {
+        guard current != nil, !paused else { return }
+        silence()
+        guard let id = current else { return } // the drained tail can end the note
+        do { try seal() } catch { return end(notice: Self.saveFailed, seal: false) }
+        let at = Date()
+        pausedFrom = clock(); pausedAt = at; paused = true; notice = nil; level = 0
+        expireSession(at: Self.pauseDeadline(at))
+        if live { try? AVAudioSession.sharedInstance().setActive(false) } // without notifying, so other audio does not start aloud
+        showActivity(RecordingActivity.ContentState.noteUserPaused)
+        onSealed(id) // also with nothing left to seal: the processor releases the speech model during a pause
+    }
+    /// After the person's pause, or a call iOS did not resume from. The session's expiry is lifted first, so a recording
+    /// note never holds one that can run out; a refused microphone leaves the note paused with its deadline.
+    func resume() {
+        poll() // a pause that ran out, or a Stop already sent, ends the note before the microphone can start
+        guard current != nil, paused else { return }
+        guard pausedAt == nil || expireSession(at: .distantFuture) else { notice = Self.resumeFailed; return }
+        do {
+            if live, AudioInput.callActive { throw AudioCapture.duringCall }
+            try listen()
+        } catch {
+            if let pausedAt {
+                expireSession(at: Self.pauseDeadline(pausedAt))
+                if live { try? AVAudioSession.sharedInstance().setActive(false) }
+            }
+            notice = AudioCapture.startFailure(error, callActive: live && AudioInput.callActive).localizedDescription
+            return
+        }
+        goOn()
+    }
     func stop(notice: String? = nil) { end(notice: notice) }
 
     /// Stop and Cancel from the lock screen or a shortcut arrive through the shared session; so does the time limit.
     func poll() {
-        guard current != nil, let own = session else { return }
+        guard let own = session else { return }
+        guard current != nil else { return endSession() }
+        // An expired pause also lost its session, so it is told apart first. It needs no storage.
+        if let pausedAt, clock() - pausedFrom >= Self.maximumMs || Date() >= Self.pauseDeadline(pausedAt) { return stop(notice: Self.pauseExpired) }
         let shared: DictationSession?
         do { shared = try sessions().read() } catch { return } // unreadable storage never ends a recording
         if shared?.id != own.id || shared?.generation != own.generation || shared?.phase != .recording || shared?.command != SessionCommand.none {
             return stop()
         }
-        if clock() - origin >= Self.maximumMs { paused ? stop() : rollOver() }
+        // The deadline could not be written when the person paused, or when a Resume failed: write it now.
+        if let pausedAt, let expires = shared?.expires, expires > Self.pauseDeadline(pausedAt).addingTimeInterval(1) { expireSession(at: Self.pauseDeadline(pausedAt)) }
+        if pausedAt == nil, clock() - origin >= Self.maximumMs { paused ? stop() : rollOver() }
     }
 
     /// Launch recovery. A crash can land between any two writes, so each file is repaired on its own and a second run
@@ -315,7 +351,7 @@ enum NoteFiles {
     private var heardMs: Int64 { chunkStart + Int64(buffer.count / 16) }
     /// Lists the buffered chunk, with its start and any new gap, in `capture.json`, then writes its WAV. A crash between
     /// the two leaves an entry whose WAV is missing or short, which recovery turns into a gap; every WAV on disk has its
-    /// true place. A gap that starts where the last one ended extends it.
+    /// true place. A gap that starts where the last one ended extends it, unless that one marks a pause.
     private func seal(gap: NoteCapture.Gap? = nil) throws {
         guard let id = current, !buffer.isEmpty || gap != nil else { return }
         let folder = Self.folder(root, id)
@@ -323,7 +359,7 @@ enum NoteFiles {
         let chunk = buffer.isEmpty ? nil : NoteCapture.Chunk(index: (capture.chunks.last?.index ?? 0) + 1, startMs: chunkStart, frames: buffer.count)
         if let chunk { capture.chunks.append(chunk) }
         if let gap {
-            if let last = capture.gaps.indices.last, capture.gaps[last].endMs == gap.startMs { capture.gaps[last].endMs = gap.endMs } else { capture.gaps.append(gap) }
+            if let last = capture.gaps.indices.last, capture.gaps[last].endMs == gap.startMs, capture.gaps[last].pausedMs == nil { capture.gaps[last].endMs = gap.endMs } else { capture.gaps.append(gap) }
         }
         try capture.save(folder)
         guard let chunk else { return }
@@ -342,6 +378,21 @@ enum NoteFiles {
             guard let self, self.generation == mine else { return }
             self.receive(input)
         }
+    }
+    /// The microphone is on again. A call's gap is closed at the clock; a person's pause is marked where the audio ended,
+    /// and the clock moves on so the pause takes no time in the note.
+    private func goOn() {
+        guard let id = current else { return }
+        let now = clock(), folder = Self.folder(root, id)
+        do {
+            var capture = try NoteCapture.load(folder)
+            if pausedAt != nil { capture.gaps.append(.init(startMs: chunkStart, endMs: chunkStart, pausedMs: now - pausedFrom)) }
+            else if let last = capture.gaps.indices.last, capture.gaps[last].endMs == nil { capture.gaps[last].endMs = max(now - origin, capture.gaps[last].startMs) }
+            try capture.save(folder)
+        } catch { return end(notice: Self.saveFailed, seal: false) }
+        if let at = pausedAt { origin = now - chunkStart; started = started?.addingTimeInterval(Date().timeIntervalSince(at)) } else { chunkStart = max(now - origin, chunkStart) }
+        pausedAt = nil; paused = false; notice = nil
+        showActivity(RecordingActivity.ContentState.noteRecording)
     }
     /// Stops the source. Its queued input arrives during `stop`, still current, so it counts against this chunk.
     private func silence() {
@@ -371,7 +422,7 @@ enum NoteFiles {
     }
     /// Marks a part stopped and hands it to processing. The microphone and the session are untouched.
     private func close(_ id: UUID) {
-        let elapsed = clock() - origin, folder = Self.folder(root, id)
+        let elapsed = pausedAt == nil ? clock() - origin : chunkStart, folder = Self.folder(root, id)
         if var capture = try? NoteCapture.load(folder) {
             if paused, let last = capture.gaps.indices.last, capture.gaps[last].endMs == nil { capture.gaps[last].endMs = max(elapsed, capture.gaps[last].startMs) }
             capture.state = .stopped
@@ -401,7 +452,7 @@ enum NoteFiles {
         teardown(notice: notice)
     }
     private func teardown(notice: String?) {
-        current = nil; paused = false; started = nil; level = 0; buffer = []
+        current = nil; paused = false; pausedAt = nil; started = nil; level = 0; buffer = []
         self.notice = notice
         endSession()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }; observers.removeAll()
@@ -412,16 +463,24 @@ enum NoteFiles {
     /// The lock-screen Stop. Optional: without Live Activities the note still records, and stops in the app.
     private func showActivity(_ phase: String) {
         guard live, let started else { return }
-        let content = ActivityContent(state: RecordingActivity.ContentState(phase: phase, started: started, words: 0), staleDate: nil)
+        let content = ActivityContent(state: RecordingActivity.ContentState(phase: phase, started: started, words: 0, pausedAt: pausedAt), staleDate: nil)
         if let activity { Task { await activity.update(content) }; return }
         guard let session, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         activity = try? Activity.request(attributes: RecordingActivity(sessionID: session.id, generation: session.generation), content: content, pushType: nil)
     }
+    private static func pauseDeadline(_ at: Date) -> Date { at.addingTimeInterval(Double(maximumMs) / 1000) }
+    /// False when the shared session is unreadable or no longer this note's.
+    @discardableResult private func expireSession(at date: Date) -> Bool {
+        guard let own = session, let store = try? sessions() else { return false }
+        return (try? store.update(id: own.id, generation: own.generation) { $0.expires = date }) ?? false
+    }
+    /// Frees dictation and the next note. While storage fails the session stays known, and every poll tries again.
     private func endSession() {
-        if let own = session, let store = try? sessions() {
-            _ = try? store.update(id: own.id, generation: own.generation) { $0.phase = .completed; $0.command = .none; $0.expires = Date().addingTimeInterval(120) }
-        }
-        session = nil
+        guard let own = session else { return }
+        do {
+            try sessions().update(id: own.id, generation: own.generation) { $0.phase = .completed; $0.command = .none; $0.expires = Date().addingTimeInterval(120) }
+            session = nil
+        } catch {}
     }
 
     // MARK: Microphone
