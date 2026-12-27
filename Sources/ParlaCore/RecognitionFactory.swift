@@ -24,6 +24,7 @@ public struct RecognitionFactory {
     /// Non-interactive key read at upload time; the key is never stored, logged or put in errors.
     public var cloudKey: (CredentialScope) -> String?
     public var cloudHTTP: HTTPPosting
+    public var mayUpload: () async -> Bool
 
     public init(parakeetPreparedUse: @escaping (RecognitionSelection, PendingOperation?) async throws -> ParakeetInstallationLease = { _, _ in throw ParakeetRefusal.needsPreparation },
                 parakeetTrust: ParakeetTrustBottom = .system,
@@ -44,7 +45,8 @@ public struct RecognitionFactory {
                 cloudKey: @escaping (CredentialScope) -> String? = {
                     if case .value(let key) = CredentialStore.shared.read($0, interactive: false) { return key }; return nil
                 },
-                cloudHTTP: HTTPPosting = URLSessionPoster()) {
+                cloudHTTP: HTTPPosting = URLSessionPoster(),
+                mayUpload: @escaping () async -> Bool = { true }) {
         self.parakeetPreparedUse = parakeetPreparedUse; self.parakeetTrust = parakeetTrust
         self.parakeetApp = parakeetApp; self.parakeetWorker = parakeetWorker
         self.appleBottom = appleBottom; self.appleClock = appleClock; self.appleInstalledUse = appleInstalledUse
@@ -53,7 +55,7 @@ public struct RecognitionFactory {
         self.preparationPermission = preparationPermission
         self.directory = directory; self.catalog = catalog; self.admit = admit
         self.languageHints = languageHints
-        self.cloudKey = cloudKey; self.cloudHTTP = cloudHTTP
+        self.cloudKey = cloudKey; self.cloudHTTP = cloudHTTP; self.mayUpload = mayUpload
     }
     public static func ownedModel(path: String, directory: URL = ModelCatalog.directory,
                                   catalog: [ModelCatalog.Model] = ModelCatalog.all) -> ModelCatalog.Model? {
@@ -105,6 +107,7 @@ public struct RecognitionFactory {
             // The local Whisper client is built only on fallback, never here.
             // Fallback goes through the Whisper path below, so Safe Start and consent apply as for any Whisper dictation.
             let client = CloudRecognition(baseURL: baseURL, model: model, apiKey: { [cloudKey] in cloudKey(scope) }, http: cloudHTTP,
+                mayUpload: mayUpload,
                 local: { [self] in
                     FallbackClient(handle: try await acquire(request: request.whisperFallback, operation: operation,
                         selectionEpoch: selectionEpoch, preparationEpoch: preparationEpoch))

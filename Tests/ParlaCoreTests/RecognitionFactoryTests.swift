@@ -514,6 +514,31 @@ final class RecognitionFactoryTests: XCTestCase {
         do { _ = try await NativeProbe().factory().acquire(request: cloudRequest(), policy: .readOnlyCatalog); XCTFail("must refuse") }
         catch {}
     }
+    func testCloudFactoryForwardsUploadCheckToFinalRecognition() async throws {
+        let probe = NativeProbe(), http = CloudHTTP()
+        var factory = probe.factory(), secure = false
+        factory.cloudKey = { _ in "k" }; factory.cloudHTTP = http
+        factory.mayUpload = { !secure }
+        let handle = try await factory.acquire(request: cloudRequest())
+        secure = true
+        let result = await handle.finalResult(samples: audio, window: nil)
+        XCTAssertEqual(http.requests.count, 0)
+        XCTAssertEqual((handle.client as? CloudRecognition)?.lastFallback, .passwordField)
+        XCTAssertEqual(probe.calls.count, 1); XCTAssertEqual(result.text, "transcript")
+    }
+    func testCloudInitializerWithholdsEvenWhenLocalModelIsUnavailable() async throws {
+        let probe = NativeProbe(), http = CloudHTTP()
+        probe.refuseAdmission = true
+        var allowed = false
+        let factory = RecognitionFactory(admit: probe.factory().admit, cloudKey: { _ in "k" }, cloudHTTP: http, mayUpload: { allowed })
+        let handle = try await factory.acquire(request: cloudRequest())
+        let withheld = await handle.finalResult(samples: audio, window: nil)
+        XCTAssertNil(withheld.text); XCTAssertEqual((handle.client as? CloudRecognition)?.lastFallback, .passwordField)
+        XCTAssertTrue(http.requests.isEmpty); XCTAssertEqual(probe.admissions, 1)
+        allowed = true
+        let sent = await handle.finalResult(samples: audio, window: nil)
+        XCTAssertEqual(sent.text, "hello world"); XCTAssertEqual(http.requests.count, 1); XCTAssertEqual(probe.admissions, 1)
+    }
     func testCloudKeyLookupUsesCompatibleScope() async throws {
         var factory = NativeProbe().factory(), scopes: [CredentialScope] = []
         factory.cloudKey = { scopes.append($0); return "k" }

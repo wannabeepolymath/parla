@@ -27,8 +27,8 @@ final class CloudStubLocal: RecognitionClient {
 final class CloudRecognitionTests: XCTestCase {
     let http = CloudHTTP(), local = CloudStubLocal()
     let base = "https://api.groq.com/openai/v1"
-    func client(key: String? = "k") -> CloudRecognition {
-        CloudRecognition(baseURL: base, model: "whisper-large-v3-turbo", apiKey: { key }, http: http, local: { self.local })
+    func client(key: String? = "k", mayUpload: @escaping () async -> Bool = { true }) -> CloudRecognition {
+        CloudRecognition(baseURL: base, model: "whisper-large-v3-turbo", apiKey: { key }, http: http, mayUpload: mayUpload, local: { self.local })
     }
     var bodyText: String { String(decoding: http.requests.first?.httpBody ?? Data(), as: UTF8.self) }
     let samples: [Float] = [0, 0.5, -0.5]
@@ -42,21 +42,29 @@ final class CloudRecognitionTests: XCTestCase {
         XCTAssertEqual(d[50..<52], Data([0xFF, 0x7F]))
     }
 
-    func testSuccessSendsMultipartAndReturnsText() async {
-        let c = client()
+    func testSuccessSendsMultipartAndReturnsText() async throws {
+        let c = client(mayUpload: { true })
         let out = await c.recognize(samples, initialPrompt: "Sinead", language: "en", shouldAbort: nil)
         XCTAssertEqual(out.text, "hello world"); XCTAssertNil(c.lastFallback); XCTAssertEqual(local.calls, 0)
-        let req = http.requests[0]
+        XCTAssertEqual(http.requests.count, 1)
+        let req = try XCTUnwrap(http.requests.first)
         XCTAssertEqual(req.url?.absoluteString, base + "/audio/transcriptions")
         XCTAssertEqual(req.httpMethod, "POST")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer k")
         XCTAssertEqual(req.timeoutInterval, 15)
-        for part in ["name=\"model\"\r\n\r\nwhisper-large-v3-turbo", "name=\"language\"\r\n\r\nen", "name=\"prompt\"\r\n\r\nSinead",
-                     "name=\"response_format\"\r\n\r\njson", "name=\"temperature\"\r\n\r\n0", "filename=\"audio.wav\"", "RIFF"] {
-            XCTAssertTrue(bodyText.contains(part), part)
+        let boundary = try XCTUnwrap(req.value(forHTTPHeaderField: "Content-Type")?.components(separatedBy: "boundary=").last)
+        XCTAssertTrue(boundary.hasPrefix("parla-"))
+        XCTAssertEqual(req.allHTTPHeaderFields, ["Authorization": "Bearer k", "Content-Type": "multipart/form-data; boundary=\(boundary)"])
+        var body = Data()
+        for (name, value) in [("model", "whisper-large-v3-turbo"), ("response_format", "json"), ("temperature", "0"),
+                              ("language", "en"), ("prompt", "Sinead")] {
+            body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)
         }
-        let boundary = req.value(forHTTPHeaderField: "Content-Type")!.components(separatedBy: "boundary=")[1]
-        XCTAssertTrue(boundary.hasPrefix("parla-")); XCTAssertTrue(bodyText.hasSuffix("--\(boundary)--\r\n"))
+        body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
+        // Independent 16 kHz PCM fixture for [0, 0.5, -0.5].
+        body += Data("RIFF*\0\0\0WAVEfmt ".utf8) + Data([16,0,0,0, 1,0, 1,0, 128,62,0,0, 0,125,0,0, 2,0, 16,0])
+        body += Data("data".utf8) + Data([6,0,0,0, 0,0, 255,63, 1,192])
+        body += Data("\r\n--\(boundary)--\r\n".utf8)
+        XCTAssertEqual(req.httpBody, body)
     }
 
     func testResolvedLanguageReachesMultipartAndAutoOmitsField() async throws {
@@ -91,6 +99,52 @@ final class CloudRecognitionTests: XCTestCase {
 
     func testNetworkErrorFallsBackToLocal() async {
         http.error = URLError(.notConnectedToInternet); await assertFallback(client(), .unavailable)
+    }
+    func testSecureFocusWithholdsUploadAndRecognizesLocallyOnce() async {
+        await assertFallback(client(mayUpload: { false }), .passwordField, requests: 0)
+        XCTAssertEqual(local.calls, 1)
+    }
+    func testFocusTurningSecureDuringKeyReadWithholdsUpload() async {
+        var secure = false
+        let c = CloudRecognition(baseURL: base, model: "m", apiKey: { secure = true; return "k" },
+            http: http, mayUpload: { !secure }, local: { self.local })
+        await assertFallback(c, .passwordField, requests: 0)
+        XCTAssertTrue(secure)
+    }
+    func testCancellationDuringFocusCheckSkipsUploadAndFallback() async {
+        for cancelTask in [true, false] {
+            for allowed in [true, false] {
+                let operation = PendingOperation(name: "Dictation")
+                let c = CloudRecognition(baseURL: base, model: "m", apiKey: { "k" }, http: http, mayUpload: {
+                    if cancelTask { withUnsafeCurrentTask { $0?.cancel() } } else { operation.revoke() }
+                    return allowed
+                }, local: { XCTFail("Canceled recognition constructed a local client"); return self.local })
+                let out = await Task { await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { operation.shouldAbort }) }.value
+                XCTAssertEqual(out, .canceled); XCTAssertNil(c.lastFallback)
+            }
+        }
+        XCTAssertEqual(http.requests.count, 0); XCTAssertEqual(local.calls, 0)
+    }
+    func testUploadProbeSkippedIfCanceledWhilePreparingRequest() async {
+        let operation = PendingOperation(name: "Dictation")
+        let c = CloudRecognition(baseURL: base, model: "m", apiKey: { operation.revoke(); return "k" },
+            http: http, mayUpload: { XCTFail("Canceled before the focus check"); return true }, local: { self.local })
+        let result = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { operation.shouldAbort })
+        XCTAssertEqual(result, .canceled); XCTAssertNil(c.lastFallback)
+        XCTAssertTrue(http.requests.isEmpty); XCTAssertEqual(local.calls, 0)
+    }
+    func testKeylessLocalServerChecksEachUploadAndClearsSecureNotice() async {
+        var checks = 0
+        let c = CloudRecognition(baseURL: "http://localhost:8000/v1", model: "whisper-1", apiKey: { nil },
+            http: http, mayUpload: { checks += 1; return checks > 1 }, local: { self.local })
+        await assertFallback(c, .passwordField, requests: 0)
+        XCTAssertEqual(c.lastFallback?.hudNotice(over: .done, secure: false),
+                       .notice("Cloud skipped for secure input — used the local model"))
+        XCTAssertNil(c.lastFallback?.hudNotice(over: .done, secure: true))
+        http.onPost = { XCTAssertEqual(checks, 2) }
+        let result = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(result.text, "hello world"); XCTAssertNil(c.lastFallback)
+        XCTAssertEqual(checks, 2); XCTAssertEqual(http.requests.count, 1); XCTAssertEqual(local.calls, 1)
     }
     func testServerErrorFallsBackToLocal() async { http.status = 500; await assertFallback(client(), .unavailable) }
     func testUnauthorizedFallsBackWithKeyRejected() async {
