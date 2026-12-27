@@ -199,7 +199,7 @@
     <div class="half-text">
       <h2 class="head" id="notes-title" data-reveal>Notes you can check</h2>
       <p data-reveal>Parla Notes arrives in the next Mac release, v0.11.0. Press ⌃⌘R to record a meeting or a thought, press it again to stop, and Parla gives you the transcript and, once a note writer is chosen, a short, structured note.</p>
-      <p data-reveal>Every point links to the lines of the transcript it came from, so you can check it. Click it to read them, then press play to hear that moment. Points without a valid source line are left out.</p>
+      <p data-reveal>Every point links to the lines of the transcript it came from, so you can check it. Click a point in the example to see the transcript lines behind it; in the Mac app, you can also play the recording from that moment. Points without a valid source line are left out.</p>
       <p data-reveal>On a call, record your microphone and another app’s audio together, so the note has both sides. That needs macOS 14.2 or later.</p>
       <p data-reveal>Notes use a speech engine that runs on your Mac, so the audio is never uploaded. By default it’s kept with the note until you delete it. On Macs with Apple Intelligence, that writes the note unless you choose otherwise. On other Macs you get just the transcript until you choose your AI provider, which is sent the transcript text.</p>
     </div>
@@ -237,7 +237,7 @@
     <div class="half-side">
       <div data-reveal>
         <h3 class="feat-say">Cloud transcription, if you want it.</h3>
-        <p>Your Mac does the transcribing unless you say otherwise. If you’d rather use Groq, OpenAI or any compatible server, choose Cloud and add your key. Parla asks before the first upload, then sends each finished dictation there. If the server can’t answer, Parla can fall back to the model on your Mac.</p>
+        <p>Your Mac does the transcribing unless you say otherwise. If you’d rather use Groq, OpenAI or any compatible server, choose Cloud and add your key. Parla asks before the first upload, then sends each finished dictation there. If the server can’t answer, Parla can fall back to the Whisper model you’ve downloaded on your Mac, but only if it supports your language.</p>
       </div>
       <div class="half-next" data-reveal>
         <h3 class="feat-say">Works with Witty.</h3>
@@ -296,7 +296,7 @@
           <caption class="sr-only">What leaves your Mac for AI cleanup, for each kind of data</caption>
           <tbody>
             <tr><th scope="row">Your voice</th><td class="no">Never</td><td>Cleanup gets text, not recordings. Cloud transcription is a separate choice.</td></tr>
-            <tr><th scope="row">The words</th><td class="yes" data-cloud="To Anthropic" data-local="Not by default">To Anthropic</td><td data-cloud="Sent on your key. If you add backup providers, they may get them too." data-local="Cleaned up by a model running on this Mac. They leave only if you add a cloud backup and it’s needed.">Sent on your key. If you add backup providers, they may get them too.</td></tr>
+            <tr><th scope="row">The words</th><td class="yes" data-cloud="To Anthropic" data-local="Not by default">To Anthropic</td><td data-cloud="Sent on your key. The request can also carry your dictionary words, snippet triggers and expansions, and formatting instructions. If you add backup providers, they may get them too." data-local="Cleaned up by a model running on this Mac. They leave only if you add a cloud backup and it’s needed.">Sent on your key. The request can also carry your dictionary words, snippet triggers and expansions, and formatting instructions. If you add backup providers, they may get them too.</td></tr>
             <tr><th scope="row">Text already on screen</th><td class="yes" data-cloud="Only if you ask" data-local="Never">Only if you ask</td><td data-cloud="Text you select for Parla to change, and about 256 characters before the cursor in an app where you turn that on." data-local="Used by the model running on this Mac.">Text you select for Parla to change, and about 256 characters before the cursor in an app where you turn that on.</td></tr>
             <tr><th scope="row">Which app you’re in</th><td class="no">Never</td><td>Turned into a tone hint on your Mac.</td></tr>
             <tr><th scope="row">Password fields</th><td class="no">Never</td><td>Parla refuses to listen into them.</td></tr>
@@ -333,7 +333,7 @@
       <h2 class="faq-title" id="faq-title">Fair questions</h2>
       <ul class="qs" role="list">
         <li><button type="button" class="q" aria-expanded="true" aria-controls="a1" id="q1">Does my audio leave my Mac?</button>
-          <div class="a" id="a1" role="region" aria-labelledby="q1"><p>Not unless you choose cloud transcription and agree to it. By default Whisper runs on your Mac. A dictation’s recording is deleted once its transcript comes back. If transcription fails, it’s kept on your Mac for 7 days so you can try again, then removed the next time Parla cleans up its recordings; you can change that or turn it off. Parla Notes, coming in v0.11.0, keeps audio on your Mac with the note.</p></div></li>
+          <div class="a" id="a1" role="region" aria-labelledby="q1"><p>Not unless you choose cloud transcription and agree to it. By default Whisper runs on your Mac. With cloud transcription, the server you chose keeps or deletes its copy of the recording under its own policy. Parla deletes its copy on your Mac once the transcript comes back. If transcription fails, it’s kept on your Mac for 7 days so you can try again, then removed the next time Parla cleans up its recordings; you can change that or turn it off. Parla Notes, coming in v0.11.0, keeps audio on your Mac with the note.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a2" id="q2">Do I need an AI key?</button>
           <div class="a" id="a2" role="region" aria-labelledby="q2" hidden><p>No. Without one, Parla types what Whisper heard, with your snippets and replacements applied. Add an Anthropic, OpenAI, Groq or Gemini key, or point it at Ollama or LM Studio, to get the cleaned-up sentence.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a3" id="q3">Which apps does it type into?</button>
@@ -348,7 +348,7 @@
           <div class="a" id="a6" role="region" aria-labelledby="q6" hidden><p>The Mac app is the one to use today. iPhone and Android apps are coming soon. A Linux version is in the repository and still being tested on real hardware.</p></div></li>
       </ul>
     </div>
-    <div class="faq-pane" role="region" aria-label="Answer" aria-live="polite"><p id="faq-pane-text">Not unless you choose cloud transcription and agree to it. By default Whisper runs on your Mac. A dictation’s recording is deleted once its transcript comes back. If transcription fails, it’s kept on your Mac for 7 days so you can try again, then removed the next time Parla cleans up its recordings; you can change that or turn it off. Parla Notes, coming in v0.11.0, keeps audio on your Mac with the note.</p></div>
+    <div class="faq-pane" role="region" aria-label="Answer" aria-live="polite"><p id="faq-pane-text">Not unless you choose cloud transcription and agree to it. By default Whisper runs on your Mac. With cloud transcription, the server you chose keeps or deletes its copy of the recording under its own policy. Parla deletes its copy on your Mac once the transcript comes back. If transcription fails, it’s kept on your Mac for 7 days so you can try again, then removed the next time Parla cleans up its recordings; you can change that or turn it off. Parla Notes, coming in v0.11.0, keeps audio on your Mac with the note.</p></div>
   </section>
 </main>
 

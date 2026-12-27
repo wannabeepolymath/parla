@@ -265,6 +265,7 @@ p + p { margin-top: 0.9em; }
   .privacy-text, .ledger { grid-column: 1 / -1; }
   .ledger { margin-top: 3rem; padding-inline: 16px; }
   .ledger th { width: auto; }
+  .ledger td:nth-child(2) { width: auto; white-space: nowrap; text-align: right; }
   .ledger tr { display: grid; grid-template-columns: 1fr auto; border-top: 1px solid #3a3a38; padding: 12px 0; }
   .ledger th, .ledger td { border: 0; padding: 2px 0; }
   .ledger td:last-child { grid-column: 1 / -1; }
@@ -302,8 +303,15 @@ p + p { margin-top: 0.9em; }
 @media (min-width: 761px) {
   .faq .a { display: none; }
   .faq-pane { display: block; grid-column: 7 / 13; position: sticky; top: 120px; align-self: start; padding-top: 3rem; }
-  .faq-pane p { font-family: var(--font-display); font-size: clamp(1.5rem, 1.2rem + 0.6vw, 1.75rem); line-height: 1.3; max-width: 30ch; }
+  .faq-pane p { font-family: var(--font-display); font-size: clamp(1.5rem, 1.2rem + 0.6vw, 1.75rem); line-height: 1.3; max-width: 30ch; min-height: 13lh; } /* the longest answer, so the footer stays put */
   .faq-pane p.is-swap { animation: swap 220ms var(--ease-out); }
+}
+
+@media (min-width: 761px) and (max-width: 1100px) {
+  .faq-pane p { min-height: 15lh; }
+}
+@media (max-width: 760px) {
+  .faq-list { grid-column: 1 / -1; }
 }
 
 /* ---------- footer ---------- */
