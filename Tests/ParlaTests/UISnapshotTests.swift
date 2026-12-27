@@ -234,6 +234,69 @@ final class UISnapshotTests: XCTestCase {
         }
     }
 
+    /// A note written with a template, its line editor, and the template sheet's list and editor.
+    @MainActor func testNotesAndTemplates() throws {
+        func template(_ name: String, _ guidance: String, _ headings: [(String, String)]) -> NoteKind {
+            NoteKind(id: NoteKind.newTemplate().id, name: name, guidance: guidance,
+                     sections: headings.map { .init(id: $0.0, heading: $0.0, type: $0.1, showsHeading: true) })
+        }
+        let launch = template("Launch review", "Keep every date and number.\nName who decided.",
+                              [("Summary", "prose"), ("Risks", "point"), ("Next steps", "task"), ("Open questions", "question")])
+        let long = template("Quarterly partner business review with regional leads", "Short lines.", [("Highlights", "point")])
+        let meetings = try MeetingHubRig(); defer { meetings.release() }
+        let note = NoteRecord(id: UUID(), created: Int64(Date().timeIntervalSince1970 - 7_200) * 1_000_000_000,
+                              sources: [.init(label: "Microphone", kind: "microphone")], status: .ready, route: "onDevice",
+                              audioKept: true, title: "Launch review with legal", durationMs: 2_520_000)
+        try meetings.library.create(note)
+        let lines = ["If legal signs off by Thursday, we can go live on Friday.", "Okay, Friday then. I will tell the support team today."]
+        try meetings.library.writeTranscript(note.id, JSONEncoder().encode(NoteTranscript(lines: lines.enumerated().map {
+            .init(id: $0 + 1, track: $0, start: Int64($0) * 7_000 + 724_000, end: Int64($0) * 7_000 + 728_000, text: $1, audio: UUID().uuidString, offset: 0)
+        }, gaps: [], approximate: true, speakers: ["You", "Others"])))
+        func item(_ type: String, _ text: String, owner: String? = nil, due: String? = nil, _ line: Int) -> NoteDocument.Item {
+            .init(type: type, text: text, owner: owner, due: due, lines: [line])
+        }
+        try meetings.library.writeNotes(note.id, JSONEncoder().encode(NoteDocument(kind: long.id, title: note.title, sections: [
+            .init(id: "Highlights", items: [item("point", "The launch moves to Friday if legal signs off by Thursday.", 1)]),
+            .init(id: "Next steps", items: [item("task", "Tell the support team about the new date", owner: "You", due: "today", 2)]),
+        ], route: "onDevice", model: "Test model", generatedAt: 0, dropped: 0, incompleteWindows: [])), keepPrevious: false)
+        try meetings.library.update(note.id) { $0.kind = long.id; $0.kindChosen = long.id }
+
+        for (suffix, appearance) in Self.appearances {
+            let rig = try makeRig("notes-\(suffix)", meetingHub: meetings.controller) { $0.noteTemplates = [launch, long]; $0.notesRoute = "onDevice" }
+            let page = hostHub(rig.hub, page: .notes, size: NSSize(width: 920, height: 640), appearance: appearance) {}
+            page.window.alphaValue = 0; page.window.orderFrontRegardless(); settle(0.8)
+            try write(page.view, "notes-template-note-\(suffix)")
+            click(NotesClick.editX, NotesClick.editY, in: page.view); settle(0.5)
+            try write(page.view, "notes-line-editor-\(suffix)")
+            page.window.close()
+            let small = hostHub(rig.hub, page: .notes, size: NSSize(width: 760, height: 480), appearance: appearance) {} // the smallest window
+            settle(0.5); try write(small.view, "notes-template-note-small-\(suffix)"); small.window.close()
+
+            let empty = try makeRig("no-templates-\(suffix)")
+            for (name, hub) in [("empty", empty.hub), ("list", rig.hub)] {
+                let sheet = host(HubNoteTemplatesView(model: hub), size: NSSize(width: 520, height: 500), appearance: appearance)
+                sheet.window.alphaValue = 0; sheet.window.orderFrontRegardless(); settle(0.4)
+                try write(sheet.view, "templates-\(name)-\(suffix)")
+                if name == "empty" { click(NotesClick.newX, NotesClick.newY, in: sheet.view) } else { click(NotesClick.rowEditX, NotesClick.rowEditY, in: sheet.view) }
+                settle(0.4)
+                sheet.window.setContentSize(NSSize(width: 520, height: 570)); settle(0.2)
+                try write(sheet.view, "templates-\(name == "empty" ? "new" : "edit")-\(suffix)")
+                if name == "empty" { // an unnamed template is refused, with the reason beside Save
+                    click(NotesClick.saveX, NotesClick.saveY, in: sheet.view); settle(0.4)
+                    try write(sheet.view, "templates-refused-\(suffix)")
+                }
+                sheet.window.close()
+            }
+        }
+    }
+
+    /// Button centers (points, top-left origin), as for `Footer`.
+    private enum NotesClick {
+        static let editX: CGFloat = 578, editY: CGFloat = 26
+        static let newX: CGFloat = 440, newY: CGFloat = 70, rowEditX: CGFloat = 431, rowEditY: CGFloat = 119
+        static let saveX: CGFloat = 438, saveY: CGFloat = 518
+    }
+
     private func slug(_ page: HubPage) -> String {
         switch page {
         case .general: return "general"

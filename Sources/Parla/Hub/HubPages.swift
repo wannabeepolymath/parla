@@ -233,7 +233,7 @@ struct GeneralPage: View {
                     Text(notesProvider.prefix(1).uppercased() + notesProvider.dropFirst()).tag("provider")
                     Text("Off").tag("off")
                 }
-                .labelsHidden().frame(width: 210)
+                .hubControl()
             }
             HubDivider()
             HubRow("Note templates", detail: "Your own headings and instructions, in the kind menu of every note") {
