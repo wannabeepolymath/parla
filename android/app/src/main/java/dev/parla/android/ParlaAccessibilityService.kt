@@ -243,7 +243,8 @@ class ParlaAccessibilityService : AccessibilityService() {
                     "inputTypeSame=${imeEditor?.inputType == editor.inputType} generation=$inputGeneration/${anchor.inputGeneration}"
                 connection.takeIf { canCommit }
             }, probe = { connection ->
-                // Android drops commitText silently on a stale session; a null read reveals it. The text itself is never kept.
+                // Android drops commitText silently on a stale session, and a read on one returns null. Null also covers a
+                // timeout (2 s) or an editor that does not answer: any of them means set-text. The text itself is never kept.
                 withContext(Dispatchers.IO) { connection.getSurroundingText(0, 0, 0) != null }
                     .also { route = "live=$it $route" }
             }, authorize = {
