@@ -661,6 +661,14 @@ extension MouseInputTests {
         XCTAssertFalse(rig.up()); rig.drain(); XCTAssertEqual(rig.stops, 1)
         XCTAssertEqual(rig.recognition.calls, 0); XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
     }
+    func testRefusedQuitStopsWithdrawnMouseHoldAndIgnoresItsLateRelease() throws {
+        let rig = try MouseRig(); defer { try! rig.close() }
+        let session = try hold(rig, withdrawn: true)
+        rig.host.quitRefused()
+        XCTAssertEqual(rig.stops, 1); XCTAssertEqual(rig.finals.map(\.operation), [session.operation])
+        _ = rig.up(); rig.drain()
+        XCTAssertEqual(rig.stops, 1); XCTAssertTrue(rig.discarded.isEmpty)
+    }
     func testShortPressAfterQuitWithdrawsMouseHoldStillCancels() throws {
         let rig = try MouseRig(); defer { try! rig.close() }
         let session = try hold(rig, withdrawn: true)
