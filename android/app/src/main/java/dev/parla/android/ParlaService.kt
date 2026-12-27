@@ -41,7 +41,8 @@ internal fun CoroutineScope.launchGuarded(context: kotlin.coroutines.CoroutineCo
                                           unstarted: () -> Unit, work: suspend CoroutineScope.() -> Unit): Job =
     launch(context) { if (entry.enter()) work() }.apply { invokeOnCompletion { if (entry.abandon()) unstarted() } }
 
-internal fun keepsSpeech(command: Boolean, privateEditor: Boolean, consent: Boolean): Boolean = false
+/** Losing the field finishes and saves ordinary dictation. Selected-text changes, private fields and lost consent discard it. */
+internal fun keepsSpeech(command: Boolean, privateEditor: Boolean, consent: Boolean): Boolean = !command && !privateEditor && consent
 
 /** One foreground service owns the overlay and one cancellable session at a time. */
 class ParlaService : Service() {
@@ -130,8 +131,11 @@ class ParlaService : Service() {
                     val attach = BubbleVisibility.attached(keyboard, store.accessibilityConsentGranted, connected,
                         AndroidSettings.canDrawOverlays(this@ParlaService),
                         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                    // No keyboard means no target: cancel capture. Processing keeps its captured field and never retargets.
-                    if (!attach && status.value.phase == Phase.RECORDING) cancelSession()
+                    val phase = status.value.phase
+                    // The service invalidates the field before it reports disconnecting, so this discards what fieldLost() kept.
+                    if (!connected && (phase == Phase.RECORDING || phase == Phase.PROCESSING) && operation?.writeIssued == false) cancelSession()
+                    // No keyboard means no target: fieldLost() decides. Processing keeps its captured field and never retargets.
+                    else if (!attach && phase == Phase.RECORDING) capturedAnchor?.lease?.invalidate()
                     bubble?.setVisible(attach)
                 }
             }
@@ -164,7 +168,7 @@ class ParlaService : Service() {
 
     /** The anchor for a capture, or null after reporting why. Selected-text changes need a non-empty selection. */
     private fun capture(owner: ParlaAccessibilityService, selected: Boolean): EditorAnchor? {
-        val anchor = owner.captureAnchor({ pkg -> !selected && NearbyText.granted(store.data.value, pkg) }, selected) { cancelSession() }
+        val anchor = owner.captureAnchor({ pkg -> !selected && NearbyText.granted(store.data.value, pkg) }, selected) { fieldLost(selected) }
         if (anchor == null) fail(if (selected) "Select text in a non-sensitive field, keep your keyboard open, then try again."
             else "Tap a non-sensitive text field, keep your keyboard open, then try again.")
         return anchor
@@ -362,7 +366,7 @@ class ParlaService : Service() {
                             // Mac no-learning: a capture that read nearby text never teaches the dictionary.
                             learn = frozen.dictionary.takeIf { !anchor.privateEditor && anchor.context.isEmpty() }) },
                         stage = { stage, message -> if(!op.revoked) mutableStatus.value = DictationStatus(if(stage == PendingOperation.Stage.finished) Phase.IDLE else Phase.PROCESSING,message) },
-                        timing = timing, app = editor.packageName, nearby = nearby)
+                        timing = timing, app = editor.packageName, nearby = nearby, fieldLost = { !anchor.valid })
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -400,6 +404,11 @@ class ParlaService : Service() {
         stopping = true
         mutableStatus.value = status.value.copy(phase = Phase.PROCESSING, message = "Finishing recording…", level = 0f, draft = "")
         recorder?.stop()
+    }
+
+    /** The lease's one callback. The invalid lease already prevents insertion, so kept speech only needs to finish. */
+    private fun fieldLost(selected: Boolean) {
+        if (keepsSpeech(selected, capturedAnchor?.privateEditor != false, store.accessibilityConsentGranted)) stopRecording() else cancelSession()
     }
 
     private fun cancelSession() {

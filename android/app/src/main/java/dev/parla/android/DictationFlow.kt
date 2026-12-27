@@ -23,6 +23,7 @@ internal class DictationFlow(private val pipeline: Pipeline = Pipeline(), privat
         app: String = "",
         /** Reviewed nearby text for this capture; its result is for insertion only. */
         nearby: NearbyContext? = null,
+        /** Read once, just before [deliver], which always releases the field's lease. */
         fieldLost: () -> Boolean = { false },
         /** Selected-text change of the recognized source. A failed change writes nothing. */
         transform: (suspend (String, (String) -> String) -> CleanupResult)? = null,
@@ -71,7 +72,7 @@ internal class DictationFlow(private val pipeline: Pipeline = Pipeline(), privat
             // Capture-time opt-in, like desktop permitsOriginalCopy: ordinary dictation only, not a preset transform.
             val keepOriginal = transform == null && frozen.settings.keepLastOriginal && frozen.settings.outputMode != "selectedPreset"
             var original: OriginalCopyOwner.Attempt? = null
-            val insertion = timing.span(null,TimingStage.insertion,finish = { if(it == INSERTED) TimingOutcome.ok else TimingOutcome.unconfirmed }) { deliver(text) {
+            val insertion = if(fieldLost()) FIELD_LOST else timing.span(null,TimingStage.insertion,finish = { if(it == INSERTED) TimingOutcome.ok else TimingOutcome.unconfirmed }) { deliver(text) {
                 if(!operation.authorizeDispatch()) false else {
                     if(keepOriginal) original = originals.dispatched() else originals.clear()
                     val uncertain = "Text may have been inserted. Check the field before pasting."
@@ -103,6 +104,7 @@ internal class DictationFlow(private val pipeline: Pipeline = Pipeline(), privat
     companion object {
         /** The only outcome ParlaAccessibilityService.insert returns after a verified write. */
         const val INSERTED = "Text inserted."
+        const val FIELD_LOST = "Not inserted: the text field changed. Text kept in parla."
         fun cancellationMessage(attempted: Boolean) = if(attempted) "Canceled. Text may have been inserted; check the field before pasting. Result kept."
             else "Canceled before inserting text. Any ready result is available in recovery."
     }
