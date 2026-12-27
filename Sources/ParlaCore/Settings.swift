@@ -169,6 +169,7 @@ public struct Settings: Codable, Equatable, Sendable {
     /// When the one-time recording acknowledgement was accepted (S1). nil asks again.
     public var notesAcknowledgedAt: Date? = nil
     public var notesSource: NotesSource = .microphone
+    /// The person's own note templates.
     public var noteTemplates: [NoteKind] = []
     /// Who writes notes: "onDevice", "provider" (sends transcript text to the AI Cleanup provider) or "off".
     /// Unset means "onDevice" when Apple Intelligence is available on this device, else "off"; it is
@@ -185,7 +186,7 @@ public struct Settings: Codable, Equatable, Sendable {
     // never resets a user's settings.json. Encoding explicitly excludes credentials.
     private enum CodingKeys: String, CodingKey {
         case dictationLanguage, preservesLegacyLanguage
-        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, cloudTranscription, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted, notesAcknowledgedAt, notesSource
+        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, cloudTranscription, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted, notesAcknowledgedAt, notesSource, noteTemplates
         case storedNotesRoute = "notesRoute"
     }
 
@@ -237,6 +238,7 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(onboardingCompleted, forKey: .onboardingCompleted)
         try c.encodeIfPresent(notesAcknowledgedAt, forKey: .notesAcknowledgedAt)
         try c.encode(notesSource, forKey: .notesSource)
+        try c.encode(noteTemplates, forKey: .noteTemplates)
         try c.encodeIfPresent(storedNotesRoute, forKey: .storedNotesRoute)
     }
 
@@ -320,6 +322,8 @@ public struct Settings: Codable, Equatable, Sendable {
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? true
         notesAcknowledgedAt = try? c.decodeIfPresent(Date.self, forKey: .notesAcknowledgedAt)
         notesSource = ((try? c.decodeIfPresent(NotesSource.self, forKey: .notesSource)) ?? nil) ?? .microphone
+        // A template edited by hand into something unusable is left out; the rest stay.
+        noteTemplates = ((try? c.decodeIfPresent([NoteKind].self, forKey: .noteTemplates)) ?? nil)?.compactMap { try? $0.validatedTemplate() } ?? []
         storedNotesRoute = ((try? c.decodeIfPresent(String.self, forKey: .storedNotesRoute)) ?? nil).flatMap { Self.notesRoutes.contains($0) ? $0 : nil }
     }
 
