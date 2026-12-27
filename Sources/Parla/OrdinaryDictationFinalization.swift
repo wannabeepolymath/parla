@@ -79,7 +79,9 @@ final class OrdinaryDictationFinalization {
                 pendingShadow?.actual.separatePreview = separatePreview
             }
             return handle
-        }, observed: { handle, result in
+        }, fallback: {
+            await secure() ? nil : await fallback() // nothing more is recognized once a password field has focus
+        }, unavailable: unavailable, now: now, observed: { handle, result in
             guard eligible, !self.secureSeen, shadow?.isCurrent == true, self.pendingShadow != nil, self.pendingShadow?.reason != .invalidResult else { return }
             if let actual = DiagnosticActivityShadow.project(result, handle: handle,
                 originalCount: sampleCount, separatePreview: separatePreview) {

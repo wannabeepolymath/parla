@@ -291,7 +291,8 @@ extension AppDelegate {
                     self.recognitionErrors[s.gen] = message
                     await MainActor.run {
                         if s.recognition.selection.engine == .whisper { self.nativePreparation.refresh() }
-                        if !s.operation.shouldAbort, s.gen == self.session.gen { self.hud.show(.error(message)) }
+                        // With another engine to try, finish() shows this only if both fail.
+                        if !s.operation.shouldAbort, s.gen == self.session.gen, s.recognitionFallback == nil { self.hud.show(.error(message)) }
                     }
                 }
             }
@@ -553,29 +554,34 @@ extension AppDelegate {
                         ?? (error as? PreparationRefusal)?.description ?? "Speech model unavailable — check General"
                 }
             }
-            guard let handle = recognitionHandles[s.gen] else {
-                NSLog("Parla: requested local model unavailable")
-                await MainActor.run {
-                    guard !s.operation.shouldAbort else { return }
-                    self.send(.legUnavailable(s, message: self.recognitionErrors[s.gen] ?? "Speech model unavailable"))
-                    // Behind the HUD for the same reason the landing path is behind
-                    // the keystrokes. transcript: nil keeps the file (Handy #1332);
-                    // the probe is what stops audio captured into a password field
-                    // from sitting on disk for the retention window just because no
-                    // model was loaded.
-                    finalization.resolve(transcript: nil,
-                                                  secure: s.focus == .secure || (s.delivery == .resultOnly ? Self.automationSecureEvidence() : Inserter.focusTarget() == .secure))
-                }
-                return nil
+            return recognitionHandles[s.gen]
+        }, fallback: {
+            // Lives only for this dictation; it never becomes the resident model.
+            guard let request = s.recognitionFallback else { return nil }
+            let (resident, factory) = await MainActor.run { (self.residentRecognition, self.recognitionFactory(for: request)) }
+            NSLog("Parla: chosen speech engine failed, trying %@", request.selection.engine.rawValue)
+            return try? await RecognitionAcquisition.acquire(request: request, resident: resident, factory: factory,
+                operation: s.operation, capture: s.operation.id)
+        }, unavailable: {
+            NSLog("Parla: requested local model unavailable")
+            await MainActor.run {
+                guard !s.operation.shouldAbort else { return }
+                self.send(.legUnavailable(s, message: self.recognitionErrors[s.gen] ?? "Speech model unavailable"))
+                // Behind the HUD for the same reason the landing path is behind
+                // the keystrokes. transcript: nil keeps the file (Handy #1332);
+                // the probe is what stops audio captured into a password field
+                // from sitting on disk for the retention window just because no
+                // model was loaded.
+                finalization.resolve(transcript: nil,
+                                              secure: s.focus == .secure || (s.delivery == .resultOnly ? Self.automationSecureEvidence() : Inserter.focusTarget() == .secure))
             }
-            return handle
         }, recognized: { handle, raw in
             stamp(.finalPassDone)
             let fallback = (handle.client as? CloudRecognition)?.lastFallback
             if let fallback { NSLog("Parla cloud: fell back to local (%@)", "\(fallback)") }
             // Whatever whisper actually ran against, which is not necessarily the
             // catalog default — the metric is worthless if it names the wrong model.
-            let model = handle.dictationModel
+            let model = handle.dictationModel, engine = handle.request.selection.engine
             if s.settings.usesAppleIntelligence { cleanupUsage.recordRecognition(model: model) }
             Metrics.shared.update { $0.model = model }
 
@@ -629,23 +635,23 @@ extension AppDelegate {
                                               secure: probe.focus == .secure || s.focus == .secure)
                 if self.pendingPolish == nil { finalization.delivered() }
                 if self.pendingPolish == nil, raw != nil {
-                    self.showCloudFallback(fallback, s, secure: probe.focus == .secure)
+                    self.showFallback(fallback, engine, s, secure: probe.focus == .secure)
                 }
                 defer { self.pendingPolish = nil }
                 return (self.pendingPolish, destination)
             }
             guard let (outputSession, landed) = delivery.0 else { return nil }
-            return (outputSession, landed, delivery.1, fallback)
+            return (outputSession, landed, delivery.1, fallback, engine, model)
 
-        }, clean: { (context: (DictationSession.Session, DictationSession.Landed, Inserter.Destination?, CloudRecognition.Fallback?)) in
-            let (outputSession, landed, _, fallback) = context
+        }, clean: { (context: (DictationSession.Session, DictationSession.Landed, Inserter.Destination?, CloudRecognition.Fallback?, RecognitionEngine, String)) in
+            let (outputSession, landed, _, fallback, _, _) = context
             return await DictationCleanupOutput.clean(session: outputSession, landed: landed,
                 store: self.store, environment: ProcessInfo.processInfo.environment,
                 secure: { s.delivery == .resultOnly ? Self.automationSecureEvidence() : Inserter.focusTarget() == .secure },
                 fallback: fallback,
                 run: failoverRun, usage: cleanupUsage.record)
         }, completed: { context, text, failure in
-            let (outputSession, landed, destination, fallback) = context
+            let (outputSession, landed, destination, fallback, engine, model) = context
             await MainActor.run {
                 guard !s.operation.shouldAbort else { return }
                 // A history landing can now offer Copy. Check for secure focus
@@ -666,11 +672,12 @@ extension AppDelegate {
                     focus = .none
                 }
                 finalization.observeSecurity(secure: s.focus == .secure || focus == .secure)
-                self.send(.cleanReady(outputSession, landed, text: text, failure: failure, focus: focus,
-                                      metrics: outputSession.surroundingTextRun.metrics ?? (failoverRun.participated ? failoverRun.metrics
-                                        : outputSession.effectiveSettings.usesAppleIntelligence || outputSession.effectiveSettings.outputMode == .selectedPreset ? cleanupUsage.snapshot() : nil)))
+                var metrics = outputSession.surroundingTextRun.metrics ?? (failoverRun.participated ? failoverRun.metrics
+                    : outputSession.effectiveSettings.usesAppleIntelligence || outputSession.effectiveSettings.outputMode == .selectedPreset ? cleanupUsage.snapshot() : nil)
+                metrics?.model = model
+                self.send(.cleanReady(outputSession, landed, text: text, failure: failure, focus: focus, metrics: metrics))
                 finalization.delivered()
-                self.showCloudFallback(fallback, s, secure: focus == .secure)
+                self.showFallback(fallback, engine, s, secure: focus == .secure)
             }
         }, drain: { await failoverRun.drain() }, secure: {
             s.focus == .secure || (s.delivery == .resultOnly ? Self.automationSecureEvidence() : Inserter.focusTarget() == .secure)
@@ -679,9 +686,10 @@ extension AppDelegate {
 
     /// After this generation's delivery HUD state; never for a canceled or superseded dictation.
     /// Only replaces a plain success: errors, cleanup warnings and history feedback stay visible.
-    func showCloudFallback(_ fallback: CloudRecognition.Fallback?, _ s: DictationSession.Session, secure: Bool) {
+    func showFallback(_ fallback: CloudRecognition.Fallback?, _ engine: RecognitionEngine, _ s: DictationSession.Session, secure: Bool) {
         guard !s.operation.shouldAbort, s.gen == session.gen, s.delivery == .keyboard,
-              let notice = fallback?.hudNotice(over: hud.shown, secure: secure) else { return }
+              let notice = fallback?.hudNotice(over: hud.shown, secure: secure)
+                ?? s.fallbackNotice(using: engine, over: hud.shown, secure: secure) else { return }
         hud.show(notice)
     }
 
