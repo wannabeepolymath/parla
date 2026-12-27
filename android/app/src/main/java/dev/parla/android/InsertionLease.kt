@@ -22,18 +22,23 @@ internal class InsertionLease(private val onInvalidated: () -> Unit) {
 
 internal data class InsertionText(val spaced: String, val expected: String)
 
-/** Guards return directly to the caller on rejection. A write is never retried, even if unconfirmed. */
+/**
+ * Guards return directly to the caller on rejection. A write is never retried, even if unconfirmed.
+ * [probe] only reads and may suspend, so the editor is refreshed again after it; a stale connection gets set-text.
+ */
 internal inline fun <Editor, Connection : Any, Result> writeOnce(
     refresh: () -> Editor, validate: (Editor) -> InsertionText, consume: (Editor) -> Unit,
-    eligible: (Editor) -> Connection?, @Suppress("UNUSED_PARAMETER") probe: (Connection) -> Boolean,
+    eligible: (Editor) -> Connection?, probe: (Connection) -> Boolean,
     authorize: () -> Unit, commit: (Connection, String) -> Unit, setText: (Editor, String) -> Unit,
     verify: (Editor, InsertionText, Boolean) -> Result,
 ): Result {
-    val editor = refresh()
+    var editor = refresh()
+    val connection = eligible(editor)
+    val live = connection?.takeIf { probe(it) }
+    if (connection != null) editor = refresh()
     val text = validate(editor)
     consume(editor)
-    val connection = eligible(editor)
     authorize()
-    if (connection != null) commit(connection, text.spaced) else setText(editor, text.expected)
-    return verify(editor, text, connection != null)
+    if (live != null) commit(live, text.spaced) else setText(editor, text.expected)
+    return verify(editor, text, live != null)
 }

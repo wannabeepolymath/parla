@@ -30,6 +30,10 @@ An InsertionLease cancels pending recorder/provider work once when the captured 
 
 Insertion rechecks original node, service session, input generation, text, input type and selection. It prefers the accessibility input connection, which can coexist with Gboard; when unavailable, the retained ACTION_SET_TEXT path applies the validated full-field replacement. Once a commit is attempted it never retries using another method. Verification cannot retract an issued write or guarantee atomicity against arbitrary editor IPC races. Unconfirmed results offer explicit Copy in parla; check the field before pasting. No automatic clipboard copy occurs on cancellation or failure.
 
+Android silently drops a commit when the input connection’s session is stale. Before writing, the same connection is probed with a zero-length surrounding-text read; only whether it answered is kept, never the text.
+The original editor is then refreshed and validated again, and exactly one write follows: commit if the probe answered, ACTION_SET_TEXT if it did not. A probe is not a write, and neither path is followed by a second one.
+A set-text can restart input, so its readback checks the original node, window and safety rules but not the input generation.
+
 ## Storage and checks
 
 Version1.2.0(3) preserves `dev.parla.android`, `parla-data.json`, `provider-key.enc`, encryption version1 and `parla-provider-key-v1`. Both prior settings schemas decode; absent overlay fields default safely and existing dictionary/snippets/history/preferences remain. A1.1.0 rewrite may already have dropped old overlay positions, so those cannot be recovered. No uninstall/reset or migration from the different `dev.flow.android` sandbox occurs.
