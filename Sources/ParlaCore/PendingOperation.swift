@@ -10,6 +10,7 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     private let lock = NSLock()
     private var exited = false
     private var revoked = false
+    private var withdrawn = false
     private var deliveryAttempted = false
     private var finalResultClaimed = false
     private var stageValue: Stage = .queued
@@ -27,18 +28,23 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     }
     public static func == (lhs: PendingOperation, rhs: PendingOperation) -> Bool { lhs.id == rhs.id }
     public var shouldAbort: Bool { lock.withLock { revoked } }
+    /// Revoked by a quit or restart, not by the person: its exit keeps the audio.
+    public var isWithdrawn: Bool { lock.withLock { withdrawn } }
     public var hasExited: Bool { lock.withLock { exited } }
     public var stage: Stage { lock.withLock { stageValue } }
     public func advance(_ stage: Stage) { lock.withLock { if !revoked { stageValue = stage } } }
     /// Revoke first. The caller then releases owned resources before requesting
     /// cooperative cancellation. No native call or network acknowledgement here.
-    @discardableResult public func revoke(reason: DiagnosticReason = .discarded) -> Discard {
+    @discardableResult public func revoke(reason: DiagnosticReason = .discarded, withdrawing: Bool = false) -> Discard {
+        var first = false
         let result: Discard = lock.withLock {
-            guard !revoked, stageValue != .finished else { return .unchanged }
-            revoked = true; stageValue = .discarded
+            // A discard after a withdrawal still counts once, so its audio is disposed of.
+            guard revoked ? withdrawn && !withdrawing : stageValue != .finished else { return .unchanged }
+            first = !revoked
+            revoked = true; withdrawn = withdrawing; stageValue = .discarded
             return deliveryAttempted ? .deliveryAttempted : .discarded
         }
-        if result != .unchanged {
+        if first {
             let observer = lock.withLock { preparationRevocation?.1 }
             observer?() // independent of the child-cancel slot, always outside the operation lock
             diagnostics?.disposition(reason)

@@ -638,3 +638,48 @@ private final class MouseProvider: CleanupProviding, @unchecked Sendable {
         XCTAssertEqual(rig.captures, 1); XCTAssertFalse(rig.machine.isCapturing)
     }
 }
+
+extension MouseInputTests {
+    private func hold(_ rig: MouseRig, withdrawn: Bool) throws -> DictationSession.Session {
+        XCTAssertTrue(rig.down()); rig.drain()
+        let session = try XCTUnwrap(rig.accepted.last), local = LocalCleanupAdmission()
+        if withdrawn {
+            XCTAssertTrue(local.admit(session.operation))
+            local.beginShutdown(chain: { nil }) { _ in }; local.cancelShutdown()
+        } else { session.operation.revoke() }
+        rig.host.synchronizeInput() // any later event must not retire the press early
+        XCTAssertTrue(session.operation.shouldAbort && rig.machine.isCapturing); XCTAssertEqual(rig.stops, 0)
+        return session
+    }
+    func testReleaseAfterQuitWithdrawsMouseHoldStopsOnceAndEndsIdle() async throws {
+        let rig = try MouseRig(); defer { try! rig.close() }
+        let session = try hold(rig, withdrawn: true)
+        XCTAssertTrue(rig.up()); rig.drain()
+        XCTAssertEqual(rig.stops, 1); XCTAssertEqual(rig.finals.map(\.operation), [session.operation])
+        if let final = rig.finals.last { await rig.process(final).value }
+        XCTAssertTrue(rig.machine.state == .idle); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertFalse(rig.up()); rig.drain(); XCTAssertEqual(rig.stops, 1)
+        XCTAssertEqual(rig.recognition.calls, 0); XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
+    }
+    func testRefusedQuitStopsWithdrawnMouseHoldAndIgnoresItsLateRelease() throws {
+        let rig = try MouseRig(); defer { try! rig.close() }
+        let session = try hold(rig, withdrawn: true)
+        rig.host.quitRefused()
+        XCTAssertEqual(rig.stops, 1); XCTAssertEqual(rig.finals.map(\.operation), [session.operation])
+        _ = rig.up(); rig.drain()
+        XCTAssertEqual(rig.stops, 1); XCTAssertTrue(rig.discarded.isEmpty)
+    }
+    func testShortPressAfterQuitWithdrawsMouseHoldStillCancels() throws {
+        let rig = try MouseRig(); defer { try! rig.close() }
+        let session = try hold(rig, withdrawn: true)
+        XCTAssertTrue(rig.up(after: 0.05)); rig.drain()
+        XCTAssertEqual(rig.stops, 1); XCTAssertEqual(rig.finalizations, 0)
+        XCTAssertEqual(rig.discarded, [session.operation.id]); XCTAssertTrue(rig.machine.state == .idle)
+    }
+    func testReleaseAfterExplicitDiscardOfMouseHoldIsStillIgnored() throws {
+        let rig = try MouseRig(); defer { try! rig.close() }
+        _ = try hold(rig, withdrawn: false)
+        XCTAssertTrue(rig.up()); rig.drain()
+        XCTAssertEqual(rig.stops, 0); XCTAssertEqual(rig.finalizations, 0); XCTAssertTrue(rig.machine.isCapturing)
+    }
+}

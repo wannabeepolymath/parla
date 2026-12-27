@@ -13,6 +13,8 @@ final class OrdinaryDictationFinalization {
     private var securityAdjudicated = false
     private var secureSeen = false
     private var published = false
+    private var held: String?
+    private var settled = false
     private var shadowPermission: ActivityShadowPermission?
     /// Uses the same start/landing/completion evidence as delivery/storage.
     func observeSecurity(secure: Bool) {
@@ -25,6 +27,13 @@ final class OrdinaryDictationFinalization {
     func resolve(transcript: String?, secure: Bool) {
         observeSecurity(secure: secure)
         entered(.resolve)
+        if let transcript, !secure { held = transcript } else { settle(transcript: nil, secure: secure) }
+    }
+    /// The WAV of a transcript stays until its text is delivered, so a quit during cleanup loses neither.
+    func delivered() { if let held { settle(transcript: held, secure: false) } }
+    private func settle(transcript: String?, secure: Bool) {
+        guard !settled else { return }
+        settled = true; held = nil
         recordings.resolve(recording, transcript: transcript, secure: secure)
     }
     /// This is used by AppDelegate.finish, including its ordinary storage-before-
@@ -37,7 +46,8 @@ final class OrdinaryDictationFinalization {
         recognized: (RecognitionHandle, String?) async -> Context?,
         clean: (Context) async -> (text: String, failure: String?),
         completed: (Context, String, String?) async -> Void,
-        drain: () async -> Void = {}) async {
+        drain: () async -> Void = {}, secure: @MainActor () -> Bool = { false },
+        saved: @MainActor (RecordingStore.CaptureDisposal?) -> Void = { _ in }) async {
         let sampleCount = samples.count // Publication captures this scalar, never PCM.
         shadowPermission = shadow
         let eligible = shadow?.operationID == operation.id && shadow?.isCurrent == true
@@ -78,6 +88,15 @@ final class OrdinaryDictationFinalization {
         }, recognized: recognized, clean: clean, completed: completed)
         await MainActor.run {
             defer { self.pendingShadow = nil }
+            if operation.isWithdrawn, !self.settled {
+                let passwordField = self.secureSeen || secure()
+                if self.recording == nil, !passwordField {
+                    self.entered(.stash)
+                    self.recording = self.recordings.stash(samples, settings: self.settings)
+                    saved(self.recordings.captureDisposal(for: self.recording))
+                }
+                self.resolve(transcript: nil, secure: passwordField)
+            } else { self.delivered() }
             guard !self.published, eligible, self.securityAdjudicated, !self.secureSeen,
                   !operation.shouldAbort, shadow?.isCurrent == true, shadowCurrent(),
                   let fact = self.pendingShadow else { return }

@@ -16,6 +16,9 @@ final class PendingOperationMenuTests: XCTestCase {
         XCTAssertEqual(menu.items.first?.representedObject as? UUID, op.id)
         XCTAssertNotNil(menu.items.first?.action)
         XCTAssertEqual(menu.items.first?.keyEquivalent, "", "idle Esc must not become discard")
+        op.revoke(withdrawing: true); menu.removeAllItems() // a quit withdrew it: still the person's to discard
+        AppDelegate.addPendingOperation(to: menu, operation: op, target: nil)
+        XCTAssertNotNil(menu.items.first?.action); XCTAssertEqual(menu.items.first?.title, "Discard current dictation")
         op.revoke(); menu.removeAllItems()
         AppDelegate.addPendingOperation(to: menu, operation: op, target: nil)
         XCTAssertNil(menu.items.first?.action)

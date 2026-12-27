@@ -179,6 +179,29 @@ extension SavedAudioImportLifecycleTests {
 }
 
 extension SavedAudioImportLifecycleTests {
+    @MainActor func testWhisperRestartAfterQuitCanceledBeforeDrain() async throws { try await checkRestart(.cancelFirst) }
+    @MainActor func testWhisperRestartAfterQuitCanceledAfterDrain() async throws { try await checkRestart(.drainFirst) }
+    @MainActor func testWhisperRestartCannotReopenPendingQuit() async throws { try await checkRestart(.pending) }
+
+    private enum QuitOrder { case cancelFirst, drainFirst, pending }
+    @MainActor private func checkRestart(_ order: QuitOrder) async throws {
+        let rig = try SavedImportRig(); await rig.ready()
+        let p = SavedRestartRig(rig), apple = p.apple.owner, drained = RecognitionTestLatch()
+        let saved = rig.settings.load()
+        XCTAssertEqual(saved.recognitionEngine, .whisper)
+        p.parakeet.configure(saved); apple.configure(saved)
+        p.parakeet.beginShutdown(chain: { rig.chain }) { _ in drained.signal() }
+        apple.beginShutdown(chain: { rig.chain }) { _ in drained.signal() }
+        @MainActor func cancel() { p.parakeet.cancelShutdown(); apple.cancelShutdown() }
+        if order == .cancelFirst { cancel() }
+        await drained.wait(); await drained.wait()
+        if order == .drainFirst { cancel() }
+        let claimed = await p.claim { apple.restartReady() && p.parakeet.restartReady() && rig.saved.restartReady() }
+        XCTAssertEqual(claimed, order != .pending)
+        if order == .pending { XCTAssertTrue(apple.admissionClosed && p.parakeet.admissionClosed); cancel() }
+        p.release(); try await rig.close()
+    }
+
     @MainActor func testProductionRestartGraphReservesEveryParticipantBeforeHeldSavedIODrains() async throws {
         for holdNative in [false,true] {
             let rig = try SavedImportRig(); await rig.ready()

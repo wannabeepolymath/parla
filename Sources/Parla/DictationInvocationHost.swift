@@ -163,7 +163,8 @@ import ParlaCore
     private func ownsCapture(_ session: DictationSession.Session) -> Bool {
         switch machine.state {
         case .starting(let current), .recording(let current):
-            return current.gen == session.gen && current.operation == session.operation && !current.operation.shouldAbort
+            return current.gen == session.gen && current.operation == session.operation
+                && (!current.operation.shouldAbort || current.operation.isWithdrawn)
         default: return false
         }
     }
@@ -187,6 +188,13 @@ import ParlaCore
         // mouse hold. synchronizeInput retires the press before its late up.
         if reason != .stalled, let owner = mouseOwner, owner.session.gen == generation { mouseEnd(owner.press); return }
         send(.captureEnded(gen: generation, reason: reason))
+        synchronizeInput()
+    }
+    /// A refused quit leaves a withdrawn recording that can no longer give text. Stop it now, so nobody keeps talking
+    /// to it; its audio is kept like any stopped dictation's.
+    func quitRefused() {
+        guard case .recording(let session) = machine.state, session.operation.isWithdrawn else { return }
+        send(.stopRequested)
         synchronizeInput()
     }
     /// `suspendHotkeys: false` is shortcut practice: the tap must stay live to

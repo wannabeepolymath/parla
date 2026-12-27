@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import ParlaCore
 @testable import Parla
@@ -276,6 +277,254 @@ final class HubAudioRecoveryTests: XCTestCase {
             XCTAssertFalse(files.contains { $0.pathExtension == "wav" })
         }
     }
+    // Keep the real preparation owner's leases, but control native exit and the deadline independently.
+    @MainActor private func heldApple(_ native: AppleOriginSession, exit: RecognitionTestLatch) async -> (AppleSpeechPreparation, RecognitionFactory) {
+        let apple = AppleOwnerRig(); apple.nilRequest = true
+        apple.configure(); await apple.wait(); await apple.prepare()
+        var factory = native.factory(finishingAt: 1, hold: exit)
+        factory.appleInstalledUse = apple.factory(native).appleInstalledUse
+        return (apple.owner, factory)
+    }
+
+    @MainActor func testAppleExitAfterQuitCancelEndsDictation() async throws { try await checkAppleQuit(.idle, cancelFirst: true) }
+    @MainActor func testAppleExitBeforeQuitCancelEndsDictation() async throws { try await checkAppleQuit(.idle, cancelFirst: false) }
+    @MainActor func testAppleExitAfterQuitCancelListsAudio() async throws { try await checkAppleQuit(.listed, cancelFirst: true) }
+    @MainActor func testAppleExitBeforeQuitCancelListsAudio() async throws { try await checkAppleQuit(.listed, cancelFirst: false) }
+    @MainActor func testDiscardAfterQuitCancelRemovesAppleAudio() async throws { try await checkAppleQuit(.discardLast, cancelFirst: true) }
+    @MainActor func testDiscardDuringPendingQuitRemovesAppleAudio() async throws { try await checkAppleQuit(.discardLast, cancelFirst: false) }
+    @MainActor func testDiscardThenQuitRemovesAppleAudio() async throws { try await checkAppleQuit(.discardFirst, cancelFirst: false) }
+    @MainActor func testSecureAppleExitAfterQuitCancelRemovesAudio() async throws { try await checkAppleQuit(.secure, cancelFirst: true) }
+    @MainActor func testSecureAppleExitBeforeQuitCancelRemovesAudio() async throws { try await checkAppleQuit(.secure, cancelFirst: false) }
+    @MainActor func testAppleQuitWithRecoveryOffKeepsNothing() async throws { try await checkAppleQuit(.disabled, cancelFirst: false) }
+    @MainActor func testAcceptedQuitWaitsForAppleExitAndAudioSurvivesRelaunch() async throws { try await checkAppleQuit(.accepted, cancelFirst: false) }
+
+    private enum AppleQuitCheck { case idle, listed, discardFirst, discardLast, secure, disabled, accepted }
+    @MainActor private func checkAppleQuit(_ check: AppleQuitCheck, cancelFirst: Bool) async throws {
+        let rig = AutomationRig(), native = AppleOriginSession(), exit = RecognitionTestLatch()
+        let (owner, factory) = await heldApple(native, exit: exit)
+        rig.settings.recognitionEngine = .appleSpeech; rig.settings.appleSpeechLocale = "en-US"
+        rig.settings.recoveryAudioEnabled = check != .disabled
+        try settings.save(rig.settings)
+        rig.keyboard(); rig.send(.stopRequested)
+        guard case .transcribing(let s) = rig.machine.state else { return XCTFail("Expected pending dictation") }
+        let recordings = try XCTUnwrap(self.recordings), drained = RecognitionTestLatch()
+        let finalizer = OrdinaryDictationFinalization(recordings: recordings, settings: settings)
+        let task = PendingOperationQueue.enqueue(previous: nil, operation: s.operation, completes: true, work: {
+            await finalizer.run(operation: s.operation, samples: [Float](repeating: 0.2, count: 8000), window: nil,
+                prepare: { _, disposal in
+                    await MainActor.run {
+                        rig.beforeEffect = { effect in
+                            if case .abortOperation(s.operation) = effect, let disposal { XCTAssertTrue(recordings.discard(disposal)) }
+                        }
+                    }
+                    return try! await RecognitionAcquisition.acquire(request: s.recognition, resident: nil, factory: factory, operation: s.operation)
+                }, recognized: { _, raw in
+                    await MainActor.run { rig.complete(s, raw: raw); finalizer.resolve(transcript: raw, secure: rig.secure) }
+                    return nil as String?
+                }, clean: { _ in XCTFail("Unexpected cleanup"); return ("", nil) },
+                completed: { _, _, _ in XCTFail("Unexpected delivery") })
+        }, finished: { await MainActor.run { rig.send(.operationFinished(s.operation)); native.finalizing.signal() } })
+        await native.finalizing.wait()
+        let url = finalizer.recording
+        XCTAssertEqual(url != nil, check != .disabled)
+        if check == .secure { rig.secure = true; finalizer.observeSecurity(secure: true) }
+        if check == .discardFirst { rig.send(.discardPending(token: s.operation.id)) }
+        var clipboard: ((Bool) -> Void)?, replies: [Bool] = []
+        let quit = TerminationCoordinator(clipboard: { clipboard = $0 }, updater: { $0(true) },
+            appleSpeech: { reply in owner.beginShutdown(chain: { task }) { reply($0); drained.signal() } },
+            cancelAppleSpeech: { owner.cancelShutdown() }, cancelClipboard: {}, cancelUpdater: {},
+            reply: { replies.append($0) }, failure: {})
+        XCTAssertEqual(quit.request(), .terminateLater)
+        if cancelFirst || check == .accepted { clipboard?(check == .accepted) }
+        if check == .discardLast {
+            let menu = NSMenu()
+            AppDelegate.addPendingOperation(to: menu, operation: rig.machine.pendingOperation, target: nil)
+            let item = menu.items.first
+            XCTAssertEqual(item?.title, "Discard current dictation")
+            XCTAssertEqual(item?.isEnabled, true)
+            XCTAssertEqual(item?.action, #selector(AppDelegate.discardPending(_:)))
+            if let token = item?.representedObject as? UUID { rig.send(.discardPending(token: token)) }
+            XCTAssertEqual(rig.abortions, [s.operation.id])
+            XCTAssertEqual(url.map { FileManager.default.fileExists(atPath: $0.path) }, false)
+        }
+        XCTAssertFalse(s.operation.hasExited); XCTAssertTrue(s.operation.shouldAbort)
+        if check == .accepted { XCTAssertTrue(replies.isEmpty) }
+        exit.signal(); await task.value
+        XCTAssertTrue(s.operation.hasExited && s.operation.shouldAbort); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertTrue(rig.history.isEmpty && rig.insertions.isEmpty); XCTAssertNil(rig.results.read())
+        let fresh = RecordingStore(directory: recordings.directory, keepAll: false)
+        switch check {
+        case .idle: XCTAssertTrue(rig.machine.state == .idle, "Dictation still busy after Apple Speech exited")
+        case .listed, .accepted:
+            XCTAssertEqual(fresh.descriptors().filter(\.available).map(\.url), [url].compactMap { $0 })
+            if check == .listed { XCTAssertEqual(recordings.descriptors().filter(\.available).map(\.url), [url].compactMap { $0 }) }
+        default:
+            XCTAssertTrue(recordings.descriptors().isEmpty)
+            XCTAssertTrue(fresh.recordings().isEmpty, "Private or discarded audio survived on disk")
+        }
+        if !cancelFirst && check != .accepted { clipboard?(false) }
+        await drained.wait()
+        XCTAssertEqual(replies, [check == .accepted])
+    }
+
+    @MainActor func testAppleKeyUpAfterQuitCancelStopsCapture() async throws { try await checkRevokedKeyUp(cancelFirst: true) }
+    @MainActor func testAppleKeyUpBeforeQuitCancelStopsCapture() async throws { try await checkRevokedKeyUp(cancelFirst: false) }
+    @MainActor private func checkRevokedKeyUp(cancelFirst: Bool) async throws {
+        let rig = AutomationRig(), apple = AppleOwnerRig(), drained = RecognitionTestLatch()
+        apple.nilRequest = true; apple.configure(); await apple.wait(); await apple.prepare()
+        rig.settings = apple.saved; rig.keyboard()
+        guard case .recording(let s) = rig.machine.state else { return XCTFail("Expected active microphone") }
+        let lease = try await apple.owner.installedUse("en-US", operation: s.operation)
+        apple.owner.retireHandles = { lease.release() }
+        apple.owner.beginShutdown(chain: { nil }) { _ in drained.signal() }
+        await drained.wait()
+        if cancelFirst { apple.owner.cancelShutdown() }
+        XCTAssertTrue(s.operation.shouldAbort)
+        // Observe the actual drain, before the test rig's extra delivery filter.
+        var stops = 0, queued = false
+        rig.machine.send(.stopRequested) { effect in
+            if effect == .stopCapture(discard: false) || effect == .stopOwnedCapture(generation: s.gen, discard: false) { stops += 1 }
+            if case .transcribeFinal = effect { queued = true }
+        }
+        if queued { await rig.run(s).value }
+        XCTAssertEqual(stops, 1); XCTAssertTrue(rig.machine.state == .idle); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertTrue(rig.history.isEmpty && rig.insertions.isEmpty); XCTAssertNil(rig.results.read())
+        if !cancelFirst { apple.owner.cancelShutdown() }
+    }
+
+    @MainActor func testRecoveryExitAfterQuitCancelStopsLoading() async throws { try await checkRecoveryQuit(cancelFirst: true) }
+    @MainActor func testRecoveryExitBeforeQuitCancelStopsLoading() async throws { try await checkRecoveryQuit(cancelFirst: false) }
+    @MainActor private func checkRecoveryQuit(cancelFirst: Bool) async throws {
+        let native = AppleOriginSession(), exit = RecognitionTestLatch(), drained = RecognitionTestLatch()
+        let (owner, factory) = await heldApple(native, exit: exit)
+        try settings.save(AppleOwnerRig().saved); hub.refresh()
+        let url = try failed()
+        var callbacks = 0
+        hub.onRecoveryTranscribe = { [unowned self] lease, request, done in
+            self.queue = RecoveryTranscription.enqueue(previous: nil, recordings: self.recordings, lease: lease,
+                request: request, authorize: { true }, load: { try await RecognitionAcquisition.acquire(
+                    request: $0, resident: nil, factory: factory, operation: lease.operation) }, done: { result in
+                        callbacks += 1
+                        XCTAssertTrue(Thread.isMainThread)
+                        XCTAssertTrue(lease.operation.hasExited)
+                        XCTAssertEqual(self.recordings.descriptors().filter(\.available).map(\.url), [url])
+                        done(result)
+                    })
+        }
+        hub.transcribeRecovery(url); await native.finalizing.wait()
+        let op = hub.recoveryOperation
+        owner.beginShutdown(chain: { self.queue }) { _ in drained.signal() }
+        if cancelFirst { owner.cancelShutdown() }
+        exit.signal(); await queue?.value
+        XCTAssertTrue(op?.shouldAbort == true && op?.hasExited == true)
+        XCTAssertEqual(callbacks, 1)
+        XCTAssertEqual(hub.recoveryPreview?.loading, false)
+        XCTAssertEqual(hub.recoveryPreview?.error, "Transcription stopped. The audio is still saved.")
+        XCTAssertNil(hub.recoveryPreview?.entry)
+        XCTAssertEqual(recordings.descriptors().filter(\.available).map(\.url), [url])
+        hub.copyRecovery(); hub.saveRecovery(); XCTAssertTrue(copies.isEmpty && history.entries.isEmpty)
+        if !cancelFirst { owner.cancelShutdown() }
+        await drained.wait()
+    }
+
+    @MainActor func testQuitAfterRecoveryDeliveryKeepsTheResult() async throws {
+        let url = try failed(), run = hub.onRecoveryTranscribe
+        var callbacks = 0
+        hub.onRecoveryTranscribe = { lease, request, done in
+            run(lease, request) { result in
+                // Quit reenters the delivery callback before HubModel marks the operation finished.
+                XCTAssertTrue(lease.operation.hasFinalResult)
+                callbacks += 1; lease.operation.revoke(withdrawing: true); lease.operation.requestAbort()
+                done(result)
+            }
+        }
+        hub.transcribeRecovery(url); await queue?.value
+        XCTAssertEqual(callbacks, 1); XCTAssertEqual(hub.recoveryPreview?.loading, false)
+        XCTAssertNil(hub.recoveryPreview?.error); XCTAssertEqual(hub.recoveryPreview?.entry?.raw, "raw recovered text")
+    }
+
+    @MainActor func testQueuedExitAfterQuitCancelSavesAudio() async throws { try await checkLocalQuit(.queued, cancelFirst: true) }
+    @MainActor func testQueuedExitBeforeQuitCancelSavesAudio() async throws { try await checkLocalQuit(.queued, cancelFirst: false) }
+    @MainActor func testStashExitAfterQuitCancelListsAudio() async throws { try await checkLocalQuit(.stashed, cancelFirst: true) }
+    @MainActor func testStashExitBeforeQuitCancelListsAudio() async throws { try await checkLocalQuit(.stashed, cancelFirst: false) }
+    @MainActor func testCleanupExitAfterQuitCancelKeepsAudio() async throws { try await checkLocalQuit(.cleanup, cancelFirst: true) }
+    @MainActor func testCleanupExitBeforeQuitCancelKeepsAudio() async throws { try await checkLocalQuit(.cleanup, cancelFirst: false) }
+    @MainActor func testQueuedDiscardBeforeQuitNeverSavesAudio() async throws { try await checkLocalQuit(.discard, cancelFirst: true) }
+    @MainActor func testSuccessfulCleanupInsertsOnceAndLeavesNoWAV() async throws { try await checkLocalQuit(.success, cancelFirst: false) }
+
+    private enum LocalQuitPoint { case queued, stashed, cleanup, discard, success }
+    @MainActor private func checkLocalQuit(_ point: LocalQuitPoint, cancelFirst: Bool) async throws {
+        let rig = AutomationRig(), local = LocalCleanupAdmission(), provider = AutomationProvider()
+        rig.settings.cleanupEnabled = true; rig.settings.outputMode = .cleanup
+        rig.settings.cleanup.provider = "apple-intelligence"; rig.settings.cleanup.localSourceLocale = "en"
+        try settings.save(rig.settings)
+        rig.keyboard(); rig.send(.stopRequested)
+        guard case .transcribing(let s) = rig.machine.state else { return XCTFail("Expected pending dictation") }
+        XCTAssertTrue(local.admit(s.operation))
+        let held = RecognitionTestLatch(), exit = RecognitionTestLatch(), drained = RecognitionTestLatch()
+        let client = AutomationRecognition(), recordings = try XCTUnwrap(self.recordings)
+        let finalizer = OrdinaryDictationFinalization(recordings: recordings, settings: settings)
+        var order: [String] = []
+        let dispatcher = DictationExecutionDispatcher(makePreview: { fatalError("Ordinary only") }, ordinary: { session, samples, _ in
+            order.append("ordinary")
+            await finalizer.run(operation: session.operation, samples: samples, window: nil, prepare: { url, _ in
+                XCTAssertNotNil(url)
+                if point == .stashed { held.signal(); await exit.wait() }
+                return try! RecognitionHandle(request: session.recognition) { _ in client }
+            }, recognized: { _, raw in await MainActor.run {
+                rig.send(.transcribed(session, raw: raw, probe: .init(focus: .editable, deferInsertionUntilClean: true)))
+                finalizer.resolve(transcript: raw, secure: false)
+                defer { rig.pending = nil }; return rig.pending
+            } }, clean: { context in
+                let result = await Pipeline(outputSettings: context.0.effectiveSettings, bundleID: nil) { _ in provider }
+                    .clean(transcript: context.1.raw)
+                if point == .cleanup { held.signal(); await exit.wait() }
+                return result
+            }, completed: { context, text, failure in await MainActor.run {
+                finalizer.observeSecurity(secure: false)
+                rig.send(.cleanReady(context.0, context.1, text: text, failure: failure, focus: .editable))
+            } })
+        })
+        let queued = point == .queued || point == .discard
+        let previous = queued ? Task { held.signal(); await exit.wait() } : nil
+        let task = dispatcher.enqueue(.ordinary(s, samples: [Float](repeating: 0.2, count: 8000), ledger: ""), previous: previous) {
+            await MainActor.run {
+                order.append("finished")
+                local.exited(s.operation); rig.send(.operationFinished(s.operation)); held.signal()
+            }
+        }
+        if point != .success {
+            await held.wait()
+            if point == .cleanup || point == .stashed {
+                XCTAssertTrue(finalizer.recording.map { FileManager.default.fileExists(atPath: $0.path) } == true, "WAV gone before cleanup ended")
+                XCTAssertTrue(recordings.descriptors().isEmpty)
+            }
+            if point == .discard { rig.send(.discardPending(token: s.operation.id)) }
+            local.beginShutdown(chain: { task }) { allowed in XCTAssertTrue(allowed); drained.signal() }
+            XCTAssertFalse(local.admit(PendingOperation(name: "During quit")))
+            if cancelFirst { local.cancelShutdown() }
+            XCTAssertTrue(s.operation.shouldAbort); XCTAssertFalse(s.operation.hasExited)
+            exit.signal()
+        }
+        await task.value
+        XCTAssertTrue(s.operation.hasExited); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertEqual(order, point == .discard ? ["finished"] : ["ordinary", "finished"])
+        XCTAssertTrue(rig.machine.state == .idle, "Dictation still busy after \(point)")
+        if point == .success || point == .discard {
+            XCTAssertTrue(RecordingStore(directory: recordings.directory, keepAll: false).recordings().isEmpty)
+        } else {
+            XCTAssertEqual(recordings.descriptors().filter(\.available).map(\.duration), [0.5])
+        }
+        if point == .success {
+            XCTAssertEqual(provider.calls, 1); XCTAssertEqual(rig.insertions, [provider.text]); XCTAssertEqual(rig.history, [provider.text])
+        } else {
+            XCTAssertTrue(s.operation.shouldAbort); XCTAssertTrue(rig.history.isEmpty && rig.insertions.isEmpty); XCTAssertNil(rig.results.read())
+            XCTAssertEqual(client.calls, point == .cleanup ? 1 : 0)
+            if !cancelFirst { local.cancelShutdown() }
+            await drained.wait()
+        }
+    }
+
     @MainActor func testSilentShortAndMissingNeverAcquireModel() async throws {
         for url in [try failed(silent: true), try failed(short: true)] {
             hub.transcribeRecovery(url); await queue?.value
@@ -541,5 +790,122 @@ extension HubAudioRecoveryTests {
         XCTAssertEqual(try Data(contentsOf: url), before)
         XCTAssertTrue(p.probe.paths.isEmpty); XCTAssertTrue(history.entries.isEmpty)
         try await p.close()
+    }
+}
+
+extension HubAudioRecoveryTests {
+    @MainActor func testQueuedWithdrawalChecksPasswordBeforeWritingAndReturnsDisposal() async throws {
+        for secure in [true, false] {
+            let op = PendingOperation(name: "Dictation")
+            op.revoke(withdrawing: true)
+            var entries: [OrdinaryDictationFinalization.Entry] = []
+            let finalizer = OrdinaryDictationFinalization(recordings: recordings, settings: settings) { entries.append($0) }
+            var disposal: RecordingStore.CaptureDisposal?
+            await finalizer.run(operation: op, samples: [Float](repeating: 0.2, count: 8000), window: nil,
+                prepare: { _, _ in XCTFail("Queued withdrawal loaded a model"); return nil },
+                recognized: { _, _ in XCTFail(); return nil as String? },
+                clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() },
+                drain: { XCTAssertEqual(self.recordings.descriptors().count, secure ? 0 : 1) },
+                secure: { secure }, saved: { disposal = $0 })
+            XCTAssertEqual(entries, secure ? [.resolve] : [.stash, .resolve])
+            XCTAssertEqual(recordings.descriptors().filter(\.available).map(\.duration), secure ? [] : [0.5])
+            if secure {
+                XCTAssertNil(disposal)
+            } else {
+                XCTAssertTrue(recordings.discard(try XCTUnwrap(disposal)))
+            }
+            XCTAssertTrue(RecordingStore(directory: recordings.directory, keepAll: false).recordings().isEmpty)
+        }
+    }
+
+    @MainActor func testWithdrawalInsideWriterReachesPostSaveOwnershipAndRechecksFocus() async throws {
+        for secure in [true, false] {
+            let op = PendingOperation(name: "Dictation")
+            let store = RecordingStore(directory: root.appendingPathComponent("during-write-\(secure)"), keepAll: false,
+                writer: { samples, url in
+                    try RecordingStore.writeWAV(samples, to: url)
+                    op.revoke(withdrawing: true)
+                })
+            let finalizer = OrdinaryDictationFinalization(recordings: store, settings: settings)
+            var captured: RecordingStore.CaptureDisposal?
+            await finalizer.run(operation: op, samples: [Float](repeating: 0.2, count: 8000), window: nil,
+                prepare: { _, ownership in
+                    XCTAssertTrue(op.isWithdrawn)
+                    captured = ownership
+                    return nil
+                }, recognized: { _, _ in XCTFail(); return nil as String? },
+                clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() },
+                secure: { secure }, saved: { _ in XCTFail("Already stashed") })
+            XCTAssertNotNil(captured)
+            XCTAssertEqual(store.descriptors().filter(\.available).map(\.duration), secure ? [] : [0.5])
+            XCTAssertEqual(RecordingStore(directory: store.directory, keepAll: false).recordings().count, secure ? 0 : 1)
+        }
+    }
+
+    @MainActor func testDeliveryBeforeQuitSettlesOnlyOnceAndCannotRecreateAudio() async throws {
+        let op = PendingOperation(name: "Dictation"), request = RecognitionRequest(settings: settings.load())
+        var resolutions = 0
+        let store = RecordingStore(directory: recordings.directory, keepAll: false,
+            access: { if case .resolve = $0 { resolutions += 1 } })
+        let finalizer = OrdinaryDictationFinalization(recordings: store, settings: settings)
+        let client = AutomationRecognition()
+        await finalizer.run(operation: op, samples: [Float](repeating: 0.2, count: 8000), window: nil,
+            prepare: { _, _ in try! RecognitionHandle(request: request) { _ in client } },
+            recognized: { _, raw in
+                finalizer.resolve(transcript: raw, secure: false)
+                return raw
+            }, clean: { ($0, nil) }, completed: { _, _, _ in
+                await MainActor.run {
+                    XCTAssertEqual(resolutions, 0)
+                    finalizer.delivered()
+                    XCTAssertEqual(resolutions, 1)
+                    op.revoke(withdrawing: true)
+                }
+            }, secure: { XCTFail("Already delivered"); return false }, saved: { _ in XCTFail("Already delivered") })
+        XCTAssertTrue(op.isWithdrawn)
+        XCTAssertEqual(resolutions, 1)
+        XCTAssertTrue(RecordingStore(directory: store.directory, keepAll: false).recordings().isEmpty)
+    }
+
+    @MainActor func testSecureTranscriptNeverBecomesACorpusRecording() async throws {
+        for secure in [true, false] {
+            var writes = 0
+            var duplicate: (() -> Void)?
+            let store = RecordingStore(directory: root.appendingPathComponent("corpus-\(secure)"), keepAll: true,
+                access: { event in
+                    guard case .resolve = event else { return }
+                    writes += 1
+                    if writes == 1 { duplicate?() }
+                })
+            let finalizer = OrdinaryDictationFinalization(recordings: store, settings: settings)
+            duplicate = { [weak finalizer] in finalizer?.resolve(transcript: nil, secure: false) }
+            let request = RecognitionRequest(settings: settings.load())
+            await finalizer.run(operation: PendingOperation(name: "Dictation"),
+                samples: [Float](repeating: 0.2, count: 8000), window: nil,
+                prepare: { _, _ in try! RecognitionHandle(request: request) { _ in AutomationRecognition() } },
+                recognized: { _, raw in
+                    finalizer.resolve(transcript: raw, secure: secure)
+                    XCTAssertEqual(writes, secure ? 1 : 0)
+                    finalizer.delivered()
+                    return nil as String?
+                }, clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() })
+            XCTAssertEqual(writes, 1)
+            let files = try FileManager.default.contentsOfDirectory(atPath: store.directory.path)
+            XCTAssertEqual(files.filter { $0.hasSuffix(".wav") }.count, secure ? 0 : 1)
+            XCTAssertEqual(files.filter { $0.hasSuffix(".hyp.txt") }.count, secure ? 0 : 1)
+        }
+    }
+
+    @MainActor func testDiscardBetweenDequeueAndStashNeverCreatesRecoveryAudio() async throws {
+        let op = PendingOperation(name: "Dictation")
+        let store = RecordingStore(directory: recordings.directory, keepAll: false,
+            access: { _ in XCTFail("Already discarded before any storage access") })
+        let finalizer = OrdinaryDictationFinalization(recordings: store, settings: settings)
+        op.revoke(withdrawing: true); op.revoke()
+        await finalizer.run(operation: op, samples: [Float](repeating: 0.2, count: 8000), window: nil,
+            prepare: { _, _ in XCTFail(); return nil }, recognized: { _, _ in XCTFail(); return nil as Int? },
+            clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() },
+            saved: { _ in XCTFail("Discard must not enter recovery") })
+        XCTAssertTrue(RecordingStore(directory: recordings.directory, keepAll: false).recordings().isEmpty)
     }
 }
