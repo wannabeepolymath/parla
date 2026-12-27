@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// An export allowlist, not a log. No free-form request, device, field, error,
 /// endpoint or model strings can enter a record. Unknowns remain explicit.
@@ -226,6 +227,7 @@ public final class DiagnosticOperation: @unchecked Sendable {
     public let id: UUID
     private weak var store: DiagnosticStore?
     private let failoverIndex: Int?
+    private let chosenEngine = OSAllocatedUnfairLock<RecognitionEngine?>(initialState: nil) // the first request's
     fileprivate init(id: UUID, store: DiagnosticStore, failoverIndex: Int? = nil) { self.id = id; self.store = store; self.failoverIndex = failoverIndex }
     func failoverAttempt(_ index: Int) -> DiagnosticOperation {
         guard let store else { return self }
@@ -259,6 +261,7 @@ public final class DiagnosticOperation: @unchecked Sendable {
     }
     private static func ms(_ seconds: Double) -> Double { seconds.isFinite ? max(0, seconds * 1000) : 0 }
     public func recognition(request: RecognitionRequest, resolved: Bool = false) {
+        chosenEngine.withLock { $0 = $0 ?? request.selection.engine }
         // Filename match yields a catalog identifier only; never export the path.
         let catalog = (request.selection.engine == .whisper ? RecognitionFactory.ownedModel(path: request.modelPath) : nil).flatMap { DiagnosticASRModel(rawValue: $0.id) }
         update { if resolved { $0.resolvedASR = catalog ?? (request.selection.engine == .parakeet ? .parakeetINT4 : .unavailable) } else { $0.requestedASR = catalog ?? (request.selection.engine == .parakeet ? .parakeetINT4 : .unavailable) } }
@@ -278,6 +281,19 @@ public final class DiagnosticOperation: @unchecked Sendable {
             case .remote: value.evidence = nil; $0.resolvedASR = .unavailable // no local artifact evidence
             }
             $0.recognition = value
+        }
+    }
+    /// After a second engine's attempt. The chosen engine keeps its name, and a failed attempt leaves no facts behind.
+    func recognitionFallback(_ used: RecognitionEngine?, before: DiagnosticRecord) {
+        let chosen = chosenEngine.withLock { $0 }
+        update {
+            $0.requestedASR = before.requestedASR
+            guard let used else {
+                $0.resolvedASR = before.resolvedASR; $0.recognition = before.recognition; $0.asr = before.asr; return
+            }
+            if let chosen { $0.recognition?.engine = chosen }
+            $0.recognition?.fallbackEngine = used
+            $0.recognition?.assembly = nil // the second engine always reads the whole recording
         }
     }
     public func recognitionOutcome(_ result: RecognitionPassResult) {
