@@ -144,6 +144,30 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(store.lastError)
     }
 
+    func testNoteTemplatesRoundTripWithHeadingIds() throws {
+        let store = tempStore(), heading = "अगले कदम 🚀"
+        var settings = Settings()
+        settings.noteTemplates = [NoteKind(id: "custom-\(UUID().uuidString)", name: "योजना", guidance: "Keep dates.\nनाम लिखें।",
+                                            sections: [.init(id: heading, heading: heading, type: "task", showsHeading: true)])]
+        try store.save(settings)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as? [String: Any])
+        XCTAssertNotNil(json["noteTemplates"])
+        XCTAssertEqual(try store.savedRetrySnapshot().noteTemplates, settings.noteTemplates)
+    }
+
+    func testOldAndMalformedTemplateSettingsKeepOtherPreferences() throws {
+        let old: [String: Any] = ["dictionary": ["Panaji"], "notesRoute": "provider", "historyEnabled": false]
+        let expected = try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertTrue(expected.noteTemplates.isEmpty)
+        XCTAssertEqual(expected.dictionary, ["Panaji"]); XCTAssertEqual(expected.notesRoute, "provider")
+        let builtIn = try JSONSerialization.jsonObject(with: JSONEncoder().encode(NoteKind.all[0]))
+        let malformed: [Any] = [NSNull(), "bad", [["name": "Incomplete"]], [builtIn]]
+        for bad in malformed {
+            var json = old; json["noteTemplates"] = bad
+            XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: json)), expected)
+        }
+    }
+
     func testCorruptFileFallsBackToDefaultsAndReportsError() throws {
         let store = tempStore()
         try FileManager.default.createDirectory(
