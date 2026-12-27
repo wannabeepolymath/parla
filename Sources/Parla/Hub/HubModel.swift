@@ -932,6 +932,9 @@ final class HubModel: ObservableObject {
         settings.hotkeys = next
     }
 
+    func saveNoteTemplate(_ template: NoteKind) -> String? { nil }
+    func deleteNoteTemplate(_ id: String) -> String? { nil }
+
     @discardableResult
     func savePreset(_ preset: TransformPreset, replacing id: UUID? = nil) -> Bool {
         guard loadError == nil else { return false }

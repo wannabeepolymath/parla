@@ -122,6 +122,7 @@ import ParlaCore
     // MARK: Library
 
     var note: NoteRecord? { notes.first { $0.id == selected } }
+    var kindLabel: String { "Kind" }
     var groups: [Group] { Self.groups(notes.filter { matches?.contains($0.id) ?? true },now:now(),calendar:calendar) }
 
     /// Lists the library, then reads the selected note (the requested one, the current one, else the newest).

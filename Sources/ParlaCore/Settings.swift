@@ -169,6 +169,7 @@ public struct Settings: Codable, Equatable, Sendable {
     /// When the one-time recording acknowledgement was accepted (S1). nil asks again.
     public var notesAcknowledgedAt: Date? = nil
     public var notesSource: NotesSource = .microphone
+    public var noteTemplates: [NoteKind] = []
     /// Who writes notes: "onDevice", "provider" (sends transcript text to the AI Cleanup provider) or "off".
     /// Unset means "onDevice" when Apple Intelligence is available on this device, else "off"; it is
     /// resolved on read, not saved, so a Mac that gains Apple Intelligence later picks it up.

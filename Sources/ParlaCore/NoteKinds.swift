@@ -52,6 +52,10 @@ public struct NoteKind: Codable, Equatable, Sendable {
 
     public static func named(_ id: String) -> NoteKind? { all.first { $0.id == id } }
 
+    public static func newTemplate() -> NoteKind { .init(id: "", name: "", guidance: "", sections: []) }
+    public func validatedTemplate(others: [NoteKind] = []) throws -> NoteKind { self }
+    public func prompted() -> NoteKind { self }
+
     private static func kind(_ id: String, _ name: String, _ guidance: String, _ sections: Section...) -> NoteKind {
         NoteKind(id: id, name: name, guidance: guidance, sections: sections)
     }
