@@ -246,7 +246,7 @@ struct AppleSpeechSnapshot: Equatable {
     private func close(restarting: Bool) {
         if restarting { restart = true } else { quit = true; canceledQuit = false }
         epoch = UUID(); latestCheck = nil; cancel()
-        for operation in uses.operations { operation.revoke(); operation.requestAbort() }
+        for operation in uses.operations { operation.revoke(withdrawing: true); operation.requestAbort() }
     }
     func beginShutdown(chain: @escaping () -> Task<Void, Never>?, reply: @escaping (Bool) -> Void) {
         close(restarting: false)

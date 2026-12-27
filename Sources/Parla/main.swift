@@ -847,6 +847,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show(.notice("Finish or cancel the recording before restarting."))
             return false
         }
+        // Reserving revokes work in flight, so a busy session refuses first.
+        guard session.state == .idle else { return false }
         Self.cleanupFailoverIntent(store)
         audioImport.invalidate("Import canceled.")
         revokeActivityShadow()
@@ -881,6 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         claim: () async -> Bool) async -> Bool {
         guided?.cancel("Form canceled.")
         guard reservation?.isHeld != true else { return false }
+        parakeet.deliberateEntry(); apple.deliberateEntry() // reopens a canceled quit, never a pending one
         var releases: [() -> Void] = []
         var claimed = false
         defer { if !claimed { for release in releases.reversed() { release() } } }
