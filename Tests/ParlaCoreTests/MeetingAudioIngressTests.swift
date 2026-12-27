@@ -4,18 +4,20 @@ import XCTest
 
 final class MeetingAudioIngressTests: XCTestCase {
     private func id(_ n: Int) -> UUID { UUID(uuidString:String(format:"11111111-1111-1111-1111-%012x",n))! }
-    private func make(armed: Bool = true) throws -> MeetingAudioIngress {
-        let ingress = MeetingAudioIngress(context:.init(session:id(1),ownerGeneration:3,source:id(2),sourceGeneration:7,segment:id(3),epoch:id(4)))
+    private func make(armed: Bool = true, timed: Bool = false, spare: Int = 0) throws -> MeetingAudioIngress {
+        let ingress = MeetingAudioIngress(context:.init(session:id(1),ownerGeneration:3,source:id(2),sourceGeneration:7,segment:id(3),epoch:id(4)),
+                                          recordsChunkTimes:timed,spareChunks:spare)
         if armed { try ingress.reserve(id:id(10),slot:1); try ingress.reserve(id:id(11),slot:2); try ingress.activate() }
         return ingress
     }
-    private func receive(_ ingress: MeetingAudioIngress, _ samples: [Float], shape: MeetingAudioIngress.InputShape? = nil) throws -> Int {
+    private func receive(_ ingress: MeetingAudioIngress, _ samples: [Float], shape: MeetingAudioIngress.InputShape? = nil, host: Int64? = nil) throws -> Int {
         let body = try ingress.enter(); defer { try? ingress.leave(body) }
-        return try samples.withUnsafeBufferPointer { try ingress.receive(body,canonical:$0,input:shape ?? .init(rate:16_000,channels:1,frames:samples.count)) }
+        return try samples.withUnsafeBufferPointer { try ingress.receive(body,canonical:$0,input:shape ?? .init(rate:16_000,channels:1,frames:samples.count),hostFrame:host) }
     }
-    private func feed(_ ingress: MeetingAudioIngress, frames: Int, value: Float = 0) throws {
+    private func feed(_ ingress: MeetingAudioIngress, frames: Int, value: Float = 0, host: Int64? = nil) throws {
         for offset in stride(from:0,to:frames,by:8_192) {
-            let n = min(8_192,frames-offset); XCTAssertEqual(try receive(ingress,Array(repeating:value,count:n)),n)
+            let n = min(8_192,frames-offset)
+            XCTAssertEqual(try receive(ingress,Array(repeating:value,count:n),host:host.map { $0+Int64(offset) }),n)
         }
     }
     private func end(_ ingress: MeetingAudioIngress, tail: [Float] = []) throws -> Bool {
@@ -30,6 +32,84 @@ final class MeetingAudioIngressTests: XCTestCase {
         for i in 0..<4 { header[4+i] = UInt8(truncatingIfNeeded:(36+pcm.count) >> (i*8)); header[40+i] = UInt8(truncatingIfNeeded:pcm.count >> (i*8)) }
         return Data(header+pcm)
     }
+    func testJitterOneFrameShortOfASecondKeepsTheFirstStamp() throws {
+        let ingress = try make(timed:true,spare:1)
+        try feed(ingress,frames:8_000,host:160_000)
+        try feed(ingress,frames:8_000,host:183_999)
+        try feed(ingress,frames:8_000,host:160_001)
+        XCTAssertTrue(try end(ingress))
+        let d = try ingress.take(XCTUnwrap(ingress.readyPermit))
+        XCTAssertEqual(d.hostStart,160_000); XCTAssertEqual(d.frames,24_000)
+        try ingress.retire(d.permit); XCTAssertTrue(ingress.facts.settled)
+    }
+
+    func testMissingStampDoesNotSpendTheOnlySpareChunk() throws {
+        let ingress = try make(timed:true,spare:1)
+        try feed(ingress,frames:6_399,host:160_000)
+        try feed(ingress,frames:1)
+        try feed(ingress,frames:8_000,host:182_400)
+        XCTAssertNotNil(ingress.readyPermit)
+    }
+
+    func testOnlyTwoSplitsFitTwoSpareChunks() throws {
+        let ingress = try make(timed:true,spare:2)
+        try feed(ingress,frames:480_000,host:160_000)
+        let first = try ingress.take(XCTUnwrap(ingress.readyPermit))
+        try ingress.retire(first.permit); try ingress.reserve(id:id(12),slot:3)
+        // A dropout exactly at a natural boundary needs no split and costs no spare.
+        try feed(ingress,frames:6_400,host:656_000)
+        for (i,host) in [Int64(678_400),700_800].enumerated() {
+            try feed(ingress,frames:6_400,host:host)
+            let d = try ingress.take(XCTUnwrap(ingress.readyPermit))
+            XCTAssertEqual(d.hostStart,host-22_400); XCTAssertEqual(d.frames,6_400)
+            try ingress.retire(d.permit); try ingress.reserve(id:id(13+i),slot:UInt64(i+4))
+        }
+        try feed(ingress,frames:6_400,host:723_200)
+        XCTAssertNil(ingress.readyPermit)
+        XCTAssertTrue(try end(ingress))
+        let d = try ingress.take(XCTUnwrap(ingress.readyPermit))
+        XCTAssertNil(d.hostStart); XCTAssertEqual(d.frames,12_800)
+        try ingress.retire(d.permit)
+    }
+
+    func testRepeatedMissingStampsAndSplitsShareFiftyDoubts() throws {
+        let ingress = try make(timed:true,spare:120)
+        for _ in 0..<60 { try feed(ingress,frames:80) }
+        try feed(ingress,frames:1_600,host:164_800)
+        for i in 1...49 {
+            try feed(ingress,frames:6_400,host:160_000+Int64(i)*22_400)
+            let d = try ingress.take(XCTUnwrap(ingress.readyPermit))
+            XCTAssertEqual(d.frames,6_400)
+            XCTAssertEqual(d.hostStart,i == 1 ? nil : 160_000+Int64(i-1)*22_400)
+            try ingress.retire(d.permit); try ingress.reserve(id:id(11+i),slot:UInt64(i+2))
+        }
+        try feed(ingress,frames:6_400,host:160_000+50*22_400)
+        XCTAssertNil(ingress.readyPermit)
+        XCTAssertTrue(try end(ingress))
+        let d = try ingress.take(XCTUnwrap(ingress.readyPermit))
+        XCTAssertNil(d.hostStart); XCTAssertEqual(d.frames,12_800)
+        try ingress.retire(d.permit)
+    }
+
+    func testFiftiethSplitKeepsItsStartButCannotTimeAFreshTail() throws {
+        let ingress = try make(timed:true,spare:120)
+        try feed(ingress,frames:6_400,host:160_000)
+        for i in 1...50 {
+            try feed(ingress,frames:6_400,host:160_000+Int64(i)*22_400)
+            let d = try ingress.take(XCTUnwrap(ingress.readyPermit))
+            XCTAssertEqual(d.hostStart,160_000+Int64(i-1)*22_400)
+            try ingress.retire(d.permit); try ingress.reserve(id:id(11+i),slot:UInt64(i+2))
+        }
+        try feed(ingress,frames:473_600,host:1_286_400)
+        let last = try ingress.take(XCTUnwrap(ingress.readyPermit))
+        XCTAssertEqual(last.hostStart,1_280_000); XCTAssertEqual(last.frames,480_000)
+        try ingress.retire(last.permit)
+        XCTAssertTrue(try end(ingress,tail:[0.5]))
+        let tail = try ingress.take(XCTUnwrap(ingress.readyPermit))
+        XCTAssertNil(tail.hostStart); XCTAssertEqual(tail.frames,1)
+        try ingress.retire(tail.permit)
+    }
+
     func testInertPrechargeAndOpaqueForeignReusedHandles() throws {
         let a = try make(armed:false), b = try make()
         XCTAssertEqual(a.facts.rawBytes,0); XCTAssertEqual(a.facts.allocated,0)

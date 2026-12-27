@@ -56,9 +56,12 @@ extension HubNotesModelTests {
     private static func reply(_ kind: String, _ section: String, _ type: String, _ text: String, title: String = "Switched") -> Result<String,Error> {
         .success(#"{"kind":"\#(kind)","title":"\#(title)","sections":[{"id":"\#(section)","items":[{"type":"\#(type)","text":"\#(text)","lines":[1]}]}]}"#)
     }
+    private static let sourceID = UUID(), captureEpoch = UUID()
     /// A sealed chunk with no text: what a failed recognition leaves in the store.
-    private static func chunk(start ms: UInt64, track: Int = 0, stage: MeetingSession.Stage = .sealed, removed: Bool = false) -> MeetingSessionStore.ChunkMetadata {
-        .init(id:UUID(),generation:1,source:UUID(),sourceGeneration:1,track:track,sequence:0,canonicalStart:ms * 16,frames:480_000,
+    private static func chunk(start ms: UInt64, track: Int = 0, stage: MeetingSession.Stage = .sealed, removed: Bool = false,
+                              host: Int64? = nil) -> MeetingSessionStore.ChunkMetadata {
+        .init(id:UUID(),generation:1,source:sourceID,sourceGeneration:1,track:track,sequence:ms / 30_000,canonicalStart:ms * 16,frames:480_000,
+              timing:.init(pts:(host ?? 0) * 1_000,denominator:1_000_000,sample:ms * 16,rate:16_000,epoch:captureEpoch,mapping:host == nil ? .unknown : .validated),
               audioRemoved:removed,stage:stage,accepted:nil,lastAttempt:nil)
     }
     private final class Saved { var source = NotesSource.microphone; var copies: [String] = [] }
@@ -219,6 +222,33 @@ extension HubNotesModelTests {
             HubNotesModel.banners(failedNotes,transcript:Self.transcript,document:nil,unknownCoverage:false,audioGone:false,route:"onDevice")
         }
         XCTAssertEqual(banners.first,.init(title:"This note couldn't be finished.",detail:nil,retry:true))
+    }
+    @MainActor func testRetryFindsFailedChunkAfterDropout() {
+        let chunks = [Self.chunk(start:0,removed:true,host:10_000),Self.chunk(start:30_000,host:42_000)]
+        let failed = NoteTranscript.Gap(track:0,start:32_000,end:62_000)
+        let transcript = NoteTranscript(lines:Self.lines,gaps:[failed],approximate:false,speakers:[])
+        XCTAssertEqual(MeetingHubController.retryStep(Self.note(0),transcript:transcript,document:nil,chunks:chunks),.saved)
+        XCTAssertFalse(MeetingHubController.retranscribable(.init(track:0,start:30_000,end:60_000),chunks),
+                       "The failed chunk no longer starts at its sample-count position")
+    }
+
+    @MainActor func testRetryNeedsAClosedGapAndTreatsFalseAsUnmeasured() {
+        for chunks: [MeetingSessionStore.ChunkMetadata]? in [nil,[Self.chunk(start:0)]] {
+            XCTAssertFalse(MeetingHubController.retranscribable(.init(track:0,start:0,end:nil),chunks))
+            XCTAssertTrue(MeetingHubController.retranscribable(.init(track:0,start:0,end:30_000,measured:false),chunks))
+        }
+    }
+
+    @MainActor func testMeasuredGapNeverOffersRetry() {
+        let gap = NoteTranscript.Gap(track:0,start:30_000,end:32_000,measured:true)
+        let transcript = NoteTranscript(lines:Self.lines,gaps:[gap],approximate:false,speakers:[])
+        // Check before opening the store and even with a sealed chunk at the very same coordinate.
+        for chunks: [MeetingSessionStore.ChunkMetadata]? in [nil,[Self.chunk(start:30_000)]] {
+            let banners = HubNotesModel.banners(Self.note(0),transcript:transcript,document:Self.doc(),unknownCoverage:false,
+                                                audioGone:false,route:"onDevice",chunks:chunks)
+            XCTAssertEqual(banners.map(\.retry),[false])
+            XCTAssertNil(MeetingHubController.retryStep(Self.note(0),transcript:transcript,document:nil,chunks:chunks))
+        }
     }
     /// A gap's Retry does not depend on which store is open: offered with the note's store closed while its audio
     /// exists, never once the audio is gone.

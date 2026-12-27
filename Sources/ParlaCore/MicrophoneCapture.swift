@@ -158,10 +158,10 @@ final class MeetingSourceGate: @unchecked Sendable {
         }
     }
     func retire() { lock.withLock { precondition(closed && entered == 0); payload = nil } }
-    func receive(_ buffer: AVAudioPCMBuffer) {
+    func receive(_ buffer: AVAudioPCMBuffer, hostFrame: Int64? = nil) {
         guard let (run,primary) = enter() else { return }
         defer { leave() }
-        if primary { run.receive(buffer) }
+        if primary { run.receive(buffer,hostFrame:hostFrame) }
         else { run.requestStop(.unknownCoverage) }
     }
     func changed() {
@@ -171,9 +171,15 @@ final class MeetingSourceGate: @unchecked Sendable {
 }
 
 /// Owns only one bounded handoff, one persistent converter and scalar source state.
-/// No native tap buffer, whole-session array, per-buffer task, timestamp or ordinary hook.
+/// No native tap buffer, whole-session array, per-buffer task or ordinary hook. A buffer's host time only passes through.
 final class MeetingRecorderRun: @unchecked Sendable {
     static let outputFrames = 32_768, drainCalls = 4
+    /// A buffer's host time in whole 16 kHz frames; nil when it is not flagged valid or is over 5 s from now.
+    static func hostFrame(_ hostTime: UInt64, valid: Bool, now: UInt64 = mach_absolute_time()) -> Int64? {
+        let stamp = AudioConvertHostTimeToNanos(hostTime), now = AudioConvertHostTimeToNanos(now)
+        guard valid,max(stamp,now)-min(stamp,now) <= 5_000_000_000 else { return nil }
+        return Int64(stamp/1_000_000*16+stamp%1_000_000*16/1_000_000)
+    }
     let ingress: MeetingAudioIngress, gate = MeetingSourceGate()
     private let makeConverter: (AVAudioFormat) -> MeetingPCMConverting?
     private var converter: MeetingPCMConverting?, format: AVAudioFormat?
@@ -202,7 +208,7 @@ final class MeetingRecorderRun: @unchecked Sendable {
         }
         return shape
     }
-    func receive(_ buffer: AVAudioPCMBuffer) {
+    func receive(_ buffer: AVAudioPCMBuffer, hostFrame: Int64? = nil) {
         // enter is atomic with fence and rejects before inspecting source PCM/native format.
         guard let body = try? ingress.enter() else { requestStop(); return }
         defer { do { try ingress.leave(body) } catch { requestStop(.unknownCoverage) } }
@@ -227,7 +233,7 @@ final class MeetingRecorderRun: @unchecked Sendable {
             guard step.status != .failed else { requestStop(.unknownCoverage); return }
             let pcm = UnsafeBufferPointer(start:handoff,count:step.frames)
             guard pcm.allSatisfy(\.isFinite) else { requestStop(.invalidTail); return }
-            let accepted = try ingress.receive(body,canonical:pcm,input:shape)
+            let accepted = try ingress.receive(body,canonical:pcm,input:shape,hostFrame:hostFrame)
             if accepted != pcm.count { requestStop(.unknownCoverage) }
             // A valid produced prefix survives even when full source consumption is unproved.
             if step.status != .inputExhausted { requestStop(.unknownCoverage) }

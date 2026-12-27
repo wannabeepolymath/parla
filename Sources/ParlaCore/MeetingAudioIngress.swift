@@ -24,6 +24,8 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     }
     public struct Delivery: Sendable {
         public let permit: Permit, start: UInt64, sequence: UInt64, frames: UInt64, bytes: Data
+        /// Host time of the first sample in 16 kHz frames; nil when unknown.
+        public let hostStart: Int64?
     }
     public struct Facts: Equatable, Sendable {
         public let open: Bool, ended: Bool, bodyEntered: Bool, unknown: Bool, reason: MeetingSession.Reason?
@@ -34,7 +36,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     private enum Mode { case active, standby, frozen, writing }
     private final class Buffer {
         let permit: Permit, memory: UnsafeMutableRawPointer
-        var mode: Mode, frames = 0, start: UInt64 = 0, sequence: UInt64 = 0
+        var mode: Mode, frames = 0, start: UInt64 = 0, sequence: UInt64 = 0, hostStart: Int64?
         init(_ permit: Permit, mode: Mode, start: UInt64) {
             self.permit = permit; self.mode = mode; self.start = start
             memory = .allocate(byteCount:MeetingSession.sourceBytes,alignment:2)
@@ -63,8 +65,16 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     private var reason: MeetingSession.Reason?, drain: Drain?, body: Body?, bodySerial: UInt64 = 0
     private var snapshotBytes = 0, copies: UInt64 = 0
     private var hadInput = false
-    public init(context: Context) {
-        self.context = context
+    /// Chunk times, in 16 kHz host frames. A buffer this far from its expected time is a dropout or a clock fault.
+    private static let tolerance: Int64 = 16_000
+    /// Unknown chunks plus splits a track may have before it stays unknown. It bounds the ledger's segments.
+    private static let doubtBudget = 50
+    private let recordsChunkTimes: Bool, spareChunks: Int
+    /// `expected`: the next sample. `previousEnd`: the last chunk's end, nil if unknown. `knownEnd`: the last known end.
+    private var expected: Int64?, previousEnd: Int64?, knownEnd: Int64?, doubts = 0, splits = 0
+    /// `spareChunks`: ledger chunks this track may use on splits and still record its full length.
+    public init(context: Context, recordsChunkTimes: Bool = false, spareChunks: Int = 0) {
+        self.context = context; self.recordsChunkTimes = recordsChunkTimes; self.spareChunks = spareChunks
         var continuation: AsyncStream<Void>.Continuation?
         events = AsyncStream(bufferingPolicy:.bufferingNewest(1)) { continuation = $0 }
         signal = continuation!
@@ -127,12 +137,38 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     }
     private func freeze(_ buffer: Buffer) {
         buffer.mode = .frozen; buffer.sequence = sequence; sequence += 1 // <=240 positive freezes
+        previousEnd = buffer.hostStart.map { $0+Int64(buffer.frames) }; knownEnd = previousEnd ?? knownEnd
         if let standby = buffers.first(where:{$0.mode == .standby}) { standby.mode = .active; standby.start = accepted }
     }
-    private func append(_ samples: UnsafeBufferPointer<Float>) -> Int {
+    /// Never before the last known end: the ledger refuses overlap, and a refused chunk is lost audio.
+    private func begin(_ buffer: Buffer, at host: Int64) { buffer.hostStart = max(host,knownEnd ?? host); expected = host }
+    private func doubt(_ buffer: Buffer) {
+        if buffer.frames == 0 || buffer.hostStart != nil { buffer.hostStart = nil; doubts += 1 } // once per chunk
+    }
+    /// The buffer's host time if it can be trusted. A late one closes the active chunk here, or leaves it unknown.
+    private func trusted(_ host: Int64?) -> Int64? {
+        guard let host else { return nil }
+        guard let expected else { self.expected = host; return host }
+        guard host-expected > -Self.tolerance else { return nil }
+        if host-expected >= Self.tolerance {
+            self.expected = host
+            if let active = buffers.first(where:{$0.mode == .active}),active.frames > 0 {
+                if active.frames >= 6_400,doubts < Self.doubtBudget,splits < spareChunks,let standby = buffers.first(where:{$0.mode == .standby}) {
+                    freeze(active); doubts += 1; splits += 1; begin(standby,at:host) // only a split uses a spare chunk
+                } else { doubt(active) }
+            }
+        }
+        return host
+    }
+    private func append(_ samples: UnsafeBufferPointer<Float>, hostFrame: Int64?) -> Int {
+        guard !samples.isEmpty else { return 0 } // the converter's admission call says nothing about time
+        let host = trusted(hostFrame)
         var index = 0
         while index < samples.count {
             guard let active = buffers.first(where:{$0.mode == .active}) else { refuse(.budgetRefusal,positive:true); break }
+            if let host,doubts < Self.doubtBudget || active.hostStart != nil {
+                if active.frames == 0 { begin(active,at:host+Int64(index)) }
+            } else { doubt(active) }
             let capacity = min(Int(MeetingSession.maximumFrames)-active.frames,Int(MeetingSession.maximumTrackFrames-accepted))
             let count = min(capacity,samples.count-index)
             for i in 0..<count {
@@ -140,7 +176,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
                 let value = Int16(max(-32768,min(32767,scaled)))
                 active.word(UInt16(bitPattern:value),at:44+(active.frames+i)*2)
             }
-            active.frames += count; accepted += UInt64(count); index += count
+            active.frames += count; accepted += UInt64(count); index += count; expected = expected.map { $0+Int64(count) }
             if accepted == MeetingSession.maximumTrackFrames { refuse(.frameCeiling,positive:index < samples.count) }
             if active.frames == Int(MeetingSession.maximumFrames) {
                 if buffers.contains(where:{$0.mode == .frozen || $0.mode == .writing}) {
@@ -153,7 +189,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
         return index
     }
     /// Caller retains no buffer here. InputShape must have been checked before any future converter allocation as well.
-    @discardableResult public func receive(_ token: Body, canonical samples: UnsafeBufferPointer<Float>, input: InputShape) throws -> Int {
+    @discardableResult public func receive(_ token: Body, canonical samples: UnsafeBufferPointer<Float>, input: InputShape, hostFrame: Int64? = nil) throws -> Int {
         defer { notify() }
         return try lock.withLock {
             guard body == token,token.nonce == nonce else { throw MeetingSession.Failure.stale }
@@ -162,7 +198,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
                 refuse(.invalidTail,positive:!samples.isEmpty || input.frames > 0); throw MeetingSession.Failure.bounds
             }
             if input.frames > 0 { hadInput = true }
-            return append(samples)
+            return append(samples,hostFrame:recordsChunkTimes ? hostFrame : nil) // off: every chunk stays unknown
         }
     }
     /// Exactly once after source quiescence. EOS must derive exclusively from converter input accepted before the fence.
@@ -185,6 +221,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
             if valid,!tail.isEmpty {
                 // Admission remains fenced; append EOS directly to the single snapshotted active slot.
                 let active = buffers.first(where:{$0.mode == .active})!
+                if active.frames == 0,doubts < Self.doubtBudget { active.hostStart = previousEnd } // else it stays unknown
                 for i in tail.indices {
                     let value = Int16(max(-32768,min(32767,(Double(tail[i])*32768).rounded(.towardZero))))
                     active.word(UInt16(bitPattern:value),at:44+(active.frames+i)*2)
@@ -202,7 +239,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
         return try lock.withLock {
             guard !revoked,snapshotBytes == 0,let buffer = buffers.first(where:{$0.permit == permit && $0.mode == .frozen}) else { throw MeetingSession.Failure.stale }
             buffer.mode = .writing; let bytes = buffer.wav(); snapshotBytes = bytes.count; copies += 1
-            return .init(permit:permit,start:buffer.start,sequence:buffer.sequence,frames:UInt64(buffer.frames),bytes:bytes)
+            return .init(permit:permit,start:buffer.start,sequence:buffer.sequence,frames:UInt64(buffer.frames),bytes:bytes,hostStart:buffer.hostStart)
         }
     }
     public func permitAllowed(_ permit: Permit) -> Bool {

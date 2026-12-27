@@ -91,6 +91,23 @@ final class NoteTranscriptTests: XCTestCase {
         }
     }
 
+    func testOldTranscriptWithoutMeasuredReencodesUnchanged() throws {
+        let bytes = Data(#"{"approximate":true,"gaps":[{"end":30000,"start":0,"track":0},{"start":30000,"track":1}],"lines":[],"speakers":[]}"#.utf8)
+        let transcript = try JSONDecoder().decode(T.self, from: bytes)
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        XCTAssertEqual(try encoder.encode(transcript), bytes)
+    }
+
+    func testGapWritesMeasuredOnlyWhenTrue() throws {
+        let gap = T.Gap(track: 1, start: 500, end: 2_500, measured: true)
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let bytes = try encoder.encode(gap)
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self), #"{"end":2500,"measured":true,"start":500,"track":1}"#)
+        XCTAssertEqual(try JSONDecoder().decode(T.Gap.self, from: bytes).measured, true)
+        let unmeasured = T.Gap(track: 1, start: 500, end: 2_500, measured: false)
+        XCTAssertEqual(String(decoding: try encoder.encode(unmeasured), as: UTF8.self), #"{"end":2500,"start":500,"track":1}"#)
+    }
+
     func testCodableRoundTrip() throws {
         let t = build([chunk("c1", text: "hi", cues: [.init(start: 0, end: 50, text: "hi")]),
                        chunk("c2", track: 1, start: 30_000, duration: 0, lost: true)],

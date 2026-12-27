@@ -50,6 +50,7 @@ public final class MeetingSessionStore: @unchecked Sendable {
     public struct ChunkMetadata: Equatable, Sendable {
         public let id: UUID, generation: UInt64, source: UUID, sourceGeneration: UInt64
         public let track: Int, sequence: UInt64, canonicalStart: UInt64, frames: UInt64
+        public let timing: MeetingSession.Timing
         public let audioRemoved: Bool
         public let stage: MeetingSession.Stage, accepted: AcceptedMetadata?, lastAttempt: UInt64?
     }
@@ -101,7 +102,8 @@ public final class MeetingSessionStore: @unchecked Sendable {
                         requested:l.provenance[r.requested].id,observed:l.provenance[r.observed].id)
                 }
                 return .init(id:c.id,generation:c.generation,source:l.tracks[c.track].selection.instance,sourceGeneration:c.sourceGeneration,
-                    track:c.track,sequence:c.sequence,canonicalStart:c.start,frames:c.frames,audioRemoved:c.audioRemoved,stage:c.stage,accepted:accepted,lastAttempt:c.attempt?.state.rawValue)
+                    track:c.track,sequence:c.sequence,canonicalStart:c.start,frames:c.frames,timing:c.timing,
+                    audioRemoved:c.audioRemoved,stage:c.stage,accepted:accepted,lastAttempt:c.attempt?.state.rawValue)
             }
             return .init(session:l.session,owner:l.owner,revision:l.revision,created:l.admitted,expires:l.expires,
                 selections:l.tracks.map(\.selection),chunks:chunks,provenance:l.provenance,terminal:l.terminal?.reason,

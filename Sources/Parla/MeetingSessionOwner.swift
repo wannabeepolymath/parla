@@ -51,6 +51,7 @@ import ParlaCore
     }
     private struct Ingress { let ticket: Ticket, hold: MeetingSessionStore.Hold, chunk: Bool; var submitted: Bool }
     let store: MeetingSessionStore
+    var recordsChunkTimes = false
     private let capture: CapturePort, recognition: RecognitionPort, wall: () throws -> Int64, holdEpoch: UInt64
     private(set) var state: State = .idle { didSet { publish() } }
     private(set) var projection: MeetingSession.Projection = .idle { didSet { publish() } }
@@ -190,7 +191,10 @@ import ParlaCore
         let ingress: MeetingAudioIngress, track: Int
         var observer: Task<Void,Never>?, writer: Task<Result<Void,Error>,Never>?
         var finished = false, failure: Error?, writerID: UUID?
-        init(_ ingress: MeetingAudioIngress, track: Int) { self.ingress = ingress; self.track = track }
+        var segment: (id: UUID, mapping: MeetingSession.Mapping) // the track's current ledger segment, admitted unknown
+        init(_ ingress: MeetingAudioIngress, track: Int) {
+            self.ingress = ingress; self.track = track; segment = (ingress.context.segment,.unknown)
+        }
     }
     private var streams: [StreamRun] = []
     private var streamQuitPending = false
@@ -319,10 +323,12 @@ import ParlaCore
             let runs: [Producer]
             if streaming,let streamPort {
                 // Prepare every slot before either producer can synchronously deliver PCM.
+                // Splits may only use chunks no full-length track needs: 120 with one source, none with two.
+                let spare = MeetingSession.maximumChunks-selections.count*Int(MeetingSession.maximumTrackFrames/MeetingSession.maximumFrames)
                 for (i,selection) in selections.enumerated() {
                     let segment = segments[i]
                     let stream = MeetingAudioIngress(context:.init(session:session,ownerGeneration:generation,source:selection.instance,
-                        sourceGeneration:selection.generation,segment:segment.id,epoch:segment.timing.epoch))
+                        sourceGeneration:selection.generation,segment:segment.id,epoch:segment.timing.epoch),recordsChunkTimes:recordsChunkTimes,spareChunks:spare)
                     streams.append(StreamRun(stream,track:i))
                     try chargeStream(stream); try chargeStream(stream); try stream.activate()
                 }
@@ -409,11 +415,17 @@ import ParlaCore
         catch { try store.actualExit(hold); throw error }
         ingress[run.track] = .init(ticket:ticket,hold:hold,chunk:true,submitted:false)
         do {
-            let timing = MeetingSession.Timing(pts:0,denominator:1,sample:0,rate:16_000,epoch:stream.context.epoch,mapping:.unknown)
+            let epoch = stream.context.epoch
+            let timing = delivery.hostStart.map { MeetingSession.Timing(pts:$0,denominator:16_000,sample:delivery.start,rate:16_000,epoch:epoch,mapping:.validated) }
+                ?? .init(pts:0,denominator:1,sample:0,rate:16_000,epoch:epoch,mapping:.unknown)
+            // A chunk's timing kind must match its segment's, so a new segment opens only when the kind changes.
+            let segment = timing.mapping == run.segment.mapping ? nil
+                : MeetingSession.Segment(id:UUID(),track:run.track,generation:ticket.sourceGeneration,timing:timing,canonicalStart:delivery.start)
             let input = try MeetingSessionStore.ChunkInput(session:ticket.session,source:ticket.source,id:permit.id,generation:permit.slot,
-                track:run.track,sourceGeneration:ticket.sourceGeneration,segment:stream.context.segment,sequence:delivery.sequence,
+                track:run.track,sourceGeneration:ticket.sourceGeneration,segment:segment?.id ?? run.segment.id,sequence:delivery.sequence,
                 start:delivery.start,frames:delivery.frames,timing:timing,bytes:delivery.bytes)
-            try await submit(ticket,input:input,authorized:{ stream.permitAllowed(permit) })
+            try await submit(ticket,input:input,opening:segment,authorized:{ stream.permitAllowed(permit) })
+            if let segment { run.segment = (segment.id,timing.mapping) }
         } catch {
             // Pre-submit construction errors still own the callback hold. Submitted bodies retire themselves.
             if let owned = ingress[run.track],!owned.submitted {
@@ -501,7 +513,8 @@ import ParlaCore
         guard let captureAuthority else { throw MeetingSession.Failure.stale }
         try await submit(ticket,input:input,authorized:captureAuthority.allowed)
     }
-    private func submit(_ ticket: Ticket, input: MeetingSessionStore.ChunkInput, authorized: @escaping @Sendable () -> Bool) async throws {
+    private func submit(_ ticket: Ticket, input: MeetingSessionStore.ChunkInput, opening segment: MeetingSession.Segment? = nil,
+                        authorized: @escaping @Sendable () -> Bool) async throws {
         guard var owned = ingress[ticket.track],owned.ticket == ticket,owned.chunk,!owned.submitted,ticket.session == session,ticket.generation == generation,
             input.session == ticket.session,input.source == ticket.source,input.track == ticket.track,input.sourceGeneration == ticket.sourceGeneration,input.bytes.count <= MeetingSession.sourceBytes else { throw MeetingSession.Failure.stale }
         owned.submitted = true; ingress[ticket.track] = owned
@@ -512,7 +525,10 @@ import ParlaCore
                 if let previous { _ = await previous.value }
                 guard !deleteRequested else { throw MeetingSession.Failure.stale }
                 writer = try store.register(.writer)
-                let a = try await io { try store.chunkA(input,authorized:authorized) }
+                let a = try await io {
+                    if let segment { _ = try store.boundary(session:input.session,source:input.source,segment:segment,gap:nil,evidence:nil,authorized:authorized) }
+                    return try store.chunkA(input,authorized:authorized)
+                }
                 if !deleteRequested {
                     let b = try await io { try store.chunkB(a,bytes:input.bytes,authorized:authorized) }
                     if !deleteRequested { _ = try await io { try store.chunkC(b,authorized:authorized) } }

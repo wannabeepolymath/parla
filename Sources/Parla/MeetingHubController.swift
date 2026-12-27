@@ -945,10 +945,10 @@ import ParlaCore
     /// The same metadata reconciliation after Stop and after recovery. A store that refused Keep (a quit)
     /// stays `recording` so startup recovery finishes it.
     private func reconcile(_ note: UUID,_ saved: MeetingSessionStore.Metadata) {
-        let frames = Dictionary(grouping:saved.chunks,by:\.track).values.map { $0.reduce(UInt64(0)) { $0 + $1.frames } }.max() ?? 0
+        let duration = NoteTimeline.place(saved.chunks).end
         updateNote(note) {
             if saved.kept { $0.status = .saved }
-            $0.durationMs = Int64(clamping:frames / 16)
+            $0.durationMs = duration
             $0.sources = saved.selections.map { .init(label:$0.label,kind:$0.kind == .microphone ? "microphone" : "application") }
         }
     }
@@ -1086,11 +1086,14 @@ extension MeetingHubController {
         default: return nil
         }
     }
-    /// A closed gap that `transcribeNote` built from a chunk it can transcribe again (same track and start); with
-    /// `chunks` nil (not checked yet), any closed gap.
+    /// A closed gap that `transcribeNote` built from a chunk it can transcribe again (same track and placed start); with
+    /// `chunks` nil (not checked yet), any closed gap. Never a measured gap: that audio was not captured.
     static func retranscribable(_ gap: NoteTranscript.Gap,_ chunks: [MeetingSessionStore.ChunkMetadata]?) -> Bool {
-        gap.end != nil && chunks?.contains { $0.track == gap.track && Int64(clamping:$0.canonicalStart / 16) == gap.start
-            && $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil } != false
+        guard gap.end != nil,gap.measured != true else { return false }
+        guard let chunks else { return true }
+        let starts = NoteTimeline.place(chunks).starts
+        return chunks.contains { $0.track == gap.track && starts[$0.id] == gap.start
+            && $0.stage == .sealed && !$0.audioRemoved && $0.accepted == nil }
     }
     /// The chunk facts of the note whose store is open; nil for any other note.
     func storeChunks(_ id: UUID) -> [MeetingSessionStore.ChunkMetadata]? { ownerNote == id ? owner?.metadata?.chunks : nil }
@@ -1099,7 +1102,7 @@ extension MeetingHubController {
     func retryNote(_ id: UUID) async throws {
         guard let d = dependencies,!regenerating.contains(id),let first = try? d.library.load(id) else { return }
         var chunks = storeChunks(id)
-        if first.status == .ready,chunks == nil,(try? readTranscript(id,d))??.gaps.contains(where:{ $0.end != nil }) == true {
+        if first.status == .ready,chunks == nil,(try? readTranscript(id,d))??.gaps.contains(where:{ Self.retranscribable($0,nil) }) == true {
             chunks = try await openChunks(id)
         }
         guard !regenerating.contains(id),let record = try? d.library.load(id),
@@ -1177,15 +1180,16 @@ extension MeetingHubController {
         }
         let texts = Dictionary(try await value.acceptedTexts(authorized:authority.currentClosure).map { ($0.chunk,$0.text) },uniquingKeysWith:{ a,_ in a })
         guard let saved = value.metadata else { throw MeetingSession.Failure.unavailable }
+        let placed = NoteTimeline.place(saved.chunks)
         let chunks = saved.chunks.map { c in
-            NoteTranscript.Chunk(audio:c.id.uuidString,track:c.track,start:Int64(clamping:c.canonicalStart/16),duration:Int64(clamping:c.frames/16),
+            NoteTranscript.Chunk(audio:c.id.uuidString,track:c.track,start:placed.starts[c.id] ?? 0,duration:Int64(clamping:c.frames/16),
                 text:texts[c.id],cues:cues[c.id],lost:failed.contains(c.id) || c.stage == .interrupted || c.stage == .unavailable)
         }
         // Lane 07: the store's unknown coverage stays with the note as a gap with no end, so the page shows it for any
         // note without opening its store.
-        let end = saved.chunks.map { Int64(clamping:($0.canonicalStart + $0.frames) / 16) }.max() ?? 0
         let transcript = NoteTranscript.build(chunks:chunks,speakers:saved.selections.count > 1 ? ["You","Others"] : [],
-                                              measuredGaps:saved.unknownCoverage ? [.init(track:0,start:end,end:nil)] : [],approximate:true)
+                                              measuredGaps:placed.gaps + (saved.unknownCoverage ? [.init(track:0,start:placed.end,end:nil)] : []),
+                                              approximate:placed.approximate)
         try d.library.writeTranscript(note,JSONEncoder().encode(transcript))
         let unheard = !failed.isEmpty && texts.isEmpty // every chunk that had speech failed
         guard !unheard else {
