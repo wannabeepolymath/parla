@@ -164,7 +164,7 @@ extension AppDelegate: NSMenuDelegate {
 
     static func addPendingOperation(to menu: NSMenu, operation: PendingOperation?, target: AnyObject?) {
         guard let operation, !operation.hasExited else { return }
-        let stopping = operation.shouldAbort
+        let stopping = operation.shouldAbort && !operation.isWithdrawn // a quit withdrew it: its audio can still be discarded
         let item = NSMenuItem(title: stopping ? "Discarding…"
             : "Discard current dictation", action: stopping ? nil : #selector(discardPending(_:)), keyEquivalent: "")
         item.target = target

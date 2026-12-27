@@ -294,8 +294,13 @@ final class DictationExecutionDispatcher {
     func enqueue(_ origin: DictationExecutionOrigin, previous: Task<Void, Never>?, finished: @escaping () async -> Void = {}) -> Task<Void, Never> {
         switch origin {
         case .ordinary(let session, let samples, let ledger):
+            var ran = false
             return PendingOperationQueue.enqueue(previous: previous, operation: session.operation, completes: true,
-                work: { await self.ordinary(session, samples, ledger) }, finished: finished)
+                work: { ran = true; await self.ordinary(session, samples, ledger) }, finished: {
+                    // Withdrawn while queued: finalization recognizes nothing and only saves the audio.
+                    if !ran, session.operation.isWithdrawn { await self.ordinary(session, samples, ledger) }
+                    await finished()
+                })
         case .canceledCaptureUndo(let job):
             return PendingOperationQueue.enqueue(previous: previous, operation: job.operation, completes: true,
                 work: { await self.preview.run(job) }, finished: {

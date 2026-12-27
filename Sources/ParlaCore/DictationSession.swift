@@ -476,7 +476,9 @@ public final class DictationSession {
             }
         }.first
         let canceledGeneration: Int? = effects.contains { if case .cancelCapture = $0 { return true }; return false } ? gen : nil
-        queue.append(contentsOf: effects.map { (event.operation ?? accepted, canceledGeneration, contextRun, $0) })
+        // Key-up on an already revoked recording still stops the microphone and queues its exit.
+        let owner = event.operation ?? (accepted?.shouldAbort == true ? nil : accepted)
+        queue.append(contentsOf: effects.map { (owner, canceledGeneration, contextRun, $0) })
         guard !draining else { return }   // nested: the drain below will get to it
         draining = true
         defer { draining = false }
@@ -538,8 +540,11 @@ public final class DictationSession {
             guard pendingOperation == operation, pendingGeneration == gen, !isCapturing else { return [] }
             return [.hud(.error(message))]
         case let .operationFinished(operation):
-            if pendingOperation == operation { pendingOperation = nil }
-            return []
+            guard pendingOperation == operation else { return [] }
+            pendingOperation = nil
+            guard operation.shouldAbort, pendingGeneration == gen, !isCapturing, state != .idle else { return [] }
+            state = .idle
+            return [.menuBar(.idle)]
 
         // MARK: fn-down
 

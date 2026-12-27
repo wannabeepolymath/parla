@@ -32,7 +32,7 @@ import ParlaCore
         if ordinaryOwner == operation.id { ordinaryOwner = nil }
     }
     private func revoke() {
-        for operation in operations.values { operation.revoke(); operation.requestAbort() }
+        for operation in operations.values { operation.revoke(withdrawing: true); operation.requestAbort() }
     }
     func beginShutdown(chain: () -> Task<Void, Never>?, reply: @escaping (Bool) -> Void) {
         quitting = true; revoke()

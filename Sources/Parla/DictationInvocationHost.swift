@@ -163,7 +163,8 @@ import ParlaCore
     private func ownsCapture(_ session: DictationSession.Session) -> Bool {
         switch machine.state {
         case .starting(let current), .recording(let current):
-            return current.gen == session.gen && current.operation == session.operation && !current.operation.shouldAbort
+            return current.gen == session.gen && current.operation == session.operation
+                && (!current.operation.shouldAbort || current.operation.isWithdrawn)
         default: return false
         }
     }

@@ -1044,3 +1044,106 @@ extension AutomationTests {
         XCTAssertEqual(rig.broker.cancel(sessionID: next.sessionID), .success(.canceled))
     }
 }
+
+extension AutomationTests {
+    @MainActor func testSpokenExitAfterQuitCancelEndsTransform() async throws { try await checkTransformQuit(preset: false, cancelFirst: true) }
+    @MainActor func testSpokenExitBeforeQuitCancelEndsTransform() async throws { try await checkTransformQuit(preset: false, cancelFirst: false) }
+    @MainActor func testPresetExitAfterQuitCancelEndsTransform() async throws { try await checkTransformQuit(preset: true, cancelFirst: true) }
+    @MainActor func testPresetExitBeforeQuitCancelEndsTransform() async throws { try await checkTransformQuit(preset: true, cancelFirst: false) }
+    @MainActor private func checkTransformQuit(preset: Bool, cancelFirst: Bool) async throws {
+        let rig = AutomationRig(), local = LocalCleanupAdmission(), exit = RecognitionTestLatch(), drained = RecognitionTestLatch()
+        let rewrite = TransformPreset(name: "Shorten", instruction: "Make concise", localPreserveSourceLanguage: true)
+        rig.settings.cleanupEnabled = true; rig.settings.cleanup.provider = "apple-intelligence"; rig.settings.cleanup.localSourceLocale = "en"
+        rig.settings.transformPresets = [rewrite]; rig.settings.selectedPresetID = rewrite.id
+        let target = LandingProbe(focus: .editable), held = RecognitionTestLatch()
+        if preset {
+            rig.send(.startSavedPreset(settings: rig.settings, cleanupConfigured: true, selection: "Please review this draft", target: target))
+        } else {
+            rig.send(.startCommand(settings: rig.settings, cleanupConfigured: true, focus: .editable,
+                selection: "Please review this draft", transformTarget: target))
+            rig.send(.stopRequested)
+        }
+        let s = try XCTUnwrap(rig.accepted), op = try XCTUnwrap(rig.machine.pendingOperation)
+        XCTAssertTrue(local.admit(op))
+        let task = PendingOperationQueue.enqueue(previous: nil, operation: op, completes: true, work: {
+            held.signal(); await exit.wait()
+            await MainActor.run {
+                if preset { rig.send(.transformReady(s, text: "Review this", probe: .init(focus: .editable, selectionStillMatches: true, destinationStillMatches: true))) }
+                else { rig.send(.commandHeard(s, instruction: "Make concise")) }
+            }
+        }, finished: { await MainActor.run { local.exited(op); rig.send(.operationFinished(op)) } })
+        await held.wait()
+        local.beginShutdown(chain: { task }) { _ in drained.signal() }
+        if cancelFirst { local.cancelShutdown() }
+        exit.signal(); await task.value
+        XCTAssertTrue(op.shouldAbort && op.hasExited); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertTrue(rig.machine.state == .idle, "Selection still busy after exit")
+        XCTAssertTrue(rig.insertions.isEmpty); XCTAssertNil(rig.results.read())
+        XCTAssertFalse(rig.effects.contains { switch $0 { case .transform, .appendTransformHistory: return true; default: return false } })
+        if !cancelFirst { local.cancelShutdown() }
+        await drained.wait()
+    }
+
+    @MainActor func testOldQuitExitLeavesNewRecordingAndNewPendingDictationAlone() async throws {
+        for stopping in [false, true] {
+            let rig = AutomationRig(), local = LocalCleanupAdmission(), exit = RecognitionTestLatch(), drained = RecognitionTestLatch()
+            rig.settings.cleanupEnabled = true; rig.settings.outputMode = .cleanup; rig.settings.cleanup.provider = "apple-intelligence"
+            rig.keyboard(); rig.send(.stopRequested)
+            let old = try XCTUnwrap(rig.machine.pendingOperation)
+            XCTAssertTrue(local.admit(old))
+            let work = rig.run(try XCTUnwrap(rig.accepted), previous: Task { await exit.wait() })
+            let task = Task { await work.value; local.exited(old) }
+            local.beginShutdown(chain: { task }) { _ in drained.signal() }; local.cancelShutdown()
+            rig.keyboard(); let next = try XCTUnwrap(rig.accepted)
+            if stopping { rig.send(.stopRequested) }
+            let state = rig.machine.state
+            exit.signal(); await task.value; await drained.wait()
+            XCTAssertTrue(old.shouldAbort && old.hasExited); XCTAssertFalse(next.operation.shouldAbort)
+            XCTAssertTrue(rig.machine.state == state); XCTAssertEqual(rig.machine.pendingOperation, stopping ? next.operation : nil)
+            if !stopping { rig.send(.stopRequested) }
+            rig.complete(next, text: "New draft")
+            XCTAssertEqual(rig.insertions, ["New draft"]); XCTAssertEqual(rig.history, ["New draft"])
+        }
+    }
+
+    @MainActor func testParakeetQuitRevokesLeaseOnlyAndEndsDictation() async throws {
+        let p = try G2aRig(), rig = AutomationRig(), drained = RecognitionTestLatch()
+        defer { p.cleanup() }
+        try await p.install(); try await p.prepare()
+        let child = G2aChild(holdExit: true, holdIO: true, text: "late words"); p.bottoms.append(child)
+        rig.settings = p.settings; rig.foundationFactory = p.factory(); rig.keyboard(); rig.send(.stopRequested)
+        let s = try XCTUnwrap(rig.accepted), task = rig.run(s)
+        await child.native.loaded.wait()
+        p.owner.beginShutdown(chain: { task }) { _ in drained.signal() }; p.owner.cancelShutdown()
+        await child.exit.finish(); await child.native.finishIO()
+        await task.value; await drained.wait()
+        XCTAssertFalse(s.operation.shouldAbort); XCTAssertTrue(s.operation.hasExited && rig.machine.state == .idle)
+        XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty); XCTAssertNil(rig.results.read())
+    }
+
+    @MainActor func testQuitDuringRecognitionSuppressesOnlyGuardedWhisperAndSettlesAllThree() async throws {
+        for (guarded, cloud) in [(true, false), (false, false), (false, true)] {
+            let p = try PreparationAppRig(enabled: guarded), rig = AutomationRig(), core = p.owner.core
+            rig.settings = p.store.load(); rig.settings.outputMode = .raw
+            p.probe.outputs = [.init(status: 0, segments: ["local words"])]
+            p.probe.decode = { core.beginQuit(); core.cancelQuit() }
+            var factory = p.factory
+            if cloud {
+                rig.settings.recognitionEngine = .cloud; rig.settings.cloudTranscription.consentedHost = "api.groq.com"
+                factory.cloudKey = { _ in "fixture" }
+                factory.cloudHTTP = B21AppHTTP { request in
+                    core.beginQuit(); core.cancelQuit()
+                    return (Data(#"{"text":"remote words"}"#.utf8), b21Response(request, status: 200).1)
+                }
+            }
+            rig.foundationFactory = factory; rig.keyboard(); rig.send(.stopRequested)
+            let s = try XCTUnwrap(rig.accepted)
+            await rig.run(s).value
+            XCTAssertEqual(p.probe.calls.count, cloud ? 0 : 1)
+            XCTAssertFalse(s.operation.shouldAbort); XCTAssertTrue(s.operation.hasExited && rig.machine.state == .idle)
+            XCTAssertEqual(rig.insertions, guarded ? [] : [cloud ? "remote words" : "local words"])
+            XCTAssertEqual(rig.history, rig.insertions)
+            try await p.close()
+        }
+    }
+}
