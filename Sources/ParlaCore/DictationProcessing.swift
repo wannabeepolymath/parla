@@ -5,6 +5,8 @@ import Foundation
 public enum DictationProcessing {
     public static func final<Context>(operation: PendingOperation, samples: [Float], window: StreamWindow?,
         prepare: () async -> RecognitionHandle?,
+        fallback: () async -> RecognitionHandle? = { nil },
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         observed: ((RecognitionHandle, RecognitionFinalResult) -> Void)? = nil,
         recognized: (RecognitionHandle, String?) async -> Context?,
         clean: (Context) async -> (text: String, failure: String?),

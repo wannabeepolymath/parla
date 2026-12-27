@@ -155,6 +155,8 @@ public final class DictationSession {
         public let settings: Settings // global snapshot; never recognition-composed
         public let transformTarget: LandingProbe?
         public let recognition: RecognitionRequest
+        public let recognitionFallback: RecognitionRequest?
+        public func fallbackNotice(using engine: RecognitionEngine, over shown: HUDState?, secure: Bool) -> HUDState? { nil }
         public let previewPlan: RecognitionPreviewPlan?
         public let activityShadowPermission: ActivityShadowPermission?
         public let recognitionProfileName: String
@@ -182,6 +184,7 @@ public final class DictationSession {
             let resolved = ProfileResolver.resolve(settings, at: delivery == .resultOnly ? .init() : recognitionDestination)
             let request = RecognitionRequest(settings: resolved.settings)
             recognition = mode == .dictation ? request : request.onDevice // command/preset never upload the instruction
+            recognitionFallback = nil
             recognitionProfileName = resolved.name
             self.transformTarget = transformTarget
             self.gen = gen; self.mode = mode

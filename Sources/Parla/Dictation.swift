@@ -2,6 +2,13 @@ import AppKit
 import Carbon.HIToolbox // IsSecureEventInputEnabled
 import ParlaCore
 
+extension RecognitionHandle {
+    var dictationModel: String {
+        let fallback = (client as? CloudRecognition)?.lastFallback
+        return (fallback == nil ? request : request.whisperFallback).metricLabel.replacingOccurrences(of: "ggml-", with: "")
+    }
+}
+
 extension HUDState {
     /// Show the interruption as soon as the mic stops and keep it readable
     /// through a fast paste. Errors and actionable feedback take precedence.
@@ -568,8 +575,7 @@ extension AppDelegate {
             if let fallback { NSLog("Parla cloud: fell back to local (%@)", "\(fallback)") }
             // Whatever whisper actually ran against, which is not necessarily the
             // catalog default — the metric is worthless if it names the wrong model.
-            let model = (fallback == nil ? handle.request : handle.request.whisperFallback).metricLabel
-                .replacingOccurrences(of: "ggml-", with: "")
+            let model = handle.dictationModel
             if s.settings.usesAppleIntelligence { cleanupUsage.recordRecognition(model: model) }
             Metrics.shared.update { $0.model = model }
 

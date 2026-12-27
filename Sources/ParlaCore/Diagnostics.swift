@@ -82,6 +82,7 @@ public struct DiagnosticRecognition: Codable, Equatable, Sendable {
     public enum Outcome: String, Codable, Sendable { case completed, failed, canceled }
     public enum Assembly: String, Codable, Sendable { case completedTail, failedTail, canceledTail, skippedTail }
     public var engine: RecognitionEngine = .whisper
+    public var fallbackEngine: RecognitionEngine?
     public var evidence: Evidence?
     public var modelLanguages: RecognitionCapabilities.ModelLanguages = .unknown
     public var sampleRate = 16_000
