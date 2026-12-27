@@ -1179,4 +1179,150 @@ extension HubNotesModelTests {
         XCTAssertEqual(fake.calls,0); XCTAssertEqual(thought.kind,"quickThought")
         XCTAssertEqual(thought.sections.map(\.id),["thought"]); XCTAssertEqual(thought.sections.first?.items.first?.text,Self.lines[2].text)
     }
+
+    func testTemplateWriteFailureRollsBackOnlyTemplatesAndAllowsRetry() throws {
+        let r = try MeetingHubRig(diskSettings:true); defer { r.release() }
+        var saved = r.settings.current; saved.noteTemplates = [Self.review]; try r.store.save(saved)
+        let original = try Data(contentsOf:r.store.url)
+        var refuse = true
+        let store = SettingsStore(url:r.store.url,credentials:testCredentialStore(),atomicWrite:{ data,url in
+            if refuse { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to:url,options:.atomic)
+        })
+        let hub = HubModel(store:store,history:HistoryStore(url:r.notes.root.appendingPathComponent("history.json")),
+                           recordings:RecordingStore(directory:r.notes.root.appendingPathComponent("audio")),meetingHub:r.controller)
+        hub.adoptSavedSettings(saved)
+        hub.settings.historyEnabled.toggle()
+        XCTAssertTrue(hub.hasPendingSettingsSave)
+        XCTAssertFalse((hub.saveNoteTemplate(Self.other) ?? "").isEmpty)
+        XCTAssertEqual(hub.settings.noteTemplates,[Self.review]); XCTAssertNotNil(hub.saveError)
+        XCTAssertFalse(hub.hasPendingSettingsSave, "The rollback itself must not queue a write")
+        XCTAssertNotEqual(hub.settings.historyEnabled,saved.historyEnabled)
+        XCTAssertFalse((hub.deleteNoteTemplate(Self.review.id) ?? "").isEmpty)
+        XCTAssertEqual(hub.settings.noteTemplates,[Self.review]); XCTAssertEqual(try Data(contentsOf:store.url),original)
+        refuse = false
+        XCTAssertNil(hub.saveNoteTemplate(Self.other)); XCTAssertNil(hub.saveError)
+        let retried = try store.savedRetrySnapshot()
+        XCTAssertEqual(retried.noteTemplates,[Self.review,Self.other]); XCTAssertEqual(retried.historyEnabled,!saved.historyEnabled)
+    }
+
+    func testUnreadableSettingsNeverPublishOrWriteANewTemplate() throws {
+        let r = try MeetingHubRig(diskSettings:true); defer { r.release() }
+        let hub = try templateHub(r,[Self.review]), before = try Data(contentsOf:r.store.url)
+        hub.loadError = "Settings unavailable"
+        let observer = hub.$settings.sink { XCTAssertEqual($0.noteTemplates,[Self.review]) }
+        defer { observer.cancel() }
+        XCTAssertFalse((hub.saveNoteTemplate(Self.other) ?? "").isEmpty)
+        XCTAssertFalse((hub.deleteNoteTemplate(Self.review.id) ?? "").isEmpty)
+        XCTAssertFalse(hub.hasPendingSettingsSave); XCTAssertEqual(try Data(contentsOf:r.store.url),before)
+    }
+
+    func testTemplateRetryKeepsOriginalPromptAndMissingWindowAcrossEditAndDeletion() async throws {
+        let failed = Result<String,Error>.failure(NoteGenerator.Failure.noNotes)
+        let (r,fake) = try notesRig([Self.reply(Self.review.id,"s1","point","Friday",title:"Launch"),failed,failed,
+                                    Self.reply(Self.review.id,"s2","task","Review quote",line:3)],automatic:true,diskSettings:true)
+        let gate = HubOwnedLatch(); defer { gate.open(); r.release() }
+        r.settings.current.notesRoute = "provider"
+        let hub = try templateHub(r,[Self.review,Self.other]), id = try seedReview(r)
+        try r.library.update(id) { $0.status = .failed; $0.failedStep = "notes"; $0.route = "onDevice" }
+        r.controller.noteModel = { _ in (model:{ system,user in
+            await gate.wait(); return try await fake.model(system,user)
+        },name:"Test provider",windowBytes:150) }
+        try await r.controller.retryNote(id)
+        guard await until({ gate.entered }) else { gate.open(); await r.controller.drainActions(); return }
+        let writing = try r.library.load(id)
+        XCTAssertEqual(writing.status,.writing); XCTAssertEqual(writing.route,"provider")
+        let changed = NoteKind(id:Self.review.id,name:"New format",guidance:"Use paragraphs.",sections:Self.other.sections)
+        XCTAssertNil(hub.saveNoteTemplate(changed)); XCTAssertNil(hub.deleteNoteTemplate(changed.id))
+        gate.open(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        let written = try XCTUnwrap(document(r,id))
+        XCTAssertEqual(written.route,"provider"); XCTAssertEqual(written.model,"Test provider"); XCTAssertEqual(written.generatedAt,r.clock)
+        XCTAssertEqual(written.title,"Launch"); XCTAssertEqual(written.sections.map(\.id),["Conditions","summary"])
+        XCTAssertEqual(written.sections.flatMap(\.items).map(\.lines),[[1],[3]])
+        XCTAssertEqual(written.incompleteWindows,[.init(start:Self.lines[1].start,end:Self.lines[1].end)])
+        let expected = NoteGenerator.prompt(lines:[],speakers:[],kinds:[Self.review.prompted()],fixedKind:Self.review.id)
+        XCTAssertEqual(fake.prompts.map(\.system),Array(repeating:expected.system,count:4))
+    }
+
+    func testChangedSectionTypeAndDeletionDuringEditingKeepOldTasksAndLiteralHeadings() async throws {
+        let heading = "# [समय] *🚀*"
+        let kind = NoteKind(id:Self.review.id,name:"Launch",guidance:"Keep dates.",sections:[
+            .init(id:heading,heading:heading,type:"point",showsHeading:true),Self.review.sections[1]])
+        let reply = """
+        {"sections":[{"id":"s1","items":[{"type":"point","text":"Friday","lines":[1]}]},
+        {"id":"s2","items":[{"type":"task","text":"Tell the support team","lines":[2]}]}]}
+        """
+        let (r,_) = try notesRig([.success(reply)],diskSettings:true); defer { r.release() }
+        let hub = try templateHub(r,[kind]), id = try seed(r), saved = Saved()
+        try await r.controller.regenerateNote(id,kind:kind.id)
+        let model = await page(r,saved,select:id,hub:hub)
+        let changed = NoteKind(id:kind.id,name:kind.name,guidance:kind.guidance,sections:[
+            kind.sections[0],.init(id:"summary",heading:"summary",type:"prose",showsHeading:true),
+            .init(id:"Questions",heading:"Questions",type:"question",showsHeading:true)])
+        XCTAssertNil(hub.saveNoteTemplate(changed))
+        model.beginEditing(); XCTAssertEqual(model.draft?.sections.map(\.type),["point","task","question"])
+        XCTAssertNil(hub.deleteNoteTemplate(kind.id))
+        model.addLine(to:"summary",text:"Notify legal"); model.saveEdits(); await model.settled()
+        XCTAssertEqual(model.sections.map(\.id),[heading,"summary"])
+        XCTAssertEqual(model.sections.last?.items.map(\.type),["task","task"])
+        XCTAssertEqual(model.proof(try XCTUnwrap(model.sections.last?.items.first))?.from,11_000)
+        model.copy()
+        for text in [try XCTUnwrap(saved.copies.first),try XCTUnwrap(model.markdown)] {
+            XCTAssertTrue(text.contains(##"## \# \[समय\] \*🚀\*"##))
+            XCTAssertTrue(text.contains("## summary\n\n- [ ] Tell the support team [12:11]\n- [ ] Notify legal"))
+        }
+    }
+
+    func testTemplateChoiceWaitsForRecordingAndAutoStillShowsTheGeneratedKind() async throws {
+        let (r,fake) = try notesRig([Self.lecture]); defer { r.release() }
+        r.settings.current.noteTemplates = [Self.review]
+        let note = Self.note(Self.at(1),status:.recording), id = try seed(r,note,document:nil)
+        let model = await page(r,select:id)
+        XCTAssertEqual(model.kindLabel,"Kind"); XCTAssertNil(model.kindName)
+        XCTAssertFalse(model.canSwitchKind); model.switchKind(Self.review.id)
+        do { try await r.controller.regenerateNote(id,kind:Self.review.id); XCTFail("The recording is still open") }
+        catch MeetingSession.Failure.held {}
+        XCTAssertEqual(fake.calls,0); XCTAssertEqual(try r.library.load(id),note)
+        try r.library.update(id) { $0.status = .ready }
+        model.reload(); await model.settled(); model.switchKind(nil)
+        guard await until({ !model.switchingKind }) else { return }; await model.settled()
+        XCTAssertEqual(fake.calls,1); XCTAssertEqual(model.kindLabel,"Lecture"); XCTAssertNil(model.note?.kindChosen)
+    }
+
+    func testTemplateRetryDoesNotSendUntilTheProviderRouteCanBeSaved() async throws {
+        let (r,fake) = try notesRig([Self.reviewReply],automatic:true); defer { r.release() }
+        r.settings.current.noteTemplates = [Self.review]; r.settings.current.notesRoute = "provider"
+        let id = try seedReview(r), folder = r.notes.root.appendingPathComponent("notes/\(id.uuidString)").path
+        try r.library.update(id) { $0.status = .failed; $0.failedStep = "notes" }
+        // Take away write access after the retry is queued, before the route changes.
+        let observer = r.controller.$activeNote.filter { $0 == id }.sink { _ in
+            do { try FileManager.default.setAttributes([.posixPermissions:0o500],ofItemAtPath:folder) }
+            catch { XCTFail("Couldn't make the fixture read-only") }
+        }
+        defer { observer.cancel(); try? FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:folder) }
+        try await r.controller.retryNote(id)
+        guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(fake.calls,0); XCTAssertEqual(try r.library.load(id).route,"onDevice")
+        observer.cancel(); try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:folder)
+        r.controller.openPage(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(fake.calls,1); XCTAssertEqual(try r.library.load(id).route,"provider")
+    }
+
+    func testSwitchFromEditedTemplateToBuiltInAndBackKeepsCheckedEditRestorable() async throws {
+        let (r,_) = try notesRig([Self.lecture,Self.reviewReply]); defer { r.release() }
+        r.settings.current.noteTemplates = [Self.review]
+        let id = try seedReview(r), model = await page(r,select:id)
+        model.toggle(Self.task); await model.settled()
+        model.beginEditing(); model.editLine(Self.task.id,text:"Notify support on Friday"); model.saveEdits(); await model.settled()
+        let edited = try r.library.readNotes(id)
+        model.switchKind("lecture"); XCTAssertEqual(model.rewriteConfirmation,Self.warning); model.confirmRewrite(true)
+        guard await until({ !model.switchingKind }) else { return }; await model.settled()
+        XCTAssertEqual(model.kindLabel,"Lecture")
+        model.switchKind(Self.review.id)
+        guard await until({ !model.switchingKind }) else { return }; await model.settled()
+        XCTAssertEqual(model.kindLabel,Self.review.name)
+        model.restorePrevious(); await model.settled()
+        XCTAssertEqual(try r.library.readNotes(id),edited)
+        XCTAssertTrue(model.isChecked(try XCTUnwrap(model.sections.first?.items.first)))
+    }
 }

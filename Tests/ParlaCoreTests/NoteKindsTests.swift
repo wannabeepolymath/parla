@@ -140,4 +140,18 @@ final class NoteKindsTests: XCTestCase {
         let start = try XCTUnwrap(original.range(of: "\n\nItem types:"))
         XCTAssertTrue(system.hasSuffix(String(original[start.lowerBound...])))
     }
+
+    func testTemplateTrimsOnlyTheEndsAndRefusesBlankInstructions() throws {
+        let draft = template(name: "  Team  kickoff\t", guidance: "Keep dates.\n\nUse names.",
+                             headings: ["\tNext  steps  ", "  समय  "])
+        let saved = try draft.validatedTemplate()
+        XCTAssertEqual(saved.name, "Team  kickoff")
+        XCTAssertEqual(saved.sections.map(\.heading), ["Next  steps", "समय"])
+        XCTAssertEqual(saved.sections.map(\.id), saved.sections.map(\.heading))
+        XCTAssertEqual(saved.guidance, draft.guidance)
+        XCTAssertThrowsError(try template(guidance: " \t\n\u{a0} ").validatedTemplate())
+        XCTAssertThrowsError(try template(name: "  MEETING ").validatedTemplate())
+        XCTAssertThrowsError(try template(headings: [" Next ", "next"]).validatedTemplate())
+        XCTAssertEqual(try draft.validatedTemplate(others: [saved]), saved)
+    }
 }
