@@ -183,12 +183,12 @@ private final class LifecycleHeldWrite: @unchecked Sendable {
 private actor MeetingDeadlineGate {
     private var opened = false
     private var waiters: [UUID:(CheckedContinuation<Bool,Never>,Task<Void,Never>)] = [:]
-    func wait() async -> Bool {
+    func wait(timeout: Duration = .seconds(5)) async -> Bool {
         if opened { return true }
         let id = UUID()
         return await withCheckedContinuation { continuation in
             let timer = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds:5_000_000_000) } catch { return }
+                do { try await Task.sleep(for:timeout) } catch { return }
                 await self?.expire(id)
             }
             waiters[id] = (continuation,timer)
@@ -488,7 +488,9 @@ final class MeetingSessionOwnershipRegressionTests: XCTestCase {
     let bottom = LifecycleMeetingBottom(), clock = LifecycleClock()
     let stopRequested = MeetingDeadlineGate(), allowExit = MeetingDeadlineGate()
     let store: MeetingSessionStore
-    var owner: MeetingSessionOwner!, stream: MeetingAudioIngress?
+    var owner: MeetingSessionOwner!, streams: [MeetingAudioIngress] = []
+    var stream: MeetingAudioIngress? { streams.first }
+    var closure = MeetingAudioIngress.Closure.complete
     let kind: MeetingSession.SourceKind
     var validates = 0, starts = 0, recognitions = 0, stopRequests = 0, producerExited = false, gateTimedOut = false
     var initialHoldsDrained = true
@@ -496,14 +498,14 @@ final class MeetingSessionOwnershipRegressionTests: XCTestCase {
     var earlyEndFrames: Int?, earlyAccepted = 0
     var validation: (() async -> Bool)?, sourceReturned: XCTestExpectation?
     var sourceError: Error?
-    init(kind: MeetingSession.SourceKind = .microphone) {
+    init(kind: MeetingSession.SourceKind = .microphone, stopTimeout: Duration = .seconds(5)) {
         self.kind = kind; bottom.retainSourceBytes = true
         let clock = clock
         store = .init(root:bottom.rootURL,profile:.init(),bottom:bottom,wallClock:{clock.value})
         let port = MeetingSessionOwner.SingleSourceStreamPort(validate:{ [unowned self] _ in
             validates += 1; if let validation { return await validation() }; return true
         },start:{ [unowned self] selection,ingress in
-            starts += 1; stream = ingress; initialSlots = ingress.facts.slots; initialOpen = ingress.facts.open
+            starts += 1; streams.append(ingress); initialSlots = ingress.facts.slots; initialOpen = ingress.facts.open
             initialHoldsDrained = store.actualHoldsDrained
             if !initialFrames.isEmpty { do { _ = try input(initialFrames) } catch { sourceError = error } }
             if notStarted { return .init(source:selection.instance,exit:.notStarted) }
@@ -519,10 +521,10 @@ final class MeetingSessionOwnershipRegressionTests: XCTestCase {
                 }))
             }
             return .init(source:selection.instance,exit:.actual(Task { [self] in
-                let requested = await stopRequested.wait(), permitted = await allowExit.wait()
+                let requested = await self.stopRequested.wait(timeout:stopTimeout), permitted = await self.allowExit.wait()
                 gateTimedOut = !requested || !permitted
                 if gateTimedOut { ingress.revoke() }
-                do { _ = try tail.withUnsafeBufferPointer { try ingress.end(ingress.fence(),tail:$0) } }
+                do { _ = try self.tail.withUnsafeBufferPointer { try ingress.end(ingress.fence(),tail:$0,closure:self.closure) } }
                 catch { sourceError = error }
                 producerExited = true; sourceReturned?.fulfill()
             }))
@@ -536,20 +538,38 @@ final class MeetingSessionOwnershipRegressionTests: XCTestCase {
             owner = .init(store:store,singleSource:port,recognition:recognition,wallClock:{clock.value},holdEpoch:1)
         }
     }
-    func start(selection: MeetingSession.Selection? = nil, segment: MeetingSession.Segment? = nil) async throws {
+    func start(selection: MeetingSession.Selection? = nil, segment: MeetingSession.Segment? = nil, pair: Bool = false) async throws {
         let timing = MeetingSession.Timing(pts:0,denominator:1,sample:0,rate:16_000,epoch:lifecycleID(200),mapping:.unknown)
         let selection = selection ?? .init(instance:lifecycleID(3),kind:kind,label:"",generation:7)
         let segment = segment ?? .init(id:lifecycleID(100),track:0,generation:7,timing:timing,canonicalStart:0)
-        if kind == .microphone {
+        if pair {
+            let app = MeetingSession.Selection(instance:lifecycleID(4),kind:.selectedApplication,label:"App",generation:7)
+            try await owner.startSources(owner:lifecycleID(1),session:lifecycleID(2),selections:[selection,app],segments:[
+                segment,.init(id:lifecycleID(101),track:1,generation:7,timing:timing,canonicalStart:0)])
+        } else if kind == .microphone {
             try await owner.startMicrophone(owner:lifecycleID(1),session:lifecycleID(2),selection:selection,segment:segment)
         } else {
             try await owner.startSingleSource(owner:lifecycleID(1),session:lifecycleID(2),selection:selection,segment:segment)
         }
     }
-    @discardableResult func input(_ samples: [Float]) throws -> Int {
-        let ingress = try XCTUnwrap(stream), body = try ingress.enter()
+    @discardableResult func input(_ samples: [Float], hostFrame: Int64? = nil, track: Int = 0) throws -> Int {
+        let ingress = try XCTUnwrap(streams.dropFirst(track).first), body = try ingress.enter()
         defer { try? ingress.leave(body) }
-        return try samples.withUnsafeBufferPointer { try ingress.receive(body,canonical:$0,input:.init(rate:16_000,channels:1,frames:samples.count)) }
+        return try samples.withUnsafeBufferPointer { try ingress.receive(body,canonical:$0,input:.init(rate:16_000,channels:1,frames:samples.count),hostFrame:hostFrame) }
+    }
+    func feed(_ count: Int, at host: Int64?, track: Int = 0) throws {
+        for offset in stride(from:0,to:count,by:8_000) {
+            let n = min(8_000,count-offset)
+            let accepted = try input(.init(repeating:0.25,count:n),hostFrame:host.map { $0+Int64(offset) },track:track)
+            XCTAssertEqual(accepted,n)
+        }
+    }
+    func recharge(after chunks: Int, track: Int = 0) async throws {
+        let stream = streams[track], deadline = ContinuousClock.now + .seconds(10)
+        while stream.facts.allocated < UInt64(chunks+2) {
+            guard stream.facts.open,ContinuousClock.now < deadline else { throw MeetingSession.Failure.held }
+            try await Task.sleep(for:.milliseconds(1))
+        }
     }
     func fill(_ frames: Int) throws {
         for offset in stride(from:0,to:frames,by:8_192) { let n = min(8_192,frames-offset); XCTAssertEqual(try input(Array(repeating:0,count:n)),n) }
@@ -561,6 +581,204 @@ final class MeetingSessionOwnershipRegressionTests: XCTestCase {
 }
 
 final class MeetingStreamingIngressLifecycleTests: XCTestCase {
+    @MainActor private func record(timed: Bool = true, pair: Bool = false, timeout: Duration = .seconds(5),
+                                   _ send: @MainActor (StreamingMeetingRig) async throws -> Void) async throws
+        -> (rig: StreamingMeetingRig, ledger: MeetingSession.Ledger, chunks: [MeetingSessionStore.ChunkMetadata]) {
+        let rig = StreamingMeetingRig(stopTimeout:timeout)
+        XCTAssertFalse(rig.owner.recordsChunkTimes)
+        if timed { rig.owner.recordsChunkTimes = true }
+        try await rig.start(pair:pair)
+        var failure: Error?
+        do { try await send(rig) } catch { failure = error }
+        await rig.release()
+        let result = await completed(StreamOperation { try await rig.owner.stop() })
+        try XCTUnwrap(result).get()
+        XCTAssertNil(rig.sourceError)
+        let chunks = try XCTUnwrap(rig.owner.metadata?.chunks)
+        try await detach(rig)
+        if let failure { throw failure }
+        return (rig,try MeetingSession.Ledger.decode(rig.bottom.metadata),chunks)
+    }
+
+    @MainActor func testDefaultGateIgnoresStampsAndNeverSplitsOnFiveSecondJump() async throws {
+        let second = [Float](repeating:-0.5,count:8_000)
+        let plain = try await record(timed:false) { try $0.feed(8_000,at:nil); try $0.input(second) }
+        let stamped = try await record(timed:false) { rig in
+            try rig.feed(8_000,at:160_000); try rig.input(second,hostFrame:248_000)
+            XCTAssertNil(rig.stream?.readyPermit)
+        }
+        XCTAssertEqual(stamped.rig.saved,plain.rig.saved)
+        XCTAssertEqual(stamped.ledger.segments.count,1)
+        XCTAssertEqual(stamped.ledger.segments,plain.ledger.segments) // fixed IDs and epoch in this fixture
+        XCTAssertEqual(stamped.chunks.map(\.timing),plain.chunks.map(\.timing))
+        XCTAssertEqual(stamped.chunks.map(\.frames),[16_000])
+        XCTAssertEqual(stamped.chunks.first?.timing.mapping,.unknown)
+        XCTAssertTrue(stamped.ledger.gaps.isEmpty)
+    }
+
+    @MainActor func testChunkStartsAtFirstSampleInsideCrossingBuffer() async throws {
+        let r = try await record { rig in
+            try rig.feed(478_911,at:160_000)
+            try rig.feed(8_000,at:639_391) // 480 frames of drift, then 1,089 frames before the cut
+        }
+        XCTAssertEqual(r.chunks.map(\.frames),[480_000,6_911])
+        XCTAssertEqual(r.chunks.map { [$0.timing.pts,Int64($0.timing.denominator)] },[[160_000,16_000],[640_480,16_000]])
+    }
+
+    @MainActor func testFastClockAndJitterKeep120ChunksInRealLedger() async throws {
+        var expected: [Int64] = []
+        let r = try await record(timeout:.seconds(300)) { rig in
+            for i in 0..<120 {
+                let host = 160_000 + Int64(i)*479_992 + Int64(i%3)*17
+                expected.append(max(host,(expected.last ?? -480_000)+480_000))
+                try rig.feed(480_000,at:host)
+                if i < 119 { try await rig.recharge(after:i+1) }
+            }
+        }
+        XCTAssertEqual(r.chunks.count,120)
+        XCTAssertTrue(zip(r.chunks,expected).allSatisfy { $0.timing.mapping == .validated && $0.timing.pts == $1 && $0.frames == 480_000 },
+                      "Each start must equal the later of its host frame and the previous end")
+        XCTAssertEqual(r.ledger.segments.count,2)
+    }
+
+    @MainActor func testSlowClockReanchorsWithoutAccumulatingAFalseGap() async throws {
+        let r = try await record(timeout:.seconds(60)) { rig in
+            for i in 0..<12 {
+                for j in 0..<60 { try rig.feed(8_000,at:160_000+Int64(i*60+j)*8_025) }
+                try await rig.recharge(after:i+1)
+            }
+        }
+        XCTAssertEqual(r.chunks.map(\.timing.pts),(0..<12).map { 160_000+Int64($0)*481_500 })
+        XCTAssertTrue(NoteTimeline.place(r.chunks).gaps.isEmpty)
+    }
+
+    @MainActor func testOneSecondDropoutSplitsAt6400AndOnlyPlacementAddsTheGap() async throws {
+        let r = try await record { try $0.feed(6_400,at:160_000); try $0.feed(8_000,at:182_400) }
+        XCTAssertEqual(r.chunks.map(\.frames),[6_400,8_000])
+        XCTAssertEqual(r.ledger.chunks.map(\.segment),[1,1])
+        XCTAssertTrue(r.ledger.gaps.isEmpty)
+        XCTAssertEqual(NoteTimeline.place(r.chunks).gaps,[.init(track:0,start:400,end:1_400,measured:true)])
+    }
+
+    @MainActor func testDropoutInsideFinalChunkKeepsEvenTheShortSuffix() async throws {
+        let r = try await record { rig in
+            try rig.feed(480_000,at:160_000); try await rig.recharge(after:1)
+            try rig.feed(8_000,at:640_000); try rig.feed(1_600,at:680_000)
+        }
+        XCTAssertEqual(r.chunks.map(\.frames),[480_000,8_000,1_600])
+        XCTAssertEqual(NoteTimeline.place(r.chunks).gaps,[.init(track:0,start:30_500,end:32_500,measured:true)])
+    }
+
+    @MainActor func testKnownSegmentIsDurableBeforeFirstChunkRegistration() async throws {
+        var before: MeetingSession.Ledger?
+        let r = try await record { rig in
+            let bottom = rig.bottom
+            bottom.observe = { [unowned bottom] op,_ in
+                if op == "allocation-registered" { before = try? MeetingSession.Ledger.decode(bottom.metadata) }
+            }
+            try rig.feed(8_000,at:160_000)
+        }
+        let prior = try XCTUnwrap(before)
+        XCTAssertTrue(prior.chunks.isEmpty)
+        XCTAssertEqual(prior.segments.map(\.timing.mapping),[.unknown,.validated])
+        XCTAssertEqual(prior.segments.last?.canonicalStart,0)
+        XCTAssertEqual(r.ledger.chunks.first?.segment,1)
+        XCTAssertEqual(prior.segments.last?.timing,r.chunks.first?.timing)
+    }
+
+    @MainActor func testBothTimedTracksUseTheAdmittedEpoch() async throws {
+        let r = try await record(pair:true) { try $0.feed(8_000,at:160_000); try $0.feed(8_000,at:164_000,track:1) }
+        XCTAssertEqual(r.chunks.map(\.timing.epoch),[lifecycleID(200),lifecycleID(200)])
+        let p = NoteTimeline.place(r.chunks)
+        XCTAssertEqual(r.chunks.compactMap { p.starts[$0.id] },[0,250])
+        XCTAssertFalse(p.approximate)
+    }
+
+    @MainActor func testInterruptedRecordingReopensWithChunkTimes() async throws {
+        let r = try await record { rig in
+            try rig.feed(8_000,at:160_000); try rig.feed(8_000,at:184_000)
+            rig.closure = .unknown(.interrupted)
+        }
+        let bottom = r.rig.bottom
+        let next = MeetingSessionStore(root:bottom.rootURL,profile:.init(),bottom:bottom,wallClock:{1_000_000_000_000})
+        XCTAssertEqual(try next.bootstrap().state,.interrupted)
+        let reopened = try XCTUnwrap(next.metadata()).chunks
+        next.reserveQuit(); try next.detach()
+        XCTAssertEqual(reopened,r.chunks)
+        XCTAssertEqual(reopened.map(\.timing.pts),[160_000,184_000])
+    }
+
+    @MainActor func testMissingStampInvalidatesCurrentFirstMiddleAndLastChunksOnly() async throws {
+        let r = try await record { rig in
+            for i in 0..<5 {
+                let start = 160_000+Int64(i)*480_000
+                try rig.feed(8_000,at:start); try rig.feed(8_000,at:i%2 == 0 ? nil : start+8_000)
+                if i < 4 { try rig.feed(464_000,at:start+16_000); try await rig.recharge(after:i+1) }
+            }
+        }
+        XCTAssertEqual(r.chunks.map(\.timing.mapping),[.unknown,.validated,.unknown,.validated,.unknown])
+        XCTAssertEqual(r.ledger.terminal?.mask,0)
+    }
+
+    @MainActor func testOneSecondEarlyInvalidatesCurrentChunkOnly() async throws {
+        let r = try await record { rig in
+            try rig.feed(8_000,at:160_000); try rig.feed(8_000,at:152_000) // expected 168,000
+            try rig.feed(464_000,at:176_000); try rig.feed(8_000,at:640_000)
+        }
+        XCTAssertEqual(r.chunks.map(\.timing.mapping),[.unknown,.validated])
+        XCTAssertEqual(r.chunks.map(\.frames),[480_000,8_000])
+    }
+
+    @MainActor func testLateBufferWithShortPrefixOrBusyStandbyKeepsPCMButLosesTiming() async throws {
+        for prefix in [6_399,6_400] {
+            let r = try await record { rig in
+                try rig.feed(480_000,at:160_000)
+                if prefix < 6_400 { try await rig.recharge(after:1) }
+                try rig.feed(prefix,at:640_000)
+                try rig.input([-0.5],hostFrame:656_000+Int64(prefix))
+            }
+            XCTAssertEqual(r.chunks.map(\.timing.mapping),[.validated,.unknown],"prefix \(prefix)")
+            XCTAssertEqual(r.chunks.map(\.frames),[480_000,UInt64(prefix+1)])
+            XCTAssertEqual(r.rig.saved.first { $0.count == 44+2*(prefix+1) }?.suffix(2),Data([0,192]))
+        }
+    }
+
+    @MainActor func testConverterTailContinuesOnlyAKnownPredecessor() async throws {
+        for known in [true,false] {
+            let r = try await record { rig in
+                try rig.feed(480_000,at:160_000); try await rig.recharge(after:1)
+                try rig.feed(472_000,at:640_000); try rig.feed(8_000,at:known ? 1_112_000 : nil)
+                rig.tail = [0.5]
+            }
+            XCTAssertEqual(r.chunks.map(\.frames),[480_000,480_000,1])
+            XCTAssertEqual(r.chunks.map(\.timing.mapping),known ? [.validated,.validated,.validated] : [.validated,.unknown,.unknown])
+            if known { XCTAssertEqual(r.chunks.last?.timing.pts,1_120_000) }
+        }
+    }
+
+    @MainActor func testFiftyDoubtsPerTrackBoundSegmentsAndKeepRecording() async throws {
+        let r = try await record(pair:true,timeout:.seconds(600)) { rig in
+            for i in 0..<102 {
+                for t in 0..<2 {
+                    let missing = i < 100 && i%2 == 1
+                    try rig.feed(480_000,at:missing ? nil : 160_000+Int64(i)*480_000,track:t)
+                    try await rig.recharge(after:i+1,track:t)
+                }
+            }
+            XCTAssertEqual(rig.owner.state,.recording)
+        }
+        for t in 0..<2 {
+            let chunks = r.chunks.filter { $0.track == t }
+            XCTAssertEqual(chunks.count,102)
+            XCTAssertEqual(r.ledger.tracks[t].captured,102*480_000)
+            XCTAssertEqual(r.ledger.segments.filter { $0.track == t }.count,101,"track \(t)")
+            XCTAssertTrue(chunks.enumerated().allSatisfy { i,c in
+                c.timing.mapping == (i < 100 && i%2 == 0 ? .validated : .unknown)
+            },"track \(t) must stay unknown after its fiftieth doubt")
+        }
+        XCTAssertEqual(r.ledger.terminal?.reason,.normalStop)
+    }
+
     @MainActor private func completed(_ operation: StreamOperation) async -> Result<Void,Error>? {
         await fulfillment(of:[operation.done],timeout:4)
         guard let result = operation.result else { XCTFail("Operation held; not joining an unobserved exit"); return nil }

@@ -7,11 +7,29 @@ final class NoteTimelineTests: XCTestCase {
     private let epoch = UUID(), mic = UUID(), app = UUID()
 
     /// One second of audio per chunk. Host times are in ms here and µs in the ledger.
-    private func chunk(_ sequence: UInt64, track: Int = 0, host: Int64? = nil) -> MeetingSessionStore.ChunkMetadata {
+    private func chunk(_ sequence: UInt64, track: Int = 0, host: Int64? = nil, epoch: UUID? = nil) -> MeetingSessionStore.ChunkMetadata {
         let timing = MeetingSession.Timing(pts:(host ?? 0) * 1_000,denominator:1_000_000,sample:sequence * 16_000,
-                                           rate:16_000,epoch:epoch,mapping:host == nil ? .unknown : .validated)
+                                           rate:16_000,epoch:epoch ?? self.epoch,mapping:host == nil ? .unknown : .validated)
         return .init(id:UUID(),generation:1,source:track == 0 ? mic : app,sourceGeneration:1,track:track,sequence:sequence,
                      canonicalStart:sequence * 16_000,frames:16_000,timing:timing,audioRemoved:false,stage:.sealed,accepted:nil,lastAttempt:nil)
+    }
+
+    func testSingleEpochPreservesTrackOffsetAndMeasuredGap() {
+        let chunks = [chunk(0,host:10_000),chunk(1,host:13_000),chunk(0,track:1,host:10_500)]
+        let p = NoteTimeline.place(chunks)
+        XCTAssertEqual(chunks.compactMap { p.starts[$0.id] },[0,3_000,500])
+        XCTAssertEqual(p.gaps,[.init(track:0,start:1_000,end:3_000,measured:true)])
+        XCTAssertFalse(p.approximate)
+        let partial = NoteTimeline.place(chunks + [chunk(1,track:1,epoch:UUID())])
+        XCTAssertEqual(partial.gaps,p.gaps) // Only timed chunks have to agree on an epoch.
+        XCTAssertTrue(partial.approximate)
+    }
+
+    func testMixedTimedEpochsFallBackForEveryTrack() {
+        let chunks = [chunk(0,host:10_000),chunk(1,host:13_000),chunk(0,track:1,host:10_500,epoch:UUID())]
+        let p = NoteTimeline.place(chunks)
+        XCTAssertEqual(chunks.compactMap { p.starts[$0.id] },[0,1_000,0])
+        XCTAssertTrue(p.gaps.isEmpty && p.approximate && p.end == 2_000)
     }
 
     func testUnknownChunkKeepsMeasuredGapsAndMarksApproximate() {

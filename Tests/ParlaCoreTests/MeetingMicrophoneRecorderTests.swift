@@ -116,6 +116,15 @@ private final class MeetingRecorderConverter: MeetingPCMConverting, @unchecked S
 }
 
 final class MeetingMicrophoneRecorderTests: XCTestCase {
+    func testHostStampRequiresValidityAndAcceptsAtMostFiveSecondsEitherWay() {
+        func frame(_ seconds: Double, valid: Bool = true) -> Int64? {
+            MeetingRecorderRun.hostFrame(AVAudioTime.hostTime(forSeconds:seconds),valid:valid,now:AVAudioTime.hostTime(forSeconds:10))
+        }
+        XCTAssertNil(frame(10,valid:false))
+        XCTAssertNil(frame(4.999)); XCTAssertNil(frame(15.001))
+        XCTAssertEqual([frame(5),frame(10.25),frame(15)],[80_000,164_000,240_000])
+    }
+
     @MainActor private func completed(_ observation: RecorderCompletion) async -> Bool {
         await fulfillment(of:[observation.done],timeout:3)
         guard observation.finished else { XCTFail("Actual task held; not joining an unobserved exit"); return false }
