@@ -290,6 +290,33 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertEqual(reasons, [.sampleLimit]) // once, not once per late buffer
     }
 
+    func testStopCapsBothTheLastChunkAndTheResamplerTailAndPreservesThePrefix() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800))
+        buffer.frameLength = buffer.frameCapacity
+        for i in 0..<4_800 { buffer.floatChannelData![0][i] = Float(i) / 4_800 }
+        let converter = Resampler()
+        let chunk = try XCTUnwrap(converter.convert(buffer, to: AudioRecorder.targetFormat))
+        let tail = converter.flush(), full = chunk + tail
+        XCTAssertFalse(tail.isEmpty)
+        let prefix = [Float](repeating: -0.25, count: 16_000)
+        // Cross the ceiling in the tap, cross it only on drain, or fit the whole drain.
+        for room in [chunk.count - 1, full.count - 1, full.count + 1] {
+            let clock = Clock(), engine = SilentEngine()
+            let recorder = AudioRecorder(engine: engine, captureClock: { clock.now }, scheduleRoute: clock.schedule)
+            try recorder.start()
+            for _ in 1..<(AudioRecorder.maxSamples / prefix.count) { recorder.append(prefix) }
+            recorder.append(Array(prefix.dropLast(room)))
+            engine.receive?(buffer)
+            let captured = recorder.stop()
+            let expected = AudioRecorder.maxSamples - room + min(room, full.count)
+            XCTAssertEqual(captured.count, expected)
+            XCTAssertEqual(recorder.lastCapture?.sampleCount, expected)
+            XCTAssertEqual(captured.first, -0.25)
+            XCTAssertTrue(captured.suffix(min(room, full.count)).elementsEqual(full.prefix(room)))
+        }
+    }
+
     func testEndCaptureDropsLaterBuffersAndFiresOnce() {
         let recorder = AudioRecorder()
         var reasons: [AudioRecorder.EndReason] = []
