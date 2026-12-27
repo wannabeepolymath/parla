@@ -576,6 +576,7 @@ final class NotesHomeTests: XCTestCase {
 @MainActor final class NoteRecorderTests: XCTestCase {
     private final class Fake {
         var ms: Int64 = 0; var free: Int64 = 1 << 40; var starts = 0; var stops = 0
+        var startError: Error?
         var deliver: (@MainActor (NoteRecorder.Input) -> Void)?
         var queued: [NoteRecorder.Input] = []   // reached the tap, not yet main; `stop` delivers it
     }
@@ -590,7 +591,10 @@ final class NotesHomeTests: XCTestCase {
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
     private func recorder() -> NoteRecorder {
         let fake = fake, store = store!
-        return NoteRecorder(root: root, sessions: { store }, source: .init(start: { fake.deliver = $0; fake.starts += 1 }, stop: {
+        return NoteRecorder(root: root, sessions: { store }, source: .init(start: {
+                                if let error = fake.startError { throw error }
+                                fake.deliver = $0; fake.starts += 1
+                            }, stop: {
                                 fake.stops += 1; let queued = fake.queued; fake.queued = []; for input in queued { fake.deliver?(input) }
                             }),
                             clock: { fake.ms }, freeSpace: { fake.free })
@@ -622,6 +626,164 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertLessThan(notes.bufferedFrames, NoteRecorder.chunkFrames)
         XCTAssertEqual(try capture(id).chunks.map(\.index), [1, 2, 3, 4])
         XCTAssertEqual(try capture(id).chunks.map(\.startMs), [0, 30_000, 60_000, 90_000], "Rollover chunks are contiguous")
+    }
+    func testPauseDrainsAndSealsThePartialChunkAndRejectsLaterAudio() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        let mic = try XCTUnwrap(fake.deliver)
+        mic(.audio(speech(16_000))); fake.queued = [.audio(speech(8_000))]; fake.ms = 1_500
+        notes.pause()
+        XCTAssertEqual(fake.stops, 1); XCTAssertTrue(notes.recording && notes.paused)
+        XCTAssertEqual(try capture(id), NoteCapture(chunks: [.init(index: 1, startMs: 0, frames: 24_000)]))
+        mic(.audio(speech(1_600)))
+        XCTAssertEqual(notes.bufferedFrames, 0)
+        XCTAssertThrowsError(try store.request(destination: .app)) { XCTAssertEqual($0.localizedDescription, NoteRecorder.dictationRefused) }
+        XCTAssertThrowsError(try store.request(destination: .keyboard, document: UUID(), instance: UUID()))
+    }
+    func testResumeContinuesAtTheLastSampleAndWritesOnePause() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_080; notes.pause() // the last sample is 80 ms behind the clock
+        fake.ms += 180_000; notes.resume()
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 1_000, endMs: 1_000, pausedMs: 180_000)])
+        XCTAssertEqual(try store.read()?.expires, .distantFuture)
+        XCTAssertEqual(fake.starts, 2); XCTAssertFalse(notes.paused)
+        try XCTUnwrap(fake.deliver)(.audio(speech(16_000))); fake.ms += 1_000; notes.stop()
+        XCTAssertEqual(try capture(id).chunks.map(\.startMs), [0, 1_000])
+        XCTAssertEqual(try record(id).durationMs, 2_000)
+    }
+    func testCallDuringUserPauseDoesNotRestartTheMicrophone() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.pause()
+        notes.interruptionBegan(); fake.ms += 30_000; notes.interruptionEnded(shouldResume: true)
+        XCTAssertTrue(notes.paused); XCTAssertEqual(fake.starts, 1)
+        XCTAssertEqual(try capture(id).gaps, [])
+    }
+    func testManualResumeAfterIOSWithholdsAutomaticResume() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.interruptionBegan()
+        notes.interruptionEnded(shouldResume: false)
+        fake.ms = 6_000; notes.resume()
+        XCTAssertFalse(notes.paused); XCTAssertEqual(fake.starts, 2)
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 1_000, endMs: 6_000)])
+    }
+    func testFailedResumeExplainsTheCallAndCanBeRetried() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.pause()
+        fake.startError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.insufficientPriority.rawValue)
+        fake.ms += 5_000; notes.resume()
+        XCTAssertTrue(notes.paused); XCTAssertEqual(notes.notice, AudioCapture.duringCall.localizedDescription)
+        XCTAssertTrue(try capture(id).gaps.isEmpty)
+        XCTAssertEqual(try store.read()?.phase, .recording); XCTAssertNotEqual(try store.read()?.expires, .distantFuture)
+        fake.startError = nil; fake.ms += 2_000; notes.resume()
+        XCTAssertFalse(notes.paused); XCTAssertNil(notes.notice); XCTAssertEqual(fake.starts, 2)
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 1_000, endMs: 1_000, pausedMs: 7_000)])
+    }
+    func testFailedMicrophoneStartRemovesTheNewNoteAndReleasesTheSession() async throws {
+        let notes = recorder()
+        fake.startError = AudioCapture.duringCall
+        do { try await notes.start(route: "off"); XCTFail("The microphone could not start") }
+        catch { XCTAssertEqual(error.localizedDescription, AudioCapture.duringCall.localizedDescription) }
+        XCTAssertFalse(notes.recording); XCTAssertEqual(try store.read()?.active, false)
+        XCTAssertTrue(try NoteLibrary(root: root, legacyRecordingRoot: nil).list().notes.isEmpty)
+    }
+    func testResumeWaitsUntilTheSessionExpiryCanBeRestored() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.pause()
+        let url = store.file.url, saved = try Data(contentsOf: url)
+        try Data().write(to: url) // the shared session cannot be updated
+        fake.ms += 5_000; notes.resume()
+        XCTAssertTrue(notes.paused); XCTAssertEqual(fake.starts, 1); XCTAssertTrue(try capture(id).gaps.isEmpty)
+        try saved.write(to: url); notes.resume()
+        XCTAssertEqual(fake.starts, 2); XCTAssertEqual(try store.read()?.expires, .distantFuture)
+    }
+    func testPauseBetweenACallAndADropoutKeepsAllThreeGaps() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.interruptionBegan()
+        fake.ms = 5_000; notes.interruptionEnded(shouldResume: true); notes.pause()
+        fake.ms += 3_000; notes.resume()
+        try XCTUnwrap(fake.deliver)(.overflow(frames: 1_600))
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 1_000, endMs: 5_000),
+                                             .init(startMs: 5_000, endMs: 5_000, pausedMs: 3_000),
+                                             .init(startMs: 5_000, endMs: 5_100)])
+    }
+    func testStopWhileUserPausedEndsAtThePauseWithoutAMarker() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.pause()
+        fake.ms += 60_000; notes.stop()
+        XCTAssertEqual(try record(id).durationMs, 1_000); XCTAssertEqual(try capture(id).gaps, [])
+        XCTAssertEqual(try capture(id).state, .stopped)
+    }
+    func testStopDuringACallClosesAndCountsTheGap() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.interruptionBegan()
+        fake.ms += 60_000; notes.stop()
+        XCTAssertEqual(try record(id).durationMs, 61_000)
+        XCTAssertEqual(try capture(id).gaps, [.init(startMs: 1_000, endMs: 61_000)])
+    }
+    func testTenMinutePauseAtThreeHoursFiftyFiveKeepsTheSamePart() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = NoteRecorder.maximumMs - 300_000; notes.pause()
+        fake.ms += 600_000; notes.poll()
+        XCTAssertTrue(notes.paused); XCTAssertTrue(notes.current == id, "Keep this part open while paused")
+        notes.resume(); notes.poll()
+        XCTAssertTrue(notes.current == id, "Resume in the same part"); XCTAssertEqual(try capture(id).state, .recording)
+    }
+    func testFourHourPauseFreesTheSessionAndSavesOnPoll() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000
+        let before = Date(); notes.pause()
+        XCTAssertEqual(try store.read(now: before.addingTimeInterval(14_399))?.active, true)
+        XCTAssertEqual(try store.read(now: Date().addingTimeInterval(14_401))?.active, false)
+        fake.ms += 14_400_000; notes.poll()
+        XCTAssertFalse(notes.recording); XCTAssertEqual(notes.notice, "Paused for four hours, so the note ended. Saved.")
+        XCTAssertNoThrow(try store.request(destination: .app))
+        XCTAssertEqual(try record(id).durationMs, 1_000); XCTAssertEqual(try record(id).status, .transcribing)
+        XCTAssertEqual(try capture(id).gaps, [])
+    }
+    func testRecoveryAfterUserPauseKeepsTheFullAndPartialChunks() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(NoteRecorder.chunkFrames + 16_000)); fake.ms = 31_000; notes.pause()
+        XCTAssertEqual(recorder().recover(), [id])
+        XCTAssertEqual(try capture(id).chunks.map(\.frames), [480_000, 16_000])
+        XCTAssertEqual(NoteFiles.sealedFrames(audio(id, "00002.wav")), 16_000)
+        XCTAssertEqual(try record(id).durationMs, 31_000)
+    }
+    func testInputChangeWhileUserPausedDoesNotStartTheMicrophone() async throws {
+        let notes = recorder()
+        try await notes.start(route: "off")
+        notes.pause(); notes.inputChanged()
+        XCTAssertEqual(fake.starts, 1); XCTAssertTrue(notes.paused)
+    }
+    func testOldCaptureWithAnInterruptionStillOpens() throws {
+        let json = #"{"state":"stopped","chunks":[{"index":1,"startMs":0,"frames":16000,"transcribed":false}],"gaps":[{"startMs":1000,"endMs":2000}]}"#
+        try Data(json.utf8).write(to: root.appendingPathComponent("capture.json"))
+        XCTAssertEqual(try NoteCapture.load(root).gaps, [.init(startMs: 1_000, endMs: 2_000)])
+    }
+    func testRecordingWithoutUserPauseOmitsPausedMs() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.interruptionBegan()
+        fake.ms += 5_000; notes.stop()
+        let json = try String(contentsOf: NoteRecorder.folder(root, id).appendingPathComponent("capture.json"), encoding: .utf8)
+        XCTAssertTrue(json.contains("endMs")); XCTAssertFalse(json.contains("pausedMs"))
+    }
+    func testPausedLiveActivityIsANote() {
+        XCTAssertTrue(RecordingActivity.ContentState(phase: "Paused", started: Date(), words: 0).note)
+    }
+    func testCallAndRecordingLiveActivitiesAreNotesAndDictationIsNot() {
+        for phase in ["Recording", "Paused by a call"] { XCTAssertTrue(RecordingActivity.ContentState(phase: phase, started: Date(), words: 0).note) }
+        XCTAssertFalse(RecordingActivity.ContentState(phase: "Listening", started: Date(), words: 0).note)
     }
     func testInterruptionSealsPartialChunkAndRecordsGap() async throws {
         let notes = recorder()
@@ -959,6 +1121,29 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(try transcript(id)).approximate, "Phone times are measured")
         XCTAssertEqual(try library.load(id).status, .ready)
     }
+    func testUserPauseReleasesTheRecognizerEvenAtAChunkBoundary() async throws {
+        let (recorder, processor) = pair()
+        try await recorder.start(route: "off")
+        recorder.append(speech(NoteRecorder.chunkFrames)); fake.ms = 30_000
+        await processor.drain()
+        XCTAssertTrue(processor.holdsRecognizer)
+        recorder.pause(); await processor.drain()
+        XCTAssertFalse(processor.holdsRecognizer, "A pause with no partial chunk must still release the model")
+        fake.ms += 5_000; recorder.resume()
+        recorder.append(speech(16_000)); fake.ms += 1_000; recorder.pause(); await processor.drain()
+        XCTAssertFalse(processor.holdsRecognizer, "Processing the partial chunk must not leave the model loaded")
+    }
+    func testCallKeepsTheRecognizerAndTheMeasuredTranscriptGap() async throws {
+        let (recorder, processor) = pair()
+        let id = try await recorder.start(route: "off")
+        recorder.append(speech(16_000)); fake.ms = 1_000; recorder.interruptionBegan()
+        await processor.drain()
+        XCTAssertTrue(processor.holdsRecognizer)
+        fake.ms += 5_000; recorder.interruptionEnded(shouldResume: true)
+        XCTAssertTrue(processor.holdsRecognizer)
+        recorder.stop(); await processor.drain()
+        XCTAssertEqual(try transcript(id)?.gaps, [.init(track: 0, start: 1_000, end: 6_000)])
+    }
     func testTranscriptionPausesWhenThermalStateSerious() async throws {
         let (recorder, processor) = pair()
         fake.cool = false
@@ -1202,6 +1387,19 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertEqual(across.lines.map(\.id), [1, 2], "Every cited line is shown")
         XCTAssertEqual([across.audio, "\(across.from)", "\(across.to)"], ["00001.wav", "1000", "4000"], "Playback stays inside the first line's chunk")
         XCTAssertEqual(NoteExport.clock(NoteExport.start(task, detail.starts) ?? 0), "0:12", "The time chip is the first cited line's start")
+    }
+    func testPauseAppearsBetweenLinesWithoutATranscriptGapOrWarning() async throws {
+        var capture = Self.capture
+        capture.gaps = [.init(startMs: 10_000, endMs: 10_000, pausedMs: 180_000)]
+        let id = try note(status: .transcribing, lines: nil, document: nil, capture: capture)
+        let (recorder, processor) = pair()
+        processor.resume(); await processor.drain()
+        let detail = await model(id, (recorder, processor))
+        XCTAssertEqual(detail.transcript?.lines.map(\.start), [0, 10_000])
+        XCTAssertEqual(detail.transcript?.gaps, [])
+        XCTAssertEqual(detail.pausesBeforeLine, [2: ["Paused for 3 min"]])
+        XCTAssertFalse(detail.banners.contains { $0.title.hasPrefix("Not captured") })
+        XCTAssertEqual(detail.document?.sections.first?.items.first?.text, "one two")
     }
     func testBannerTextForGapInterruptedExpiredAndIncomplete() async throws {
         let gap = await model(try note(gaps: [.init(track: 0, start: 842_000, end: 880_000)],
