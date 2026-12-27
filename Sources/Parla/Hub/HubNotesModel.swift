@@ -122,7 +122,10 @@ import ParlaCore
     // MARK: Library
 
     var note: NoteRecord? { notes.first { $0.id == selected } }
-    var kindLabel: String { "Kind" }
+    /// A built-in kind or one of the person's templates.
+    private func kind(_ id: String) -> NoteKind? { NoteKind.named(id) ?? settings().noteTemplates.first { $0.id == id } }
+    var kindName: String? { note.flatMap { kind($0.kind)?.name ?? ($0.kind.hasPrefix("custom-") ? "Other template" : nil) } }
+    var kindLabel: String { kindName ?? "Kind" }
     var groups: [Group] { Self.groups(notes.filter { matches?.contains($0.id) ?? true },now:now(),calendar:calendar) }
 
     /// Lists the library, then reads the selected note (the requested one, the current one, else the newest).
@@ -276,7 +279,11 @@ import ParlaCore
 
     var starts: [Int: Int64] { Dictionary((transcript?.lines ?? []).map { ($0.id,$0.start) },uniquingKeysWith:{ a,_ in a }) }
     var sections: [(id: String, heading: String?, items: [NoteDocument.Item])] { NoteExport.visibleSections(document,starts:starts) }
-    func sectionType(_ id: String) -> String { NoteKind.named(document?.kind ?? "")?.sections.first { $0.id == id }?.type ?? "point" }
+    /// A template can change or go after a note is written, so its notes keep the type their items have.
+    func sectionType(_ id: String) -> String {
+        NoteKind.named(document?.kind ?? "")?.sections.first { $0.id == id }?.type
+            ?? document?.sections.first { $0.id == id }?.items.first?.type ?? "point"
+    }
 
     /// Date and time, length, sources.
     var facts: [String] {
@@ -403,8 +410,8 @@ import ParlaCore
     func beginEditing() {
         guard canEdit,let id = selected,let document,let notesData else { return }
         openProof = nil; stopPlayback(); message = nil; tab = .notes
-        let shown = sections, kind = NoteKind.named(document.kind)?.sections ?? []
-        let all = kind.map { ($0.id,$0.heading,$0.type) }
+        let shown = sections, kind = kind(document.kind)?.sections ?? []
+        let all = kind.map { section in (section.id,section.heading,shown.contains { $0.id == section.id } ? sectionType(section.id) : section.type) }
             + shown.filter { section in !kind.contains { $0.id == section.id } }.map { ($0.id,$0.heading ?? $0.id,sectionType($0.id)) }
         draft = Draft(note:id,opened:notesData,document:document,sections:all.map { id,heading,type in
             DraftSection(id:id,heading:heading,type:type,lines:shown.filter { $0.id == id }.flatMap(\.items).map {

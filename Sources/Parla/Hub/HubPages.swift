@@ -19,6 +19,7 @@ struct GeneralPage: View {
     @State private var showPermissions = false
     @State private var showAdvanced = false
     @State private var askingCloud = false
+    @State private var editingTemplates = false
     @FocusState private var baseURLFocused: Bool
 
     var body: some View {
@@ -228,6 +229,11 @@ struct GeneralPage: View {
                         Text("Off").tag("off")
                     }
                     .labelsHidden().frame(width: 210)
+                }
+                HubDivider()
+                HubRow("Note templates", detail: "Your own headings and instructions, in the kind menu of every note") {
+                    Button("Edit Templates…") { editingTemplates = true }.buttonStyle(HubButtonStyle())
+                        .sheet(isPresented: $editingTemplates) { HubNoteTemplatesView(model: model) }
                 }
                 if let accepted = model.settings.notesAcknowledgedAt {
                     HubDivider()
@@ -1198,7 +1204,7 @@ struct PrivacyPage: View {
                         Button("Manage") { model.requestedPage = .profiles }.buttonStyle(HubButtonStyle())
                     }
                     HubDivider()
-                    HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text.")
+                    HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text and the template you picked, if any.")
                 }
             }
 
