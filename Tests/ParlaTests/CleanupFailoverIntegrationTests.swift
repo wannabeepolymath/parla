@@ -284,6 +284,88 @@ final class CleanupFailoverIntegrationTests: XCTestCase {
         }
     }
 
+    func testLocalOutputSkipsFocusProbeAndRequests() async throws {
+        let d = try B21AppDocument(), local = LocalAppBottom(), defaults = d.store.load()
+        var raw = defaults, off = defaults, apple = defaults, snippet = defaults
+        raw.outputMode = .raw
+        off.cleanupEnabled = false; off.replacements = [.init(source: "kai", replacement: "Kai")]
+        apple.cleanup.provider = "apple-intelligence"; apple.language = "en"
+        snippet.snippets = [landing.raw: "Send it tomorrow."]
+        let cases: [(Settings, String?)] = [(raw, landing.raw), (off, "send the draft to Kai tomorrow"),
+                                             (apple, nil), (snippet, "Send it tomorrow.")]
+        for (settings, expected) in cases {
+            let session = DictationSession.Session(gen: 1, mode: .dictation, settings: settings, cleanupConfigured: true, diagnostics: nil)
+            let result = await DictationCleanupOutput.clean(session: session, landed: landing, store: d.store, environment: [:],
+                secure: { XCTFail("Local output must skip the focus check"); return true },
+                primaryHTTP: B21AppHTTP { _ in XCTFail("Unexpected request"); throw CancellationError() },
+                localRuntime: local.runtime, run: CleanupFailoverRun(), usage: { _, _, _ in })
+            XCTAssertNil(result.failure)
+            if let expected { XCTAssertEqual(result.text, expected) }
+        }
+        XCTAssertEqual(local.counts.generation, 1)
+    }
+
+    func testDictatedPresetChecksFocusEvenWhenTranscriptMatchesWholeSnippet() async throws {
+        let d = try B21AppDocument(), preset = TransformPreset(name: "Shorten", instruction: "Make concise")
+        var settings = d.store.load()
+        settings.outputMode = .selectedPreset; settings.transformPresets = [preset]; settings.selectedPresetID = preset.id
+        settings.snippets = [landing.raw: "Send it tomorrow."]
+        for secure in [true, false] {
+            let session = DictationSession.Session(gen: 1, mode: .dictation, settings: settings, cleanupConfigured: true, diagnostics: nil)
+            var posts: [URLRequest] = []
+            let result = await DictationCleanupOutput.clean(session: session, landed: landing, store: d.store, environment: [:],
+                secure: { secure }, primaryHTTP: B21AppHTTP { r in posts.append(r); return b21Response(r, status: 200) },
+                run: CleanupFailoverRun(), usage: { _, _, _ in })
+            XCTAssertEqual(posts.count, secure ? 0 : 1)
+            XCTAssertEqual(result.failure != nil, secure)
+            if !secure {
+                XCTAssertEqual(result.text, "Polished.")
+                let context = CleanupContext(dictionary: [], snippets: [:], appName: nil, selection: landing.raw)
+                let expected: [String: Any] = ["model": "primary", "max_completion_tokens": 4096, "messages": [
+                    ["role": "system", "content": PromptBuilder.system(context: context)],
+                    ["role": "user", "content": PromptBuilder.user(transcript: preset.intent, context: context)]]]
+                XCTAssertEqual(try b21CanonicalBody(XCTUnwrap(posts.first)), try JSONSerialization.data(withJSONObject: expected, options: [.sortedKeys]))
+            }
+        }
+    }
+
+    func testSecureFocusBlocksResultOnlyCleanupWithLocalRecognition() async throws {
+        let d = try B21AppDocument(), diagnostics = DiagnosticStore()
+        let session = DictationSession.Session(gen: 1, mode: .dictation, settings: d.store.load(), cleanupConfigured: true,
+            diagnostics: diagnostics, delivery: .resultOnly)
+        let result = await DictationCleanupOutput.clean(session: session, landed: .init(landing: .resultOnly,
+            raw: landing.raw, insertText: "", bundleID: nil, appName: nil), store: d.store, environment: [:],
+            secure: { true }, primaryHTTP: B21AppHTTP { _ in XCTFail("Unexpected request"); throw CancellationError() },
+            run: CleanupFailoverRun(), usage: { _, _, _ in }, primitiveUsage: { _, _, _ in })
+        XCTAssertEqual(result.text, landing.raw); XCTAssertEqual(result.failure, "cleanup skipped for secure input")
+        let record = try XCTUnwrap(diagnostics.snapshot().records.first)
+        XCTAssertEqual(record.provider, .openAICompatible); XCTAssertEqual(record.providerOutcome, .refused)
+        XCTAssertFalse(record.providerRequestAttempted)
+    }
+
+    func testSecureFocusAlsoBlocksCleanupAfterOtherCloudFailures() async throws {
+        try await checkLocalFallback(secure: true, fallback: .keyRejected)
+        try await checkLocalFallback(secure: true, fallback: .unavailable)
+    }
+
+    @MainActor func testWithheldUploadSkipsNearbyTextWithoutPollingFocusAgain() async throws {
+        let d = try B26AppDocument()
+        var settings = d.store.load()
+        settings.recognitionEngine = .cloud; settings.cloudTranscription.consentedHost = "api.groq.com"
+        d.bytes = try JSONEncoder().encode(settings)
+        let rig = try B26AppRig(d), field = B26AppField(), http = B26AppHTTP()
+        let session = try rig.start().resolvingOutput(at: .init(bundleID: landing.bundleID))
+        defer { session.surroundingTextRun.finish() }
+        XCTAssertEqual(session.recognition.selection.engine, .cloud); XCTAssertNotNil(session.surroundingTextGrant)
+        let result = await DictationCleanupOutput.clean(session: session, landed: landing, store: d.store, environment: [:],
+            secure: { XCTFail("A withheld upload already precludes cleanup"); return false }, fallback: .passwordField,
+            primaryHTTP: B21AppHTTP { _ in XCTFail("Unexpected plain cleanup"); throw CancellationError() },
+            run: rig.failoverRun, usage: { _, _, _ in }, primitiveUsage: { _, _, _ in },
+            contextPort: field.port, contextDriver: http.driver, disarmLearning: {})
+        XCTAssertEqual(field.proofs, 0); XCTAssertEqual(http.constructed, 0)
+        XCTAssertEqual(result.text, landing.raw); XCTAssertNotNil(result.failure)
+    }
+
     @MainActor func testB21ActualHostReducerQueueProcessingShippingAdapterAndResultOnly() async throws {
         for automation in [false, true] {
             let d = try B21AppDocument(); _ = try d.enable(); let rig = try B21AppRig(d), s = try rig.start(automation: automation)

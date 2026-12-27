@@ -103,7 +103,9 @@ final class RecognitionAcquisitionTests: XCTestCase {
     }
     private final class TransformClient: CleanupProviding {
         var instructions: [String] = []
+        var selection: String?
         func clean(transcript: String, context: CleanupContext) async throws -> String {
+            selection = context.selection
             instructions.append(transcript); return "transformed"
         }
     }
@@ -139,6 +141,31 @@ final class RecognitionAcquisitionTests: XCTestCase {
                 settings: saved, cleanupConfigured: true, focus: .editable, diagnostics: nil)
             let result = await DictationCleanupOutput.selectionTransform(session: session, instruction: preset.intent, secure: { local }) { _ in provider }
             XCTAssertEqual(provider.instructions, [preset.intent]); XCTAssertEqual(result?.text, "transformed"); XCTAssertNil(result?.failure)
+        }
+    }
+    func testSelectionTransformChecksBeforeClientSetupAndSkipsLocalProbe() async throws {
+        let preset = TransformPreset(name: "Shorten", instruction: "Make concise", localPreserveSourceLanguage: true)
+        for (local, secure) in [(false, true), (false, false), (true, true)] {
+            var saved = settings()
+            if local { saved.cleanup.provider = "apple-intelligence" }
+            let diagnostics = DiagnosticStore(), provider = TransformClient()
+            let session = DictationSession.Session(gen: 1, mode: .savedPreset(selection: "selected source", preset: preset),
+                settings: saved, cleanupConfigured: true, diagnostics: diagnostics)
+            let result = await DictationCleanupOutput.selectionTransform(session: session, instruction: preset.intent, secure: {
+                XCTAssertFalse(local, "On-device transforms need no focus check")
+                return secure
+            }) { _ in
+                XCTAssertTrue(local || !secure, "Secure focus must stop setup before provider construction")
+                return provider
+            }
+            if local || !secure {
+                XCTAssertEqual(result?.text, "transformed"); XCTAssertNil(result?.failure)
+                XCTAssertEqual(provider.instructions, [preset.intent]); XCTAssertEqual(provider.selection, "selected source")
+            } else {
+                XCTAssertEqual(result?.failure, "Transform failed: cleanup skipped for secure input")
+                let record = try XCTUnwrap(diagnostics.snapshot().records.first)
+                XCTAssertEqual(record.providerOutcome, .refused); XCTAssertFalse(record.providerRequestAttempted)
+            }
         }
     }
     func testDictatedPresetAndSpokenCommandUseRealNativeFrozenRecognitionAndOutput() async throws {

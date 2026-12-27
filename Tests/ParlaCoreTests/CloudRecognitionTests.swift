@@ -125,6 +125,27 @@ final class CloudRecognitionTests: XCTestCase {
         }
         XCTAssertEqual(http.requests.count, 0); XCTAssertEqual(local.calls, 0)
     }
+    func testUploadProbeSkippedIfCanceledWhilePreparingRequest() async {
+        let operation = PendingOperation(name: "Dictation")
+        let c = CloudRecognition(baseURL: base, model: "m", apiKey: { operation.revoke(); return "k" },
+            http: http, mayUpload: { XCTFail("Canceled before the focus check"); return true }, local: { self.local })
+        let result = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: { operation.shouldAbort })
+        XCTAssertEqual(result, .canceled); XCTAssertNil(c.lastFallback)
+        XCTAssertTrue(http.requests.isEmpty); XCTAssertEqual(local.calls, 0)
+    }
+    func testKeylessLocalServerChecksEachUploadAndClearsSecureNotice() async {
+        var checks = 0
+        let c = CloudRecognition(baseURL: "http://localhost:8000/v1", model: "whisper-1", apiKey: { nil },
+            http: http, mayUpload: { checks += 1; return checks > 1 }, local: { self.local })
+        await assertFallback(c, .passwordField, requests: 0)
+        XCTAssertEqual(c.lastFallback?.hudNotice(over: .done, secure: false),
+                       .notice("Cloud skipped for secure input — used the local model"))
+        XCTAssertNil(c.lastFallback?.hudNotice(over: .done, secure: true))
+        http.onPost = { XCTAssertEqual(checks, 2) }
+        let result = await c.recognize(samples, initialPrompt: nil, language: nil, shouldAbort: nil)
+        XCTAssertEqual(result.text, "hello world"); XCTAssertNil(c.lastFallback)
+        XCTAssertEqual(checks, 2); XCTAssertEqual(http.requests.count, 1); XCTAssertEqual(local.calls, 1)
+    }
     func testServerErrorFallsBackToLocal() async { http.status = 500; await assertFallback(client(), .unavailable) }
     func testUnauthorizedFallsBackWithKeyRejected() async {
         http.status = 401; await assertFallback(client(), .keyRejected)

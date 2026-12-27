@@ -526,6 +526,19 @@ final class RecognitionFactoryTests: XCTestCase {
         XCTAssertEqual((handle.client as? CloudRecognition)?.lastFallback, .passwordField)
         XCTAssertEqual(probe.calls.count, 1); XCTAssertEqual(result.text, "transcript")
     }
+    func testCloudInitializerWithholdsEvenWhenLocalModelIsUnavailable() async throws {
+        let probe = NativeProbe(), http = CloudHTTP()
+        probe.refuseAdmission = true
+        var allowed = false
+        let factory = RecognitionFactory(admit: probe.factory().admit, cloudKey: { _ in "k" }, cloudHTTP: http, mayUpload: { allowed })
+        let handle = try await factory.acquire(request: cloudRequest())
+        let withheld = await handle.finalResult(samples: audio, window: nil)
+        XCTAssertNil(withheld.text); XCTAssertEqual((handle.client as? CloudRecognition)?.lastFallback, .passwordField)
+        XCTAssertTrue(http.requests.isEmpty); XCTAssertEqual(probe.admissions, 1)
+        allowed = true
+        let sent = await handle.finalResult(samples: audio, window: nil)
+        XCTAssertEqual(sent.text, "hello world"); XCTAssertEqual(http.requests.count, 1); XCTAssertEqual(probe.admissions, 1)
+    }
     func testCloudKeyLookupUsesCompatibleScope() async throws {
         var factory = NativeProbe().factory(), scopes: [CredentialScope] = []
         factory.cloudKey = { scopes.append($0); return "k" }
