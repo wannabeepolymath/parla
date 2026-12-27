@@ -1,5 +1,7 @@
 # Parla Linux M1 — Dictate to Clipboard, Implementation Plan
 
+> M1 source merged; qualification on real Linux hardware remains open.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A working push-to-talk dictation daemon for wlroots compositors that puts cleaned-up transcribed speech on the clipboard — no Wayland text injection yet.

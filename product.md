@@ -6,7 +6,7 @@ app. Speak instead of type: ~45 wpm typing vs ~220 wpm speaking.
 Not raw transcription. The differentiator is the **post-processing layer**:
 filler removal, self-correction handling, formatting, personal vocabulary,
 multilingual support, style adaptation — and unlike cloud-only competitors,
-**transcription runs on-device**.
+**transcription runs on-device by default**.
 
 ## Problem
 
@@ -50,7 +50,7 @@ sentence you meant.
 Built-in dictation, ChatGPT voice mode, and IDE voice inputs are app-specific
 and return raw transcripts. Parla is one consistent, personalized voice layer
 across every app — with a privacy story the cloud-only incumbents structurally
-can't match: **audio never leaves the device**.
+can't match: **audio stays on the device unless you select the Cloud engine**.
 
 AI-prompting angle: people type short prompts but *speak* rich prompts —
 voice gives AI tools more context.
@@ -80,13 +80,14 @@ Their "zero data retention" is an opt-in combination of settings.
 
 Parla inverts this:
 
-- **ASR always on-device** — audio never leaves the machine. Not a mode; the
-  architecture.
+- **ASR on-device by default** — recognition defaults to local; an explicitly
+  selected Cloud engine uploads finished ordinary dictations.
 - **Cleanup LLM**: a cloud call by default (transcript, selection, dictionary,
   snippets and the frontmost app's name — never audio), or point it at a local
   OpenAI-compatible server (Ollama) for true zero-network mode.
-- **No text leaves the machine but that one call** — no sync, no server, no
-  account. The only other network traffic is a once-a-day GitHub release check
+- **With local recognition, no text leaves the machine but that one call** — no
+  sync, no server, no account. The only other network traffic is a once-a-day
+  GitHub release check
   and the one-click whisper model download; neither carries your text. The
   local history log (last 50 dictations) is on by default and can be turned
   off; secure-field and cancelled dictations are never recorded either way.

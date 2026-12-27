@@ -9,8 +9,9 @@ with text selected to speak an edit instruction and transform the selection in
 place (see [Command mode](#command-mode)).
 
 The desktop app described below is macOS-only. An initial native Android app
-with on-device English transcription, direct AI cleanup using your own API key,
-a floating microphone, and a voice keyboard lives in [`android/`](android/README.md).
+with local Whisper transcription (English and multilingual models), direct AI
+cleanup using your own API key, and a floating control alongside your existing
+keyboard lives in [`android/`](android/README.md).
 It has emulator coverage; physical-device and target-app qualification is still
 pending. A separate Rust implementation for wlroots compositors
 (sway, Hyprland, river) lives in `linux/` at Milestone 1 — dictate, then paste
@@ -64,7 +65,7 @@ Ollama/LM Studio.
 
 ## Speech models
 
-The Hub's **General** page installs any of three models, each pinned to an exact
+The Hub's **General** page installs any of five models, each pinned to an exact
 size and SHA-256 read from HuggingFace — a download that doesn't match (a
 captive-portal login page, a truncated file, a re-upload) is refused rather than
 handed to whisper. The verdict is cached on `(size, mtime)`, so a 574 MB model
@@ -74,11 +75,14 @@ is hashed once, not on every launch.
 |---|---|---|
 | `base.en` | 148 MB | Default — the floor, and what every existing install has |
 | `small.en-q5_1` | 190 MB | Quantized middle rung |
+| `base` | 148 MB | Multilingual counterpart of `base.en` |
+| `small-q5_1` | 190 MB | Multilingual counterpart of `small.en-q5_1` |
 | `large-v3-turbo-q5_0` | 574 MB | Best quality that still fits a reasonable download |
 
 `scripts/download-model.sh [ID] [--dir DIR]` fetches from the terminal instead
-and checks what it downloads: the three catalog ids above are pinned to the same
-size and sha256 as the app, the file is staged as `.part` and only renamed into
+and checks what it downloads: `base.en`, `small.en-q5_1` and
+`large-v3-turbo-q5_0` are pinned to the same size and sha256 as the app, the
+file is staged as `.part` and only renamed into
 place once it verifies, and an existing file is re-checked rather than trusted.
 Any other whisper.cpp model needs an explicit pin:
 `--sha256 HEX --bytes N`. A `whisperModelPath` pointing outside Parla's own models directory is treated as
@@ -95,9 +99,9 @@ On first launch Parla lives in the menu bar (no dock icon) and shows ⚠️ unti
 the model and both permissions are in place. macOS will prompt for
 **Microphone** and **Accessibility** permission — the setup flow walks you
 through both, and you can always grant them yourself in System Settings >
-Privacy & Security. Then hold **fn 🌐 (Globe)** and speak; release to transcribe
-and type the text into the frontmost app instantly, with a cleaned-up version
-swapped in moments later. For anything longer, press **Space** while still
+Privacy & Security. Then hold **fn 🌐 (Globe)** and speak; when you
+release, Parla transcribes and cleans up the text, then pastes the finished
+version into the frontmost app. For anything longer, press **Space** while still
 holding fn to latch hands-free: recording continues after you let go, until you
 press fn, Space or Return. Taps shorter than 200 ms are treated as an accidental
 Globe press and discarded; pressing any other key while fn is held cancels the

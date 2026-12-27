@@ -1,5 +1,7 @@
 # Parla — Backlog Implementation Progress
 
+> Historical execution log. The feature and fix branches named below no longer exist and are not active.
+
 Tracks execution of `docs/research/FEATURES-TO-ADD.md`, the ranked backlog
 derived from the architecture audit of 24 open-source dictation apps.
 

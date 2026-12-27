@@ -1,6 +1,6 @@
 # Play Protect review draft — not submitted
 
-App name: parla. Package: dev.parla.android. Current build: 1.0.0 (1), Android debug signer. Current APK SHA256: 5e9ded813445c37e234910183900c371447db6bb836a32e8da54263de9a8648c. Artifact: releases/parla-android-1.0.0-debug.apk. The historical screenshot shows the former Flow product; it does not identify the attempted APK's version/hash.
+Historical 1.0.0 draft: select and verify the actual submission artifact before sending. App name: parla. Package: dev.parla.android. Current build: 1.0.0 (1), Android debug signer. Current APK SHA256: 5e9ded813445c37e234910183900c371447db6bb836a32e8da54263de9a8648c. Artifact: releases/parla-android-1.0.0-debug.apk. The historical screenshot shows the former Flow product; it does not identify the attempted APK's version/hash.
 
 Reported warning: App blocked to protect your device. The body states that the app can request sensitive data and increase identity-theft or financial-fraud risk.
 

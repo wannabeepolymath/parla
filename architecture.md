@@ -141,9 +141,11 @@ points at any OpenAI-compatible server, which is the zero-network path.
 ### Phase 3 (backend, sync, teams) — **untouched**
 
 Nothing in this repo talks to a Parla server, because there is no Parla server.
-The only network calls are the cleanup provider, the model download from
-HuggingFace, and the GitHub Releases check. No accounts, no sync, no billing,
-no cloud ASR route. The design sketch below stands as a plan, not a description.
+The only network calls are the cleanup provider, the optional Cloud engine, the
+model download from HuggingFace, and the GitHub Releases check. Recognition
+defaults to local; an explicitly selected Cloud engine uploads finished ordinary
+dictations. No accounts, no sync, no billing. The design sketch below stands as
+a plan, not a description.
 
 ### Phase 4 (enterprise) — **untouched**
 

@@ -1,5 +1,7 @@
 # Parla side of the Witty link — Implementation Plan
 
+> Parla-side implementation merged (tasks 1–6); qualification with the external app is separate.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Parla serves a local socket that Witty connects to, sends its dictation states so Witty can draw them in the notch (hiding Parla's own pill while it does), shows a Download/Open Witty section, gets a Keys page for the same six providers Witty has, and syncs those keys with Witty.

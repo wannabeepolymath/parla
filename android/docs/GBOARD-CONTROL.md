@@ -20,7 +20,7 @@ The service does not select a keyboard. Upgrading from1.1.0 removes the parla IM
 
 The accessibility service observes TYPE_INPUT_METHOD window rectangles on window events, before any active-anchor early return. It does not traverse keyboard nodes, read keyboard text, take screenshots or poll. BubbleWindow converts screen bounds to its window origin, opts out of automatic fit insets, applies system-bar/cutout safe insets, docks above reported keyboard bounds and clamps position after restore/expansion/configuration changes. Expanded controls scale down if the usable display is narrow. Dragging disables Follow keyboard and saves manual coordinates. Settings provides a Follow keyboard switch and reset.
 
-This is best-effort for missing, floating, split, animated or OEM-specific keyboard bounds. The control stays visible when enabled even if the keyboard closes, so an input can be focused again. Application overlays are not a means of inserting UI into Gboard’s own toolbar. Manual placement can be occluded by the IME; Settings reset restores automatic docking. No runtime layout/rotation/gesture verification was performed.
+This is best-effort for missing, floating, split, animated or OEM-specific keyboard bounds. The control detaches when the keyboard closes. Application overlays are not a means of inserting UI into Gboard’s own toolbar. Manual placement can be occluded by the IME; Settings reset restores automatic docking. No runtime layout/rotation/gesture verification was performed.
 
 ## Insertion, cancellation and privacy
 
