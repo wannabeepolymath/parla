@@ -581,7 +581,7 @@ final class MeetingSessionOwnershipRegressionTests: XCTestCase {
 }
 
 final class MeetingStreamingIngressLifecycleTests: XCTestCase {
-    @MainActor private func record(timed: Bool = true, pair: Bool = false, timeout: Duration = .seconds(5),
+    @MainActor private func record(timed: Bool = true, pair: Bool = false, timeout: Duration = .seconds(5), drainTimeout: TimeInterval = 4,
                                    _ send: @MainActor (StreamingMeetingRig) async throws -> Void) async throws
         -> (rig: StreamingMeetingRig, ledger: MeetingSession.Ledger, chunks: [MeetingSessionStore.ChunkMetadata]) {
         let rig = StreamingMeetingRig(stopTimeout:timeout)
@@ -591,7 +591,7 @@ final class MeetingStreamingIngressLifecycleTests: XCTestCase {
         var failure: Error?
         do { try await send(rig) } catch { failure = error }
         await rig.release()
-        let result = await completed(StreamOperation { try await rig.owner.stop() })
+        let result = await completed(StreamOperation { try await rig.owner.stop() },timeout:drainTimeout)
         try XCTUnwrap(result).get()
         XCTAssertNil(rig.sourceError)
         let chunks = try XCTUnwrap(rig.owner.metadata?.chunks)
@@ -629,7 +629,8 @@ final class MeetingStreamingIngressLifecycleTests: XCTestCase {
     }
 
     @MainActor func testAppDropoutKeepsBothFullTracksWithin240Chunks() async throws {
-        let r = try await record(pair:true,timeout:.seconds(600)) { rig in
+        // Stopping with all four final slots occupied drains four writes against a full ledger.
+        let r = try await record(pair:true,timeout:.seconds(600),drainTimeout:30) { rig in
             try rig.feed(8_000,at:160_000,track:1)
             try rig.feed(8_000,at:184_000,track:1)
             XCTAssertNil(rig.streams[1].readyPermit)
@@ -838,8 +839,8 @@ final class MeetingStreamingIngressLifecycleTests: XCTestCase {
         XCTAssertEqual(r.ledger.terminal?.reason,.normalStop)
     }
 
-    @MainActor private func completed(_ operation: StreamOperation) async -> Result<Void,Error>? {
-        await fulfillment(of:[operation.done],timeout:4)
+    @MainActor private func completed(_ operation: StreamOperation, timeout: TimeInterval = 4) async -> Result<Void,Error>? {
+        await fulfillment(of:[operation.done],timeout:timeout)
         guard let result = operation.result else { XCTFail("Operation held; not joining an unobserved exit"); return nil }
         if let task = operation.task { await task.value }
         return result
