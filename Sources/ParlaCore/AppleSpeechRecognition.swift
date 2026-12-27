@@ -163,9 +163,10 @@ public final class AppleSpeechRecognition: RecognitionClient {
     private let installedUse: (String) async throws -> AppleSpeechLease
     private let preparedLease: AppleSpeechLease?
     private let lock = NSLock()
-    private var revokedValue = false, running = false
+    private var revokedValue = false, expiredValue = false, running = false
     public var deliveryRevoked: Bool { lock.withLock { revokedValue } }
-    public var deadlineMessage: String? { nil }
+    /// Set only when the 60 s limit, not a cancel or a failure, ended the last recognition.
+    public var deadlineMessage: String? { lock.withLock { expiredValue } ? AppleSpeechRefusal.deadline.message : nil }
     public init(locale: String, bottom: AppleSpeechBottom, clock: AppleSpeechClock = AppleSpeechClock(),
                 operation: PendingOperation? = nil, preparedLease: AppleSpeechLease? = nil, installedUse: @escaping (String) async throws -> AppleSpeechLease) {
         self.locale = locale; self.bottom = bottom; self.clock = clock; self.preparedLease = preparedLease; self.installedUse = installedUse
@@ -173,7 +174,7 @@ public final class AppleSpeechRecognition: RecognitionClient {
     public func recognize(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
         guard initialPrompt == nil else { return .failed(.unsupportedCapability) }
         guard samples.count <= 9_600_000, samples.allSatisfy(\.isFinite) else { return .failed(.appleSpeech) }
-        guard lock.withLock({ if running { return false }; running = true; revokedValue = false; return true }) else { return .failed(.clientUnavailable) }
+        guard lock.withLock({ if running { return false }; running = true; revokedValue = false; expiredValue = false; return true }) else { return .failed(.clientUnavailable) }
         defer { lock.withLock { running = false } }
         if shouldAbort?() == true || Task.isCancelled { return .canceled }
         let lease: AppleSpeechLease
@@ -184,8 +185,10 @@ public final class AppleSpeechRecognition: RecognitionClient {
         let session: AppleSpeechSession
         do { session = try bottom.session(locale) } catch { lease.release(); return .failed(.appleSpeech) }
         let cancel = AppleSpeechCancellation { await session.cancelAndFinish() }
+        // Never revokes the shared operation: its owner must still report an expired recognition.
         let revoke = { [self] in
-            lock.withLock { revokedValue = true }; operation.revoke(); cancel.revoke()
+            let expired = clock.now() >= deadline && !operation.shouldAbort && shouldAbort?() != true
+            lock.withLock { if !revokedValue { expiredValue = expired }; revokedValue = true }; cancel.revoke()
         }
         let observer = operation.observePreparationRevocation { [self] in lock.withLock { revokedValue = true }; cancel.revoke() }
         let watchdog = Task { [clock] in

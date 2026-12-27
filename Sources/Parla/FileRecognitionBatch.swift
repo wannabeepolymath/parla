@@ -53,7 +53,9 @@ enum FileRecognitionBatch {
         try validate()
         guard authorize(), !operation.shouldAbort, active() else { throw CancellationError() }
         if typedNoSpeech, recognition.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { throw NoSpeech() }
-        guard let raw = recognition.text, !raw.isEmpty else { throw RecordingStore.Failure("No speech was recognized.") }
+        guard let raw = recognition.text, !raw.isEmpty else {
+            throw RecordingStore.Failure((handle.client as? AppleSpeechRecognition)?.deadlineMessage ?? "No speech was recognized.")
+        }
         if rawOnly, raw.utf8.count > 1_048_576 || raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw RecordingStore.Failure("No usable text was recognized. Choose the file again to retry.")
         }

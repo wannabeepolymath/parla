@@ -606,7 +606,8 @@ extension AppDelegate {
                 // and in the pill. Content-free: counts, levels and the device only.
                 if raw == nil, let report = self.captureSummaries.removeValue(forKey: s.gen)?.noRecognitionReport() {
                     NSLog("%@", report.log)
-                    if let text = report.hud, s.delivery == .keyboard, s.gen == self.session.gen { self.hud.show(.error(text)) }
+                    let deadline = (handle.client as? AppleSpeechRecognition)?.deadlineMessage
+                    if let text = deadline ?? report.hud, s.delivery == .keyboard, s.gen == self.session.gen { self.hud.show(.error(text)) }
                 }
                 // Behind the landing keystrokes on purpose — a file delete must not
                 // sit between the transcript and the screen. `secure` is the same
@@ -691,7 +692,8 @@ extension AppDelegate {
             return
         }
         guard let spoken = await DictationProcessing.command(operation: s.operation, handle: handle, samples: samples) else {
-            await MainActor.run { self.send(.legUnavailable(s, message: "Transcription failed")) }
+            let message = (handle.client as? AppleSpeechRecognition)?.deadlineMessage ?? "Transcription failed"
+            await MainActor.run { self.send(.legUnavailable(s, message: message)) }
             return
         }
         guard !s.operation.shouldAbort else { return }
