@@ -1730,6 +1730,198 @@ extension MeetingSessionLifecycleTests {
         next.controller.stopNote(); guard await hubComplete({await next.controller.drainActions()}) else { return }
     }
 }
+
+extension MeetingStreamingIngressLifecycleTests {
+    private enum Cut: String {
+        case segmentEmpty, segmentPartial, segmentDraft, beforeAllocation
+        case created, emptySynced, registrationEmpty, registrationPartial, registrationDraft, registered
+        case partialAudio, fullAudio, audioSynced, writeEmpty, writePartial, writeDraft, written
+        case renamed, sealEmpty, sealPartial, sealDraft, sealed, normalStop
+    }
+
+    // A process exit leaves the directory entries, file identities and bytes at the checkpoint.
+    // No descriptor, flock, store or in-process registry is carried into the new hub.
+    private typealias Node = LifecycleMeetingBottom.Node
+    private static func snapshot(_ node: Node) -> Node {
+        let copy = Node(name:node.name,inode:UInt64(node.s.st_ino),directory:node.s.st_mode & S_IFMT == S_IFDIR)
+        copy.s = node.s; copy.body = node.body; copy.privateRoot = node.privateRoot
+        copy.children = node.children.mapValues(snapshot)
+        return copy
+    }
+
+    @MainActor private func checkRecovery(_ cuts: [Cut]) async throws {
+        for timed in [false,true] {
+            var images: [(Int,Cut,Node)] = []
+            // 30 s timed, 30 s without stamps, then 2.5 s timed after a 2 s gap. Distinct PCM on each.
+            let hosts: [Int64?] = [160_000,nil,1_152_000]
+            let result = try await record(timed:timed) { rig in
+                let bottom = rig.bottom
+                for i in hosts.indices {
+                    if i > 0 { try await rig.recharge(after:i) }
+                    // Each change opens a segment. With timing off, all three use the admitted one.
+                    let phases: [(empty: Cut,partial: Cut,synced: Cut,published: Cut)] = [
+                        (.segmentEmpty,.segmentPartial,.segmentDraft,.beforeAllocation),
+                        (.registrationEmpty,.registrationPartial,.registrationDraft,.registered),
+                        (.writeEmpty,.writePartial,.writeDraft,.written),
+                        (.sealEmpty,.sealPartial,.sealDraft,.sealed)]
+                    var step = timed ? 0 : 1, writes = 0
+                    func save(_ cut: Cut) {
+                        if cuts.contains(cut) { images.append((i,cut,Self.snapshot(bottom.top))) }
+                    }
+                    bottom.observe = { op,name in
+                        guard step < phases.count else { return } // stop has its own publication
+                        let phase = phases[step]
+                        if op == "encode-ledger",phase.published == .sealed { save(.renamed) }
+                        if name == "manifest.next" {
+                            // One short write leaves a real prefix of the next manifest.
+                            if op == "created" { save(phase.empty); bottom.writeLimit = 256 }
+                            if op == "write",bottom.rootNode?.children["manifest.next"]?.length == 256 {
+                                save(phase.partial); bottom.writeLimit = .max
+                            }
+                            if op == "rename" { save(phase.synced) }
+                        }
+                        if op == "publication" { save(phase.published); step += 1 }
+                        guard name?.hasSuffix(".source.pending") == true else { return }
+                        switch op {
+                        case "exclusive-create" where !timed: save(.beforeAllocation)
+                        case "created": save(.created)
+                        case "allocation-registered": save(.emptySynced)
+                        case "write":
+                            writes += 1
+                            if writes == 2 { save(.partialAudio) }
+                        case "input-hash": save(.fullAudio)
+                        case "read-open" where phase.published == .written: save(.audioSynced)
+                        default: break
+                        }
+                    }
+                    let samples = [Float](repeating:[Float(0.25),-0.5,0.75][i],count:8_000)
+                    for offset in stride(from:0,to:i == 2 ? 40_000 : 480_000,by:8_000) {
+                        XCTAssertEqual(try rig.input(samples,hostFrame:hosts[i].map { $0+Int64(offset) }),8_000)
+                    }
+                }
+            }
+            let bottom = result.rig.bottom
+            bottom.observe = nil
+            XCTAssertEqual(result.chunks.map(\.frames),[480_000,480_000,40_000])
+            guard result.chunks.count == 3 else { return }
+            XCTAssertEqual(result.chunks.map(\.timing.pts),timed ? [160_000,0,1_152_000] : [0,0,0])
+            if cuts.contains(.normalStop) { images.append((2,.normalStop,Self.snapshot(bottom.top))) }
+            let expected = cuts.filter { timed || ![.segmentEmpty,.segmentPartial,.segmentDraft].contains($0) }
+            for cut in expected {
+                XCTAssertEqual(images.filter { $0.1 == cut }.map { $0.0 },cut == .normalStop ? [2] : [0,1,2],cut.rawValue)
+            }
+            let audio = lifecycleSourceBytes(bottom)
+            for (index,cut,image) in images {
+                try await reopen(image,at:cut,index:index,timed:timed,original:result.chunks,audio:audio)
+            }
+        }
+    }
+
+    @MainActor private func reopen(_ image: Node,at cut: Cut,index: Int,timed: Bool,
+        original: [MeetingSessionStore.ChunkMetadata],audio: [String:Data]) async throws {
+        let label = "\(cut.rawValue), chunk \(index+1), timing \(timed)"
+        let notes = HubNoteFixture(bottom:nil), id = UUID()
+        defer { notes.remove() }
+        try notes.library.create(.init(id:id,created:1_000_000_000_000,sources:[.init(label:"Microphone",kind:"microphone")],
+                                       status:.recording,route:"onDevice",audioKept:true))
+        let disk = try notes.bottom(note:id)
+        disk.top.s = image.s; disk.top.children = image.children
+        var root = disk.top
+        for part in disk.rootURL.path.split(separator:"/") { root = try XCTUnwrap(root.children[String(part)]) }
+        disk.rootNode = root
+        let before = try MeetingSession.Ledger.decode(disk.metadata)
+        let normal = cut == .normalStop
+        XCTAssertEqual(before.state,normal ? .stopped : .active,label)
+        let opening = [Cut.segmentEmpty,.segmentPartial,.segmentDraft].contains(cut)
+        XCTAssertEqual(before.segments.count,timed ? index + (opening ? 1 : 2) : 1,label)
+        // Verify the actual bytes at the cut independently of the stage the manifest acknowledges.
+        let name = MeetingSession.uuid(original[index].id)+".source"
+        let pending = root.children[name+".pending"], final = root.children[name+".wav"]
+        let wav = try XCTUnwrap(audio[name+".wav"])
+        let count: Int
+        switch cut {
+        case .segmentEmpty,.segmentPartial,.segmentDraft,.beforeAllocation:
+            XCTAssertNil(pending,label); count = index
+        case .created,.emptySynced,.registrationEmpty,.registrationPartial,.registrationDraft,.registered,.partialAudio:
+            XCTAssertEqual(pending?.length,cut == .partialAudio ? 65_536 : 0,label); count = index
+        case .fullAudio,.audioSynced,.writeEmpty,.writePartial,.writeDraft,.written:
+            XCTAssertEqual(pending?.bytes(0,MeetingSession.sourceBytes),wav,label); count = index+1
+        case .renamed,.sealEmpty,.sealPartial,.sealDraft,.sealed,.normalStop:
+            XCTAssertNil(pending,label)
+            XCTAssertEqual(final?.bytes(0,MeetingSession.sourceBytes),wav,label); count = index+1
+        }
+        let hub = try MeetingHubRig(notes:notes)
+        defer { hub.release() }
+        hub.controller.maintainSavedMeeting()
+        guard await hubComplete({ await hub.controller.drainActions() }) else { return }
+        let record = try notes.library.load(id)
+        let model = hub.controller.model
+        XCTAssertEqual(hub.controller.loadedNote,id,label)
+        if let metadata = model.metadata {
+            XCTAssertEqual(record.status,.saved,label)
+            XCTAssertTrue(record.audioKept && metadata.kept && !metadata.unavailable,label)
+            XCTAssertEqual(metadata.terminal,normal ? .normalStop : .interrupted,label)
+            XCTAssertEqual(metadata.unknownCoverage,!normal,label)
+            XCTAssertFalse(disk.names.contains("manifest.next"),label)
+            let expected = Array(original.prefix(count)), chunks = metadata.chunks
+            let ledger = try MeetingSession.Ledger.decode(disk.metadata)
+            XCTAssertEqual(ledger.chunks.prefix(count).map(\.segment),Array((timed ? [1,2,3] : [0,0,0]).prefix(count)),label)
+            XCTAssertEqual(chunks.prefix(count).map(\.timing),expected.map(\.timing),label)
+            let playable = chunks.filter { $0.stage == .sealed && !$0.audioRemoved }
+            XCTAssertEqual(playable.map(\.id),expected.map(\.id),"\(label), stages \(chunks.map(\.stage))")
+            let placed = NoteTimeline.place(chunks)
+            let starts: [Int64] = [0,30_000,timed ? 62_000 : 60_000]
+            let ends: [Int64] = [0,30_000,60_000,timed ? 64_500 : 62_500]
+            XCTAssertEqual(record.durationMs,ends[count],label)
+            XCTAssertEqual(chunks.compactMap { placed.starts[$0.id] },Array(starts.prefix(count)),label)
+            XCTAssertEqual(placed.gaps,timed && count == 3 ? [.init(track:0,start:60_000,end:62_000,measured:true)] : [],label)
+            XCTAssertEqual(placed.approximate,count > 0 && (!timed || count > 1),label)
+            hub.controller.openPage()
+            guard await hubComplete({ await hub.controller.drainActions() }) else { return }
+            for chunk in playable {
+                let wav = try await hub.controller.readNoteAudio(id,chunk:chunk.id)
+                XCTAssertEqual(wav,audio[MeetingSession.uuid(chunk.id)+".source.wav"],label)
+            }
+        } else { XCTFail("\(label) reopened as \(record.status), \(model.state). \(model.message ?? "")") }
+        hub.controller.reserveShutdown()
+        let detached = await hub.controller.drainRestart()
+        XCTAssertTrue(detached && disk.descriptors.isEmpty,label)
+        // Check the last complete WAV through the store too, even if the page offers no playback.
+        // A refused read fences its lease, so use a fresh one after the hub has detached.
+        if detached,count == index+1,let saved = model.metadata {
+            let reader = MeetingSessionStore(root:disk.rootURL,profile:.init(),bottom:disk,wallClock:{1_000_000_000_000})
+            _ = try reader.bootstrap()
+            do {
+                let bytes = try reader.readSource(session:saved.session,chunk:original[index].id,authorized:{true})
+                XCTAssertEqual(bytes,wav,label)
+            } catch { XCTFail("\(label) complete WAV could not be read: \(error)") }
+            try reader.detach()
+        }
+    }
+
+    @MainActor func testNoteRecoveryBeforeChunkAllocation() async throws {
+        try await checkRecovery([.segmentEmpty,.segmentPartial,.segmentDraft,.beforeAllocation])
+    }
+    @MainActor func testNoteRecoveryAfterAllocationBeforeRegistration() async throws {
+        try await checkRecovery([.created,.emptySynced,.registrationEmpty,.registrationPartial,.registrationDraft])
+    }
+    @MainActor func testNoteRecoveryWithEmptyOrPartialAudio() async throws {
+        try await checkRecovery([.registered,.partialAudio])
+    }
+    @MainActor func testNoteRecoveryWithCompletePendingAudio() async throws {
+        try await checkRecovery([.fullAudio,.audioSynced,.writeEmpty,.writePartial,.writeDraft,.written])
+    }
+    @MainActor func testNoteRecoveryAfterRenameBeforeSeal() async throws {
+        try await checkRecovery([.renamed,.sealEmpty,.sealPartial,.sealDraft])
+    }
+    @MainActor func testNoteRecoveryAfterSealBeforeStop() async throws {
+        try await checkRecovery([.sealed])
+    }
+    @MainActor func testNoteRecoveryAfterNormalStop() async throws {
+        try await checkRecovery([.normalStop])
+    }
+}
+
 @MainActor private func lifecycleSourceBytes(_ bottom: LifecycleMeetingBottom) -> [String:Data] {
     var result: [String:Data] = [:]
     for (name,node) in bottom.rootNode?.children ?? [:] where name.hasSuffix(".source.wav") { result[name] = node.bytes(0,node.length) }
