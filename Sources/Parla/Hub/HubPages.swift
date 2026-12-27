@@ -1173,7 +1173,7 @@ struct PrivacyPage: View {
                 if model.settings.recognitionEngine == .cloud, model.settings.cloudTranscription.consented {
                     HubRow("Speech recognition uses the cloud", detail: "Your dictations go to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary, unless a profile uses another engine. Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
                 } else {
-                    HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it, unless settings.json gives a profile the cloud engine. Online cleanup, if you use it, gets text only.")
+                    HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
                 }
                 HubDivider()
                 HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text, notes", isExpanded: $showDetails)
