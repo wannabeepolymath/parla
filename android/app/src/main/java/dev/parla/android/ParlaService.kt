@@ -454,7 +454,7 @@ class ParlaService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(dev.parla.android.R.drawable.ic_parla_mark)
             .setContentTitle(if (state.phase == Phase.RECORDING) "parla is listening" else "parla dictation")
-            .setContentText(state.message)
+            .setContentText(state.message.replace("tap to finish", "use Finish below")) // tapping here opens the app; the bubble keeps "tap"
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setSilent(true).setOnlyAlertOnce(true)
             .addAction(0, if (state.phase == Phase.RECORDING) "Finish" else "Cancel", pending(if (state.phase == Phase.RECORDING) STOP else CANCEL, 1))

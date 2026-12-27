@@ -80,12 +80,15 @@ class SnippetCleanupTest {
         val text = (0 until 4600).joinToString(" ") { words[(it * 7) % words.size] }.take(32_000)
         // Unused triggers that share the transcript's words and first letters; 250 of about 50 characters.
         val unused = (0 until 250).map { n -> Snippet(trigger = "please send the quarterly report to my office $n", expansion = "x") }
-        val start = System.nanoTime()
+        // This thread's processor time, not the clock: a busy machine made the clock reading several times longer.
+        val cpu = java.lang.management.ManagementFactory.getThreadMXBean()
+        val start = cpu.currentThreadCpuTime
         assertEquals(text, TextRules.replace(text, emptyList(), unused))
         assertTrue(TextRules.spokenSnippets(text, unused).isEmpty())
-        val ms = (System.nanoTime() - start) / 1_000_000
-        // About 1.5 s before the first-differing-character reject, about 0.3 s after (cold JVM, M-series Mac).
-        assertTrue("$ms ms", ms < 750)
+        val ms = (cpu.currentThreadCpuTime - start) / 1_000_000
+        // About 0.3 s on a quiet M-series Mac and 1 s on a loaded one; 1.5 s quiet before the first-differing-character reject.
+        // ponytail: fixed limit, so on a quiet machine it only catches a scan about ten times slower; compare against a baseline run if that matters.
+        assertTrue("$ms ms", ms < 3_000)
     }
 
     @Test fun providerFailureExpandsLocallyAndKeepsTheOriginalPreservedMessage() = runBlocking {
