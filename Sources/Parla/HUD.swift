@@ -566,9 +566,9 @@ final class HUD: @unchecked Sendable {
         case .error(let msg):
             showSphere(false)
             label.stringValue = "⚠️ \(msg)"
-            if state == .discardedNoField {
-                // Keep “text discarded” visible at the end of the message.
-                showActionPanel(width: ceil(label.intrinsicContentSize.width) + 32, height: Self.activePillFrame.height)
+            if state == .discardedNoField || label.intrinsicContentSize.width > label.frame.width {
+                // Keep “text discarded”, or the end of any error too long for the pill, visible.
+                showActionPanel(width: min(ceil(label.intrinsicContentSize.width) + 32, 420), height: Self.activePillFrame.height)
             } else { panel.orderFrontRegardless() }
             scheduleHide()
         case .notice(let msg), .progress(let msg):

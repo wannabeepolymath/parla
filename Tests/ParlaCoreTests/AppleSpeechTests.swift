@@ -231,6 +231,19 @@ final class AppleSpeechTests: XCTestCase {
         XCTAssertEqual(result?.native.text, "late"); XCTAssertTrue(result?.canceled == true)
         XCTAssertEqual(retired, 2); XCTAssertTrue(successor); XCTAssertEqual(session.cancelCalls, 1)
     }
+    func testFailureBeforeDeadlineIsNotRelabeledDuringNativeCleanup() async throws {
+        let session = SpeechTestSession()
+        session.finalizeFailure = true
+        var factory = factory(session)
+        factory.appleClock = SpeechDeadlineClock().clock
+        // The clock passes the limit only once cleanup of the already failed recognition has begun.
+        factory.appleClock.now = { session.lock.withLock { session.cancelCalls == 0 ? 100 : 161 } }
+        let handle = try await factory.acquire(request: RecognitionRequest(settings: settings()))
+        let result = await handle.recognize(audio, pass: .fullFinal)
+        XCTAssertEqual(result.native, .failed(.appleSpeech))
+        XCTAssertEqual(session.cancelCalls, 1)
+        XCTAssertNil(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage)
+    }
     func testFailedAppleFinalizationHasNoDeadlineMessage() async throws {
         let session = SpeechTestSession(), clock = SpeechDeadlineClock()
         session.finalizeFailure = true

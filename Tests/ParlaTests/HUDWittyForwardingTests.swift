@@ -376,4 +376,15 @@ final class HUDWittyForwardingTests: XCTestCase {
         XCTAssertTrue(copies.isEmpty)
         XCTAssertFalse(panel.isVisible)
     }
+
+    func testErrorTooLongForThePillWidensItInsteadOfCuttingTheEnd() throws {
+        draws = false
+        hud.show(.error(AppleSpeechRefusal.deadline.message))
+        let label = try XCTUnwrap(Mirror(reflecting: hud!).children.first { $0.label == "label" }?.value as? NSTextField)
+        XCTAssertEqual(label.stringValue, "⚠️ Apple Speech took too long. Try again.")
+        XCTAssertLessThanOrEqual(label.intrinsicContentSize.width, label.bounds.width)
+        // A short error keeps the ordinary pill.
+        hud.show(.error("No speech recognized"))
+        XCTAssertEqual(label.frame.width, 228)
+    }
 }

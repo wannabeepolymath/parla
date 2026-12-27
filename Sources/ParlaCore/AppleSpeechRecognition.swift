@@ -163,7 +163,7 @@ public final class AppleSpeechRecognition: RecognitionClient {
     private let installedUse: (String) async throws -> AppleSpeechLease
     private let preparedLease: AppleSpeechLease?
     private let lock = NSLock()
-    private var revokedValue = false, expiredValue = false, running = false
+    private var revokedValue = false, expiredValue = false, failedValue = false, running = false
     public var deliveryRevoked: Bool { lock.withLock { revokedValue } }
     /// Set only when the 60 s limit, not a cancel or a failure, ended the last recognition.
     public var deadlineMessage: String? { lock.withLock { expiredValue } ? AppleSpeechRefusal.deadline.message : nil }
@@ -174,7 +174,7 @@ public final class AppleSpeechRecognition: RecognitionClient {
     public func recognize(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> RecognitionNativeOutcome {
         guard initialPrompt == nil else { return .failed(.unsupportedCapability) }
         guard samples.count <= 9_600_000, samples.allSatisfy(\.isFinite) else { return .failed(.appleSpeech) }
-        guard lock.withLock({ if running { return false }; running = true; revokedValue = false; expiredValue = false; return true }) else { return .failed(.clientUnavailable) }
+        guard lock.withLock({ if running { return false }; running = true; revokedValue = false; expiredValue = false; failedValue = false; return true }) else { return .failed(.clientUnavailable) }
         defer { lock.withLock { running = false } }
         if shouldAbort?() == true || Task.isCancelled { return .canceled }
         let lease: AppleSpeechLease
@@ -188,7 +188,7 @@ public final class AppleSpeechRecognition: RecognitionClient {
         // Never revokes the shared operation: its owner must still report an expired recognition.
         let revoke = { [self] in
             let expired = clock.now() >= deadline && !operation.shouldAbort && shouldAbort?() != true
-            lock.withLock { if !revokedValue { expiredValue = expired }; revokedValue = true }; cancel.revoke()
+            lock.withLock { if !revokedValue { expiredValue = expired && !failedValue }; revokedValue = true }; cancel.revoke()
         }
         let observer = operation.observePreparationRevocation { [self] in lock.withLock { revokedValue = true }; cancel.revoke() }
         let watchdog = Task { [clock] in
@@ -224,6 +224,8 @@ public final class AppleSpeechRecognition: RecognitionClient {
                 let text = try results.completed(through: AppleSpeechTime(input.frames, input.format.rate))
                 return .completed(.init(text: text, requestedLocale: locale, resolvedLocale: locale))
             } catch {
+                // A failure nothing revoked is Apple's own: cleanup that then runs past the limit is not a timeout.
+                lock.withLock { if !revokedValue { failedValue = true } }
                 cancel.revoke(); await cancel.join(); _ = await collector.value
                 return .failed(error is CancellationError ? .clientUnavailable : .appleSpeech)
             }
