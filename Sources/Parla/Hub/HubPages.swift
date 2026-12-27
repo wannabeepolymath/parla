@@ -191,6 +191,7 @@ struct GeneralPage: View {
                 }
             }
 
+            notesSection // on every macOS Parla runs on, unlike Witty
             if WittyPresence.supported { wittySection }
         }
         .onReceive(permissionTick) { _ in model.refreshPermissions(); model.refreshWitty() }
@@ -217,30 +218,33 @@ struct GeneralPage: View {
                         .buttonStyle(HubButtonStyle())
                 }
             }
-            HubSection("Notes") {
-                HubRow("Record a note", detail: "Press to start, press again to stop and save") {
-                    ShortcutRecorder(model: model, optionalPath: \.recordNote)
+        }
+    }
+
+    private var notesSection: some View {
+        HubSection("Notes") {
+            HubRow("Record a note", detail: "Press to start, press again to stop and save") {
+                ShortcutRecorder(model: model, optionalPath: \.recordNote)
+            }
+            HubDivider()
+            HubRow("Write notes", detail: notesRouteDetail) {
+                Picker("Write notes", selection: $model.settings.notesRoute) {
+                    Text("On this Mac").tag("onDevice")
+                    Text(notesProvider.prefix(1).uppercased() + notesProvider.dropFirst()).tag("provider")
+                    Text("Off").tag("off")
                 }
+                .labelsHidden().frame(width: 210)
+            }
+            HubDivider()
+            HubRow("Note templates", detail: "Your own headings and instructions, in the kind menu of every note") {
+                Button("Edit Templates…") { editingTemplates = true }.buttonStyle(HubButtonStyle())
+                    .sheet(isPresented: $editingTemplates) { HubNoteTemplatesView(model: model) }
+            }
+            if let accepted = model.settings.notesAcknowledgedAt {
                 HubDivider()
-                HubRow("Write notes", detail: notesRouteDetail) {
-                    Picker("Write notes", selection: $model.settings.notesRoute) {
-                        Text("On this Mac").tag("onDevice")
-                        Text(notesProvider.prefix(1).uppercased() + notesProvider.dropFirst()).tag("provider")
-                        Text("Off").tag("off")
-                    }
-                    .labelsHidden().frame(width: 210)
-                }
-                HubDivider()
-                HubRow("Note templates", detail: "Your own headings and instructions, in the kind menu of every note") {
-                    Button("Edit Templates…") { editingTemplates = true }.buttonStyle(HubButtonStyle())
-                        .sheet(isPresented: $editingTemplates) { HubNoteTemplatesView(model: model) }
-                }
-                if let accepted = model.settings.notesAcknowledgedAt {
-                    HubDivider()
-                    HubRow("Recording notice accepted on \(accepted.formatted(date: .abbreviated, time: .omitted))",
-                           detail: "Reset to see it again before the next recording") {
-                        Button("Reset") { model.settings.notesAcknowledgedAt = nil }.buttonStyle(HubButtonStyle())
-                    }
+                HubRow("Recording notice accepted on \(accepted.formatted(date: .abbreviated, time: .omitted))",
+                       detail: "Reset to see it again before the next recording") {
+                    Button("Reset") { model.settings.notesAcknowledgedAt = nil }.buttonStyle(HubButtonStyle())
                 }
             }
         }
