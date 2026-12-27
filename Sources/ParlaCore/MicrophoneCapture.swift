@@ -171,10 +171,15 @@ final class MeetingSourceGate: @unchecked Sendable {
 }
 
 /// Owns only one bounded handoff, one persistent converter and scalar source state.
-/// No native tap buffer, whole-session array, per-buffer task, timestamp or ordinary hook.
+/// No native tap buffer, whole-session array, per-buffer task or ordinary hook. A buffer's host time only passes through.
 final class MeetingRecorderRun: @unchecked Sendable {
     static let outputFrames = 32_768, drainCalls = 4
-    static func hostFrame(_ hostTime: UInt64, valid: Bool, now: UInt64 = mach_absolute_time()) -> Int64? { nil }
+    /// A buffer's host time in whole 16 kHz frames; nil when it is not flagged valid or is over 5 s from now.
+    static func hostFrame(_ hostTime: UInt64, valid: Bool, now: UInt64 = mach_absolute_time()) -> Int64? {
+        let stamp = AudioConvertHostTimeToNanos(hostTime), now = AudioConvertHostTimeToNanos(now)
+        guard valid,max(stamp,now)-min(stamp,now) <= 5_000_000_000 else { return nil }
+        return Int64(stamp/1_000_000*16+stamp%1_000_000*16/1_000_000)
+    }
     let ingress: MeetingAudioIngress, gate = MeetingSourceGate()
     private let makeConverter: (AVAudioFormat) -> MeetingPCMConverting?
     private var converter: MeetingPCMConverting?, format: AVAudioFormat?
