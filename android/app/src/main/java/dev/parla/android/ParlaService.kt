@@ -12,6 +12,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import java.io.File
 
@@ -87,7 +89,7 @@ class ParlaService : Service() {
         when (intent?.action) {
             // A recording note is stopped and saved by onDestroy, never discarded.
             HIDE -> { cancelSession(); stopSelf() }
-            CANCEL -> cancelSession()
+            CANCEL -> if (operation != null) cancelSession() // idle: nothing to cancel, and the last result's message stays
             STOP -> stopRecording()
             else -> {
                 if (!activate()) return START_NOT_STICKY
@@ -131,7 +133,10 @@ class ParlaService : Service() {
                     bubble?.setVisible(attach)
                 }
             }
-            scope.launch { status.collect { bubble?.render(it); updateNotification() } }
+            scope.launch { status.collect { bubble?.render(it) } }
+            // The notification shows only phase and message. Posting on every audio level makes Android drop updates,
+            // and a dropped last one leaves "Listening" up after capture has stopped.
+            scope.launch { status.map { it.phase to it.message }.distinctUntilChanged().collect { updateNotification() } }
             true
         } catch (_: Exception) {
             fail("Could not show the voice control. Open parla to check permissions, then try again.")
