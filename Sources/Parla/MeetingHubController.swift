@@ -1275,10 +1275,12 @@ extension MeetingHubController {
         guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
         let record = try d.library.load(id), data = try JSONEncoder().encode(document)
         guard record.status == .ready || record.status == .failed else { throw MeetingSession.Failure.held }
-        // Ticks go first: a failure after them leaves a tick no line has, never a saved task that lost its tick.
+        // Ticks go first, so a saved task never loses its tick; a save that is then refused takes them back,
+        // or a later line with the same words would appear done.
         let ticks = lines.filter { record.checked.contains($0.old) && !record.checked.contains($0.new) }.map(\.new)
         if !ticks.isEmpty { try d.library.update(id) { $0.checked += ticks } }
-        guard try d.library.replaceNotes(id,opened:opened,with:data) else { throw MeetingSession.Failure.held }
+        do { guard try d.library.replaceNotes(id,opened:opened,with:data) else { throw MeetingSession.Failure.held } }
+        catch { if !ticks.isEmpty { try? d.library.update(id) { $0.checked.removeAll(where:ticks.contains) } }; throw error }
         onNoteChanged?(id); return data
     }
     /// Puts `notes.previous.json` back, once (lane 06: offered until used); false when there is none. Edited notes are

@@ -557,7 +557,7 @@ extension HubNotesModelTests {
         model.reload(); await model.settled()
         XCTAssertEqual(model.hasPrevious,kept); XCTAssertEqual(model.document?.edited == true,!kept)
         XCTAssertFalse(model.canRetry); model.retry(); await model.settled()
-        let reason = "Retry is off because you edited these notes."
+        let reason = "The transcript can't be retried because you edited these notes."
         XCTAssertTrue(model.message == reason || model.banners.contains { $0.title == reason || $0.detail == reason })
         try? await r.controller.retryNote(id)
         XCTAssertEqual(try r.library.load(id).status,.ready,"Transcript retry must not be queued")
@@ -646,6 +646,17 @@ extension HubNotesModelTests {
         model.reload(); await model.settled(); model.saveEdits(); await model.settled()
         XCTAssertEqual(try document(r,id),newer); XCTAssertEqual(model.draftText(Self.decision.id),"Launch Friday if approved")
         XCTAssertEqual(model.message,"Couldn't save your edits.")
+    }
+
+    func testRefusedSaveTakesBackTheTickItCarried() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        model.toggle(Self.task); await model.settled()
+        let before = try r.library.load(id).checked
+        model.beginEditing(); model.editLine(Self.task.id,text:"Contact Jo")
+        try r.library.writeNotes(id,JSONEncoder().encode(Self.doc(title:"Newer")),keepPrevious:false)
+        model.saveEdits(); await model.settled()
+        XCTAssertEqual(model.message,"Couldn't save your edits."); XCTAssertEqual(try r.library.load(id).checked,before)
     }
 
     func testWriteFailureKeepsDraftForAnotherSave() async throws {

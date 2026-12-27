@@ -51,7 +51,7 @@ import ParlaCore
     }
     static let waitText = "Available when the current note finishes."
     static let unknownSource = "Part of this recording may be missing."
-    static let retryOff = "Retry is off because you edited these notes."
+    static let retryOff = "The transcript can't be retried because you edited these notes."
 
     let controller: MeetingHubController
     private let savedSource: () -> NotesSource, saveSource: (NotesSource) -> Void, settings: () -> Settings

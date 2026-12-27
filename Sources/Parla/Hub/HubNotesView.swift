@@ -106,7 +106,7 @@ struct HubNotesView: View {
 
     private var toolbar: some View {
         HStack(spacing:8) {
-            if let message = controller.model.message ?? notes.message {
+            if let message = (notes.draft == nil ? nil : notes.message) ?? controller.model.message ?? notes.message { // a failed save outranks older status
                 Text(message).font(.system(size:12)).foregroundStyle(Theme.muted).lineLimit(2)
             }
             Spacer(minLength:8)
