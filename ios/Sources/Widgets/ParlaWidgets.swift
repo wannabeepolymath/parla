@@ -49,7 +49,7 @@ struct ParlaLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Label("Parla", systemImage: "waveform") }
-                DynamicIslandExpandedRegion(.trailing) { Text(context.state.started, style: .timer).monospacedDigit() }
+                DynamicIslandExpandedRegion(.trailing) { context.state.timer.monospacedDigit() }
                 DynamicIslandExpandedRegion(.center) { Text(context.state.phase) }
                 DynamicIslandExpandedRegion(.bottom) {
                     // A note offers Stop only: it is never thrown away from the lock screen.
@@ -63,11 +63,15 @@ struct ParlaLiveActivity: Widget {
                     }
                 }
             } compactLeading: { Image(systemName: "waveform") }
-              compactTrailing: { Image(systemName: context.state.phase == RecordingActivity.ContentState.notePaused ? "pause.fill" : ["Listening", RecordingActivity.ContentState.noteRecording].contains(context.state.phase) ? "mic.fill" : "ellipsis") }
+              compactTrailing: { Image(systemName: [RecordingActivity.ContentState.notePaused, RecordingActivity.ContentState.noteUserPaused].contains(context.state.phase) ? "pause.fill" : ["Listening", RecordingActivity.ContentState.noteRecording].contains(context.state.phase) ? "mic.fill" : "ellipsis") }
               minimal: { Image(systemName: "waveform") }
                 .widgetURL(URL(string: "parla://home"))
         }
     }
+}
+extension RecordingActivity.ContentState {
+    /// Elapsed time, standing still while the person has paused.
+    var timer: Text { pausedAt.map { Text(timerInterval: started...max(started, $0), pauseTime: $0, countsDown: false) } ?? Text(started, style: .timer) }
 }
 /// A note on the lock screen (mobile mockup, fourth phone): state, elapsed time, and Stop.
 struct NoteActivityView: View {
@@ -80,9 +84,9 @@ struct NoteActivityView: View {
                 Image("ParlaLogo").renderingMode(.template).resizable().scaledToFit().frame(height: 15).foregroundStyle(Self.live)
                 Text(context.state.phase).font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Text(context.state.started, style: .timer).font(.system(size: 22, weight: .light)).monospacedDigit().multilineTextAlignment(.trailing)
+                context.state.timer.font(.system(size: 22, weight: .light)).monospacedDigit().multilineTextAlignment(.trailing)
             }
-            Text(paused ? "Saved so far. Recording goes on after the call." : "Saved on this iPhone as you go").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(context.state.phase == RecordingActivity.ContentState.noteUserPaused ? "Open Parla to resume." : paused ? "Saved so far. Recording goes on after the call." : "Saved on this iPhone as you go").font(.system(size: 12)).foregroundStyle(.secondary)
             Button(intent: StopRecordingIntent(session: context.attributes.sessionID, generation: context.attributes.generation)) {
                 Text("Stop").font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity)
             }.buttonStyle(.borderedProminent).tint(Self.live).foregroundStyle(.black).accessibilityLabel("Stop and save")

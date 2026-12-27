@@ -364,7 +364,7 @@ struct NoteShare: Transferable, Sendable {
     }
 }
 
-/// While a note records: dark, the time, live level, the last two lines heard, and Stop.
+/// While a note records: dark, the time, live level, the last two lines heard, Pause or Resume, and Stop.
 struct NoteRecordingView: View {
     @ObservedObject var notes: NoteRecorder
     @ObservedObject var processor: NoteProcessor
@@ -372,29 +372,40 @@ struct NoteRecordingView: View {
     private static let grey = Color(red: 0.651, green: 0.651, blue: 0.635)
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { context in
+            let now = notes.pausedAt ?? context.date, userPaused = notes.pausedAt != nil, tint = userPaused ? NoteDetailView.warn : NotesHomeView.live
             VStack(spacing: 0) {
                 HStack(spacing: 7) {
-                    Circle().fill(NotesHomeView.live).frame(width: 8, height: 8)
-                    Text(notes.paused ? NoteRecorder.pausedByCall : "Recording")
-                }.font(.system(size: 13.5, weight: .semibold)).foregroundStyle(NotesHomeView.live)
-                Text(Duration.seconds(context.date.timeIntervalSince(notes.started ?? context.date)), format: .time(pattern: .minuteSecond))
+                    Circle().fill(tint).frame(width: 8, height: 8)
+                    Text(userPaused ? "Paused" : notes.paused ? NoteRecorder.pausedByCall : "Recording")
+                }.font(.system(size: 13.5, weight: .semibold)).foregroundStyle(tint)
+                Text(Duration.seconds(now.timeIntervalSince(notes.started ?? now)), format: .time(pattern: .minuteSecond))
                     .font(.system(size: 62, weight: .ultraLight)).monospacedDigit().padding(.top, 8)
                 Text(input).font(.system(size: 12.5)).foregroundStyle(Self.grey)
-                bars(at: context.date).frame(height: 74).padding(.vertical, 24).accessibilityHidden(true)
+                bars(at: now).frame(height: 74).padding(.vertical, 24).accessibilityHidden(true)
                 heard.frame(maxWidth: .infinity, alignment: .leading)
                 Spacer()
-                if let notice = notes.notice, !notes.paused {
+                if let notice = notes.notice, notice != NoteRecorder.pausedByCall { // the label already says that one
                     Text(notice).font(.system(size: 12.5)).foregroundStyle(Self.grey).multilineTextAlignment(.center).padding(.bottom, 10)
                 }
-                Label { Text("Saved on this iPhone as you speak") } icon: { Image(systemName: "checkmark").foregroundStyle(Color(red: 0.435, green: 0.812, blue: 0.561)) }
+                Label { Text(userPaused ? "Saved so far. The microphone is off." : "Saved on this iPhone as you speak") } icon: { Image(systemName: "checkmark").foregroundStyle(Color(red: 0.435, green: 0.812, blue: 0.561)) }
                     .font(.system(size: 12.5)).foregroundStyle(Self.grey)
-                Button { notes.stop() } label: {
-                    Image(systemName: "stop.fill").font(.system(size: 24)).foregroundStyle(Color.ink)
-                        .frame(width: 74, height: 74).background(NotesHomeView.live, in: Circle())
-                }.buttonStyle(.plain).padding(.top, 18).accessibilityLabel("Stop and save")
-                Text("Stop").font(.system(size: 11.5)).padding(.top, 7)
+                HStack(spacing: 44) {
+                    // One button for both, so VoiceOver stays on it when it changes.
+                    control(notes.paused ? "Resume" : "Pause", icon: notes.paused ? "mic.fill" : "pause.fill", color: .white,
+                            label: notes.paused ? "Resume recording" : "Pause recording") { notes.paused ? notes.resume() : notes.pause() }
+                    control("Stop", icon: "stop.fill", color: NotesHomeView.live, label: "Stop and save") { notes.stop() }
+                }.padding(.top, 18)
             }.padding(EdgeInsets(top: 22, leading: 22, bottom: 34, trailing: 22))
         }.foregroundStyle(.white).background(Color.ink.ignoresSafeArea())
+    }
+    private func control(_ title: String, icon: String, color: Color, label: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 7) {
+            Button(action: action) {
+                Image(systemName: icon).font(.system(size: 24)).foregroundStyle(Color.ink)
+                    .frame(width: 74, height: 74).background(color, in: Circle())
+            }.buttonStyle(.plain).accessibilityLabel(label)
+            Text(title).font(.system(size: 11.5)).accessibilityHidden(true)
+        }
     }
     /// Level bars that breathe out of step; flat while paused.
     func bars(at date: Date) -> some View {

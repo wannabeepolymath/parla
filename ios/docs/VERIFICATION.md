@@ -135,6 +135,9 @@ Run by: ______  Date: ______  Device and iOS: ______  Build: ______  Engine and 
 | 5 | The app is force-quit mid-recording, then reopened. | The note is listed with "Recording stopped when the app was closed."; sealed audio is kept and transcribed. | |
 | 6 | Storage nearly full at start. | Start is refused under 200 MB free, with the message; or stops and saves when space runs out. | |
 | 7 | Stop from the lock screen. | The Live Activity's Stop saves the note; notes follow. | |
+| 8 | Pause, then lock for 1, 10 and 60 minutes, then Resume. | The orange microphone indicator goes off on Pause; other audio does not start; the lock screen shows "Paused" and a still time; the first words after Resume are not clipped. | |
+| 9 | While paused: take a call, tap Resume during it, then after it; remove AirPods. | The microphone stays off throughout; Resume is refused with the call message during the call and works afterwards. | |
+| 10 | VoiceOver on the recording screen. | Reads the state, "Pause recording" or "Resume recording", and "Stop and save". | |
 
 ## Not verified
 

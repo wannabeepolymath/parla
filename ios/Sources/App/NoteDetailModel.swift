@@ -128,7 +128,12 @@ import ParlaCore
     var waiting: Bool { record.map { [.recording, .saved, .transcribing, .writing].contains($0.status) } ?? false }
     var starts: [Int: Int64] { Dictionary((transcript?.lines ?? []).map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first }) }
     /// Pause labels keyed by the id of the following transcript line.
-    var pausesBeforeLine: [Int: [String]] { [:] }
+    var pausesBeforeLine: [Int: [String]] {
+        (capture?.gaps ?? []).reduce(into: [:]) { rows, gap in
+            guard let ms = gap.pausedMs, let line = transcript?.lines.first(where: { $0.start >= gap.startMs }) else { return }
+            rows[line.id, default: []].append("Paused for \(NoteExport.length(max(1_000, ms)))")
+        }
+    }
     var sections: [(id: String, heading: String?, items: [NoteDocument.Item])] { NoteExport.visibleSections(document, starts: starts) }
     func sectionType(_ id: String) -> String { NoteKind.named(document?.kind ?? "")?.sections.first { $0.id == id }?.type ?? "point" }
 
