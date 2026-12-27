@@ -165,4 +165,83 @@ class InsertionPolicyTest {
         assertEquals("www.example.com", at("example.com", "www.", inputType = 0x11))           // URI
         assertEquals("www. example.com", at("example.com", "www."))                            // prose keeps the F2 space
     }
+
+    private val unknown = editor.copy(inputType = 0)
+    private val inferred = editor.copy(inputTypeFromIme = true)
+    private fun resolve(ime: Int?, node: EditorSnapshot = unknown, pkg: String? = node.packageName) =
+        InsertionPolicy.resolveInputType(node, pkg, ime)
+
+    private fun assertDictationOnly(type: Int) {
+        val field = resolve(type)
+        assertEquals(inferred.copy(inputType = type), field)
+        assertTrue(InsertionPolicy.allows(field, resolve(type), true, true))
+        assertTrue(InsertionPolicy.privateEditor(field, field.packageName, type, 0))
+        assertFalse(field.canChangeSelection)
+    }
+
+    @Test fun plainTextFromIme() = assertDictationOnly(1)
+    @Test fun multilineTextWithFlagsFromIme() = assertDictationOnly(0x2c001)
+    @Test fun contactsCompany() = assertDictationOnly(0xa001)
+    @Test fun snippetVoiceShortcut() = assertDictationOnly(0x8001)
+    @Test fun snippetExpansionAndHistoryLimit() = assertDictationOnly(0x28001)
+    @Test fun webTextBoxFromIme() = assertDictationOnly(0xa1)
+
+    @Test fun inferredEmailKeepsTheAddressTogether() {
+        val field = resolve(0x21).withTextAndSelection("surname@example.com", 0, 0)
+        assertEquals("name.", InsertionPolicy.separated(field, "name."))
+        assertDictationOnly(0x21)
+    }
+
+    @Test fun inferredUriKeepsTheAddressTogether() {
+        val field = resolve(0x11).withTextAndSelection("example.com", 0, 0)
+        assertEquals("www.", InsertionPolicy.separated(field, "www."))
+        assertDictationOnly(0x11)
+    }
+
+    @Test fun emptyInferredFieldWithUnknownCursor() {
+        val empty = resolve(1).withTextAndSelection("", -1, -1)
+        assertEquals("First words", InsertionPolicy.replacement(empty, "First words"))
+        assertTrue(InsertionPolicy.privateEditor(empty, empty.packageName, 1, 0))
+        assertFalse(empty.canChangeSelection)
+    }
+
+    @Test fun matchingImeStillRequiresPrivacy() = assertTrue(InsertionPolicy.privateEditor(inferred, editor.packageName, 1, 0))
+    @Test fun inferredSelectionBlocksCommandAndPreset() = assertFalse(inferred.canChangeSelection)
+
+    @Test fun changingTypeSourceInvalidatesTheAnchorAndCorrectionWatch() {
+        assertFalse(InsertionPolicy.sameIdentity(editor, inferred))
+        assertFalse(InsertionPolicy.sameIdentity(inferred, editor))
+    }
+
+    @Test fun missingMismatchedOrUnsafeImeCannotSupplyAType() {
+        val unsafe = listOf(0, 0x81, 0x91, 0xe1, 0x12, 2, 3, 4, 0x2060).map { resolve(it) }
+        for (field in unsafe + listOf(resolve(null, pkg = null), resolve(null), resolve(1, pkg = "other.app"))) {
+            assertEquals(0, field.inputType)
+            assertFalse(InsertionPolicy.safe(field))
+        }
+    }
+
+    @Test fun nodeFlagsProtectMaskedKeysEvenWithTheVoiceShortcutType() {
+        for (field in listOf(resolve(0x8001, unknown.copy(password = true)), resolve(0x8001, unknown.copy(dataSensitive = true)))) {
+            assertTrue(InsertionPolicy.sensitive(field))
+            assertFalse(InsertionPolicy.safe(field))
+        }
+    }
+
+    @Test fun nonzeroUnsafeNodeTypesStayRefused() {
+        for (type in listOf(2, 3, 4, 0x81, 0x2060)) assertFalse(InsertionPolicy.safe(resolve(1, editor.copy(inputType = type))))
+        assertFalse(InsertionPolicy.safe(resolve(0x2060, editor.copy(inputType = 0x2060)))) // Contacts First name
+    }
+
+    @Test fun missingOrPasswordImeBeforeWriteInvalidatesAnInferredCapture() {
+        assertTrue(InsertionPolicy.allows(inferred, inferred.copy(), true, true))
+        for (current in listOf(resolve(null, pkg = null), resolve(0x81)))
+            assertFalse(InsertionPolicy.allows(inferred, current, true, true))
+    }
+
+    @Test fun ordinaryTextStillAllowsSelectionChangesAndNormalHistory() {
+        for (type in listOf(1, 0x21)) assertEquals(editor, resolve(type, editor))
+        assertTrue(editor.canChangeSelection)
+        assertFalse(InsertionPolicy.privateEditor(editor, editor.packageName, 1, 0))
+    }
 }
