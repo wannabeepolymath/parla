@@ -20,11 +20,12 @@ enum CloudWAV {
 /// `/audio/transcriptions` endpoint and falls back to the local client on any failure except abort.
 public final class CloudRecognition: RecognitionClient {
     public enum Fallback: Equatable {
-        case unavailable, keyRejected
+        case unavailable, keyRejected, passwordField
         public var message: String {
             switch self {
             case .unavailable: return "Cloud unavailable — used the local model"
             case .keyRejected: return "Cloud key rejected — used the local model"
+            case .passwordField: return "Cloud skipped for secure input — used the local model"
             }
         }
         #if os(macOS) // HUDState lives in DictationSession, which iOS does not compile.
@@ -42,11 +43,14 @@ public final class CloudRecognition: RecognitionClient {
     let baseURL: String, model: String
     let apiKey: () -> String?
     let http: HTTPPosting
+    let mayUpload: () async -> Bool
     let local: () async throws -> RecognitionClient
 
     public init(baseURL: String, model: String, apiKey: @escaping () -> String?, http: HTTPPosting = URLSessionPoster(),
+                mayUpload: @escaping () async -> Bool = { true },
                 local: @escaping () async throws -> RecognitionClient) {
         self.baseURL = baseURL; self.model = model; self.apiKey = apiKey; self.http = http; self.local = local
+        self.mayUpload = mayUpload
     }
 
     private enum Upload: Error { case canceled, failed(Fallback) }

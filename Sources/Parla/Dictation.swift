@@ -724,11 +724,9 @@ extension AppDelegate {
         guard !s.operation.shouldAbort else { return }
         s.operation.advance(.cleaning)
         let usage = TransformUsage()
-        guard let result = await DictationProcessing.transform(operation: s.operation, request: {
-            try await s.transform(instruction: instruction) {
-                guard !s.operation.shouldAbort else { throw CancellationError() }
-                return try makeCleanupClient(settings: $0, env: ProcessInfo.processInfo.environment, credentials: self.store.credentials, usage: usage.record)
-            }
+        guard let result = await DictationCleanupOutput.selectionTransform(session: s, instruction: instruction, makeClient: {
+            guard !s.operation.shouldAbort else { throw CancellationError() }
+            return try makeCleanupClient(settings: $0, env: ProcessInfo.processInfo.environment, credentials: self.store.credentials, usage: usage.record)
         }) else { return }
         // An optional idle shortcut can finish while its modifiers are still
         // held. Wait without blocking main; timeout parks rather than typing a
@@ -1072,8 +1070,17 @@ final class CorrectionWatcher {
 /// The production ordinary output seam, also exercised with explicit fake bottoms.
 /// All other origins keep the single-provider primitive and Pipeline semantics.
 enum DictationCleanupOutput {
+    static func selectionTransform(session: DictationSession.Session, instruction: String,
+        secure: @MainActor () -> Bool = { false },
+        makeClient: (Settings) throws -> CleanupProviding) async -> (text: String, failure: String?)? {
+        await DictationProcessing.transform(operation: session.operation) {
+            try await session.transform(instruction: instruction, makeClient: makeClient)
+        }
+    }
+
     static func clean(session: DictationSession.Session, landed: DictationSession.Landed,
         store: SettingsStore, environment: [String: String],
+        secure: @MainActor () -> Bool = { false }, fallback: CloudRecognition.Fallback? = nil,
         primaryHTTP: HTTPPosting = URLSessionPoster(),
         primaryDriver: @escaping HistoryRetryHTTP.Driver = HistoryRetryURLSession.init,
         backupDriver: @escaping HistoryRetryHTTP.Driver = HistoryRetryURLSession.init,
