@@ -82,7 +82,8 @@ AppDelegate's existing `processTask` chain, retains the same RecognitionHandle
 through use, loads through the existing audio loader and uses final-recognition
 minimum-audio semantics. Nonviable, silent and short audio never load a model.
 An unavailable requested model gives an error with no implicit download or
-wrong-model fallback. Current settings and file viability are checked again
+wrong-model fallback. The second on-device attempt of an ordinary dictation does
+not apply here; when both of its engines fail, the recording is kept for this page. Current settings and file viability are checked again
 after queue wait and before use. There is no insertion/selection access, cleanup
 provider, cloud request or shared-model reentrancy.
 

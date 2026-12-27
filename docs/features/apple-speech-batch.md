@@ -18,4 +18,20 @@ Recognition has a 60-second monotonic logical acceptance limit and Prepare a 180
 
 Apple admission/drain participates in actual quit and restart independently of catalog Whisper Safe Start (B53) and local cleanup (B22). Restart rejection/failure releases only restart reservations, preserving independent quit intent. A canceled quit reopens Apple admission only for deliberate new work. Safe Start remains saved and applies only to its catalog Whisper construction/explicit warmup contract.
 
+## When the chosen engine fails
+
+If the chosen on-device engine can't start, or its final pass fails without any text, an ordinary dictation makes one attempt with one other on-device engine:
+
+| Chosen | Second engine |
+|---|---|
+| Apple Speech | The saved Whisper model |
+| Parakeet | The saved Whisper model |
+| Whisper | Apple Speech, only for a fixed language that is already set up |
+
+The second engine uses the same recording, words and language. With **Auto-detect**, Apple Speech listens in US English, so Whisper is asked for English. If the second engine can't use the language, there is no second attempt. Parla never installs or reserves a language for it, and never sends the recording to Cloud.
+
+After delivery the pill says, for example, **Apple Speech didn't work — used Whisper**. History names the model that wrote the text. Diagnostics keep the chosen engine and add `fallbackEngine`. If both engines fail, Parla shows the first engine's error and keeps the recording.
+
+After a failed pass, the second attempt starts only if less than 30 seconds have passed since Parla began processing the recording. Text that arrives 90 seconds or more after that point is refused. If the chosen engine never started, there is no limit. Silence, very short audio, an empty result, a discard, a quit and password fields never cause a second attempt. Commands, Shortcuts, Undo Canceled Capture, notes, file import, templates and manual retry use only the chosen engine.
+
 No Speech authorization prompt, entitlement, usage key, packaging resource, deployment or dependency change is introduced. Existing microphone permission remains. Native Speech/audio, real assets, device eligibility, offline behavior, download retries, cancellation latency, format/priming behavior, human quality and performance, old-OS/Intel launch/link/weak-import and old-SDK/compiler packaging remain unqualified. B23/B31 remain PARTIAL; the source-reviewed count stays 22. This work makes no quality, performance, completion or default-engine recommendation.

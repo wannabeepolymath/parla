@@ -23,6 +23,8 @@ With a compatible local model, if the cloud can’t answer (network error, timeo
 - **Cloud unavailable — used the local model**
 - **Cloud key rejected — used the local model** (no key saved, or the server answered 401 or 403)
 
+On-device engines have their own second attempt, which never uses Cloud: see "When the chosen engine fails" in apple-speech-batch.md.
+
 A canceled dictation is never uploaded or sent to the fallback. File import and templates always need a local engine.
 
 ## Privacy
