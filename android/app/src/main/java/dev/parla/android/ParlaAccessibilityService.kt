@@ -187,6 +187,16 @@ class ParlaAccessibilityService : AccessibilityService() {
         }.onFailure { log.failure(it) }.getOrNull()
     }
 
+    /**
+     * Whether the captured field was turned into a password field while the person spoke; an empty one can do that without
+     * any event. A field that is gone is not: its lease already decides what happens to the speech.
+     */
+    fun turnedSensitive(anchor: EditorAnchor): Boolean = runCatching {
+        val node = anchor.node
+        node.refresh() && InsertionPolicy.turnedSensitive(node.inputType, node.isPassword,
+            Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
+    }.getOrDefault(false)
+
     /** [learn]: the dictionary for a short correction watch (never for private editors or nearby-text results). */
     suspend fun insert(anchor: EditorAnchor?, text: String, authorizeWrite: () -> Boolean = { true },
                        learn: List<String>? = null): String = withContext(Dispatchers.Main.immediate) {

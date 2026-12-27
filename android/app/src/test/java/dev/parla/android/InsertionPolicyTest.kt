@@ -239,6 +239,15 @@ class InsertionPolicyTest {
             assertFalse(InsertionPolicy.allows(inferred, current, true, true))
     }
 
+    @Test fun fieldThatBecomesAPasswordDuringSpeechIsRecognizedAndAnUnchangedOneIsNot() {
+        for (type in listOf(0, 1, 0x21, 0xa1, 0x28001)) {
+            assertFalse(InsertionPolicy.turnedSensitive(type, password = false, dataSensitive = false))
+            assertTrue(InsertionPolicy.turnedSensitive(type, password = true, dataSensitive = false))
+            assertTrue(InsertionPolicy.turnedSensitive(type, password = false, dataSensitive = true))
+        }
+        for (type in listOf(0x81, 0x91, 0xe1, 0x12)) assertTrue(InsertionPolicy.turnedSensitive(type, password = false, dataSensitive = false))
+    }
+
     @Test fun ordinaryTextStillAllowsSelectionChangesAndNormalHistory() {
         for (type in listOf(1, 0x21)) assertEquals(editor, resolve(type, editor))
         assertTrue(editor.canChangeSelection)

@@ -49,6 +49,10 @@ object InsertionPolicy {
     fun sensitiveType(inputType: Int): Boolean = inputType and 0x0f != 1 || inputType and 0x0ff0 in setOf(0x80, 0x90, 0xe0)
     fun sensitive(editor: EditorSnapshot): Boolean = editor.password || editor.dataSensitive || sensitiveType(editor.inputType)
 
+    /** Whether an accepted field now says it is a password or sensitive. No type (0) says nothing. */
+    fun turnedSensitive(inputType: Int, password: Boolean, dataSensitive: Boolean): Boolean =
+        password || dataSensitive || inputType != 0 && sensitiveType(inputType)
+
     fun safe(editor: EditorSnapshot): Boolean = editor.packageName.isNotBlank() &&
         editor.windowId >= 0 && editor.editable && editor.enabled && editor.focused &&
         editor.visible && !sensitive(editor) && editor.text.length <= MAX_EDITOR_CHARS &&

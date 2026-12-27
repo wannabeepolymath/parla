@@ -344,6 +344,12 @@ class ParlaService : Service() {
                     }
                 }
                 ensureActive()
+                // Checked before anything is kept, recognized or sent to a provider.
+                if (owner.turnedSensitive(anchor)) {
+                    cancelSession()
+                    fail("This field now hides what you type, so parla threw the recording away. Nothing was kept or sent.")
+                }
+                ensureActive()
                 // A spoken command is an instruction, not dictation: its audio is never kept for recovery.
                 recovery.prepare(file,anchor.privateEditor || command) { op.revoked }
                 ensureActive()
