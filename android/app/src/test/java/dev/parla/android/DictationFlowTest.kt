@@ -2,6 +2,8 @@ package dev.parla.android
 
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -74,5 +76,126 @@ class DictationFlowTest {
                 save = { _,_ -> calls.set(true); true },deliver = { _,_ -> calls.set(true); "bad" },stage = { _,_ -> })
         }.exceptionOrNull()
         assertTrue(error is CancellationException); assertFalse(calls.get()); assertNull(op.prepared)
+    }
+
+    private val lostNote = "Not inserted: the text field changed. Text kept in parla."
+
+    private suspend fun checkFieldLoss(
+        settings: Settings = Settings(outputMode = "raw"), expected: String = "meet me at noon", saveFails: Boolean = false,
+    ) {
+        val op = PendingOperation()
+        val lease = InsertionLease {}
+        val attempts = mutableListOf<HistoryEntry>()
+        var checks = 0
+        var deliveries = 0
+        var status: String? = null
+        try {
+            val result = DictationFlow().run(op, LocalData(settings), AppCategory.unknown, false, 1000,
+                transcribe = { lease.invalidate(); "meet me at noon" }, key = { "" },
+                save = { row, update ->
+                    assertEquals(attempts.isNotEmpty(), update)
+                    attempts += row
+                    !saveFails
+                },
+                deliver = { _, authorize -> deliveries++; assertTrue(authorize()); DictationFlow.INSERTED },
+                stage = { stage, message -> if (stage == PendingOperation.Stage.finished) status = message },
+                fieldLost = { checks++; assertTrue("save before checking the field", attempts.isNotEmpty()); !lease.valid })
+            val kept = if (saveFails) PendingHistory.value.value.single { it.id == result.id } else attempts.last()
+            assertEquals(result.id, attempts.first().id)
+            assertEquals("meet me at noon", kept.raw)
+            assertEquals(expected, kept.text)
+            if (saveFails) assertEquals(lostNote, kept.note)
+            assertEquals("deliver calls after field loss", 0, deliveries)
+            assertFalse(op.writeIssued)
+            assertEquals(1, checks)
+            if (!saveFails) {
+                assertEquals(lostNote, result.note)
+                assertEquals(result, kept)
+                assertEquals(lostNote, status)
+            }
+        } finally {
+            attempts.firstOrNull()?.let { PendingHistory.discard(it.id) }
+            RecoveryVault.clear()
+        }
+    }
+
+    @Test fun fieldLostDuringTranscriptionSavesWithoutDelivery() = runBlocking {
+        checkFieldLoss()
+    }
+
+    @Test fun fieldLostWithCleanupSavesCleanedTextWithoutDelivery() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"choices":[{"finish_reason":"stop","message":{"content":"Meet me at noon."}}]}"""))
+            checkFieldLoss(compatible(server.url("/v1").toString()), expected = "Meet me at noon.")
+        }
+    }
+
+    @Test fun fieldLostWithFailedSaveKeepsTheOutcomeForRetry() = runBlocking {
+        checkFieldLoss(saveFails = true)
+    }
+
+    @Test fun validFieldInsertsOnceAndReportsSuccess() = runBlocking {
+        val op = PendingOperation()
+        val lease = InsertionLease { fail("our write must not cancel the session") }
+        var writes = 0
+        var status: String? = null
+        try {
+            val result = DictationFlow().run(op, LocalData(Settings(outputMode = "raw")), AppCategory.unknown, false, 1000,
+                transcribe = { "meet me at noon" }, key = { error("raw mode needs no key") }, save = { _, _ -> true },
+                deliver = { text, authorize ->
+                    assertTrue(lease.consume()); assertTrue(authorize())
+                    assertEquals("meet me at noon", text); writes++
+                    DictationFlow.INSERTED
+                },
+                stage = { stage, message -> if (stage == PendingOperation.Stage.finished) status = message },
+                fieldLost = { !lease.valid })
+            assertEquals(1, writes)
+            assertEquals("Text inserted.", result.note)
+            assertEquals("Text inserted.", status)
+        } finally { RecoveryVault.clear() }
+    }
+
+    @Test fun fieldLossWithHistoryOffNeverSavesOrQueuesARetry() = runBlocking {
+        val op = PendingOperation()
+        try {
+            val result = DictationFlow().run(op, LocalData(Settings(outputMode = "raw", noHistory = true)), AppCategory.unknown, false, 1000,
+                transcribe = { "meet me at noon" }, key = { error("raw mode needs no key") },
+                save = { _, _ -> error("history is off") }, deliver = { _, _ -> "Field unavailable" },
+                stage = { _, _ -> }, fieldLost = { true })
+            assertFalse(PendingHistory.value.value.any { it.id == result.id })
+        } finally {
+            op.prepared?.let { PendingHistory.discard(it.id) }
+            RecoveryVault.clear()
+        }
+    }
+
+    @Test fun cancelDuringRecordingBlocksEvenALateStartOfTranscription() = runBlocking {
+        val op = PendingOperation()
+        op.advance(PendingOperation.Stage.recording)
+        op.revoke()
+        val error = runCatching {
+            DictationFlow().run(op, LocalData(), AppCategory.unknown, false, 1000,
+                transcribe = { error("recording was canceled") }, key = { error("no cleanup") },
+                save = { _, _ -> error("no history") }, deliver = { _, _ -> error("no delivery") }, stage = { _, _ -> })
+        }.exceptionOrNull()
+        assertTrue(error is CancellationException)
+        assertNull(op.prepared)
+    }
+
+    @Test fun cancelAfterFieldLossDuringTranscriptionSavesNothing() = runBlocking {
+        val op = PendingOperation()
+        val lease = InsertionLease {}
+        val work = launch(start = CoroutineStart.UNDISPATCHED) {
+            DictationFlow().run(op, LocalData(), AppCategory.unknown, false, 1000,
+                transcribe = { lease.invalidate(); awaitCancellation() }, key = { error("no cleanup") },
+                save = { _, _ -> error("no history") }, deliver = { _, _ -> error("no delivery") },
+                stage = { _, _ -> }, fieldLost = { !lease.valid })
+        }
+        assertFalse(lease.valid)
+        assertEquals(PendingOperation.Stage.recognizing, op.stage)
+        op.revoke()
+        work.cancelAndJoin()
+        assertTrue(work.isCancelled)
+        assertNull(op.prepared)
     }
 }
