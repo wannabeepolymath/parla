@@ -196,7 +196,8 @@ class ParlaAccessibilityService : AccessibilityService() {
                 log.reject("emptyText")
                 return@withLock "No text to insert. Try dictating again."
             }
-            try {
+            var route = ""
+            try { writeOnce(refresh = {
                 log.consent = hasConsent()
                 if (log.consent != true) {
                     log.reject("consent")
@@ -208,9 +209,10 @@ class ParlaAccessibilityService : AccessibilityService() {
                     return@withLock recovery(text, "The text field changed or is no longer available.")
                 }
                 // Refresh only the captured node; never fetch another field to validate it.
-                val current = anchor.node
                 val editor = refreshEditor(anchor, log)
                     ?: return@withLock recovery(text, "The text field changed or is no longer available.")
+                anchor to editor
+            }, validate = { (anchor, editor) ->
                 if (!InsertionPolicy.allows(anchor.snapshot, editor, true, anchor.valid)) {
                     log.reject("editorChanged", "safe=${InsertionPolicy.safe(editor)} valid=${anchor.valid} " +
                         "textSame=${anchor.snapshot.text == editor.text} selectionSame=${anchor.snapshot.selectionStart == editor.selectionStart && anchor.snapshot.selectionEnd == editor.selectionEnd}")
@@ -221,31 +223,45 @@ class ParlaAccessibilityService : AccessibilityService() {
                     log.reject("replacement", "dictatedLength=${spaced.length} maxTextLength=${editor.maxTextLength}")
                     return@withLock recovery(text, "This field cannot accept dictation safely.")
                 }
+                InsertionText(spaced, expected)
+            }, consume = { (anchor) ->
                 // A second use of an anchor is never permitted, including after a failed verification.
                 if (!anchor.lease.consume()) {
                     log.reject("leaseConsumed")
                     return@withLock recovery(text, "The text field changed.")
                 }
+            }, eligible = { (anchor, editor) ->
                 val ime = inputMethod
                 val connection = ime?.currentInputConnection
                 val imeEditor = ime?.currentInputEditorInfo
                 val canCommit = connection != null && ime.currentInputStarted &&
                     imeEditor?.packageName == editor.packageName &&
                     imeEditor.inputType == editor.inputType && inputGeneration == anchor.inputGeneration
-                // Metadata only: which write path runs and why (no text).
-                Log.d("ParlaCapture", "insert method=${if (canCommit) "commit" else "setText"} connection=${connection != null} " +
+                // Metadata only: why a write path was chosen (no text).
+                route = "connection=${connection != null} " +
                     "started=${ime?.currentInputStarted} packageSame=${imeEditor?.packageName == editor.packageName} " +
-                    "inputTypeSame=${imeEditor?.inputType == editor.inputType} generation=$inputGeneration/${anchor.inputGeneration}")
+                    "inputTypeSame=${imeEditor?.inputType == editor.inputType} generation=$inputGeneration/${anchor.inputGeneration}"
+                connection.takeIf { canCommit }
+            }, probe = { connection ->
+                // Android drops commitText silently on a stale session; a null read reveals it. The text itself is never kept.
+                withContext(Dispatchers.IO) { connection.getSurroundingText(0, 0, 0) != null }
+                    .also { route = "live=$it $route" }
+            }, authorize = {
                 val authorized = authorizeWrite()
                 log.consent = hasConsent()
                 if (!authorized || log.consent != true) {
                     log.reject("writeCanceled", "authorized=$authorized")
                     return@withLock recovery(text, "Canceled before inserting text.")
                 }
-                if (canCommit) {
+            },
+                commit = { connection, spaced ->
+                    Log.d("ParlaCapture", "insert method=commit $route")
                     // This API has no success return. Once invoked, never perform a second write.
                     connection.commitText(spaced, 1, null)
-                } else {
+                },
+                setText = { (anchor), expected ->
+                    Log.d("ParlaCapture", "insert method=setText $route")
+                    val current = anchor.node
                     val args = Bundle().apply {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected)
                     }
@@ -253,9 +269,11 @@ class ParlaAccessibilityService : AccessibilityService() {
                         log.reject("setText", "accepted=false")
                         return@withLock recovery(text, "The app did not accept the text.")
                     }
-                }
-                if (verify(anchor, expected)) {
-                    if (!canCommit && hasConsent()) {
+                },
+            ) { (anchor, editor), (spaced, expected), committed ->
+                val current = anchor.node
+                if (verify(anchor, expected, committed)) {
+                    if (!committed && hasConsent()) {
                         val cursor = minOf(editor.selectionStart, editor.selectionEnd) + spaced.length
                         val selected = current.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
                             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
@@ -266,7 +284,7 @@ class ParlaAccessibilityService : AccessibilityService() {
                     if (learn != null && !anchor.privateEditor) watchCorrection(anchor, spaced, learn)
                     DictationFlow.INSERTED
                 } else recovery(text, "Text insertion is unconfirmed. Check the field before pasting.")
-            } catch (cancelled: CancellationException) {
+            } } catch (cancelled: CancellationException) {
                 log.failure(cancelled)
                 throw cancelled
             } catch (error: Exception) {
@@ -321,11 +339,12 @@ class ParlaAccessibilityService : AccessibilityService() {
         watch = null; handler.removeCallbacks(evaluate); handler.removeCallbacks(giveUp)
     }
 
-    private suspend fun verify(anchor: EditorAnchor, expected: String): Boolean {
+    private suspend fun verify(anchor: EditorAnchor, expected: String, committed: Boolean): Boolean {
         val log = CaptureLog("verify")
         repeat(5) { attempt ->
             delay(50)
-            val editor = refreshEditor(anchor, log) ?: return false
+            // Our own set-text may restart input and bump its generation; node identity and window are still checked.
+            val editor = (if (committed) refreshEditor(anchor, log) else refreshNode(anchor.node, anchor.snapshot, log)) ?: return false
             if (!InsertionPolicy.safe(editor)) { log.reject("unsafe"); return false }
             if (editor.text == expected) { Log.d("ParlaCapture", "verify accepted=true attempts=${attempt + 1}"); return true }
         }
