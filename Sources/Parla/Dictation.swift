@@ -625,9 +625,11 @@ extension AppDelegate {
             return (outputSession, landed, delivery.1, fallback)
 
         }, clean: { (context: (DictationSession.Session, DictationSession.Landed, Inserter.Destination?, CloudRecognition.Fallback?)) in
-            let (outputSession, landed, _, _) = context
+            let (outputSession, landed, _, fallback) = context
             return await DictationCleanupOutput.clean(session: outputSession, landed: landed,
                 store: self.store, environment: ProcessInfo.processInfo.environment,
+                secure: { s.delivery == .resultOnly ? Self.automationSecureEvidence() : Inserter.focusTarget() == .secure },
+                fallback: fallback,
                 run: failoverRun, usage: cleanupUsage.record)
         }, completed: { context, text, failure in
             let (outputSession, landed, destination, fallback) = context
@@ -724,7 +726,7 @@ extension AppDelegate {
         guard !s.operation.shouldAbort else { return }
         s.operation.advance(.cleaning)
         let usage = TransformUsage()
-        guard let result = await DictationCleanupOutput.selectionTransform(session: s, instruction: instruction, makeClient: {
+        guard let result = await DictationCleanupOutput.selectionTransform(session: s, instruction: instruction, secure: { Inserter.focusTarget() == .secure }, makeClient: {
             guard !s.operation.shouldAbort else { throw CancellationError() }
             return try makeCleanupClient(settings: $0, env: ProcessInfo.processInfo.environment, credentials: self.store.credentials, usage: usage.record)
         }) else { return }
@@ -1070,11 +1072,17 @@ final class CorrectionWatcher {
 /// The production ordinary output seam, also exercised with explicit fake bottoms.
 /// All other origins keep the single-provider primitive and Pipeline semantics.
 enum DictationCleanupOutput {
+    private static let withheld = CleanupError(description: "online cleanup withheld: secure input", userMessage: "cleanup skipped for secure input")
+
     static func selectionTransform(session: DictationSession.Session, instruction: String,
         secure: @MainActor () -> Bool = { false },
         makeClient: (Settings) throws -> CleanupProviding) async -> (text: String, failure: String?)? {
         await DictationProcessing.transform(operation: session.operation) {
-            try await session.transform(instruction: instruction, makeClient: makeClient)
+            if !session.effectiveSettings.usesAppleIntelligence, await secure() {
+                session.operation.diagnostics?.providerRefusal(withheld)
+                throw withheld
+            }
+            return try await session.transform(instruction: instruction, makeClient: makeClient)
         }
     }
 
@@ -1093,6 +1101,19 @@ enum DictationCleanupOutput {
         disarmLearning: @escaping @MainActor () -> Void = { CorrectionWatcher.shared.disarm() },
         contextLog: @escaping (String) -> Void = { NSLog("%@", $0) }) async -> (text: String, failure: String?) {
         let settings = session.effectiveSettings
+        // Raw, cleanup-off, on-device and whole-snippet output send nothing, so they skip the probe.
+        let online = settings.outputMode != .raw && settings.cleanupEnabled && !settings.usesAppleIntelligence
+            && (settings.outputMode == .selectedPreset || Pipeline.snippetExpansion(transcript: landed.raw, snippets: settings.snippets) == nil)
+        if online {
+            // A withheld upload means these words were spoken around a password field: keep them local even if focus moved on.
+            var secured = fallback == .passwordField
+            if !secured { secured = await secure() }
+            if secured {
+                session.operation.diagnostics?.providerSettings(settings)
+                session.operation.diagnostics?.providerRefusal(withheld)
+                return (LocalVocabulary.finalize(landed.raw, settings: settings), withheld.userMessage)
+            }
+        }
         let ordinaryUsage: CleanupUsageSink = { model, input, output in
             if !session.surroundingTextRun.participated { primitiveUsage(model, input, output) }
         }

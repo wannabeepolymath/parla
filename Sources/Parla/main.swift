@@ -359,7 +359,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let self else { return false }
         let settings = self.store.load()
         return self.store.lastError == nil && self.nativePreparation.core.matchesSavedPermission(settings)
-        }, languageHints: WhisperLanguageHints())
+        }, languageHints: WhisperLanguageHints(),
+        // Shared by both delivery modes: the same focusTarget() evidence the landing check uses.
+        mayUpload: { await MainActor.run { !AppDelegate.automationSecureEvidence() } })
         MainActor.assumeIsolated { parakeetPreparation.bindFactory(&factory) }
         return factory
     }()

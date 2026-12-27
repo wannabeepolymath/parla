@@ -124,6 +124,9 @@ public final class CloudRecognition: RecognitionClient {
         req.httpBody = body
 
         if aborted(shouldAbort) { throw Upload.canceled }
+        let allowed = await mayUpload() // last look at focus: nothing may sit between this and the POST
+        if aborted(shouldAbort) { throw Upload.canceled }
+        guard allowed else { throw Upload.failed(.passwordField) }
         let result = try? await http.post(req)
         if aborted(shouldAbort) { throw Upload.canceled }
         guard let (data, response) = result, let status = (response as? HTTPURLResponse)?.statusCode else { throw Upload.failed(.unavailable) }
