@@ -80,4 +80,5 @@ Fake-bottom source tests and test compilation do not qualify signed packaging,
 fresh producer receipts, resource lookup/seals, native INT4/local load, controlEOF/
 parent-death/bootstrap/FD/signals/exit behavior, offline or operational privacy,
 oldOS/Intel launch, device quality/latency/RSS, or human speech. B16/B31 remain
-PARTIAL; G2/G3 and native/device/offline/human gates remain future work.
+PARTIAL; G2/G3 source exists, but the production release, trust and
+native/device/offline/human qualification gates remain closed.
