@@ -955,6 +955,18 @@ final class NotesHomeTests: XCTestCase {
         XCTAssertFalse(notes.recording); XCTAssertEqual(notes.notice, "Paused for four hours, so the note ended. Saved.")
     }
 
+    func testNoteThatEndedWhileStorageWasUnreadableFreesDictationOnceItReturns() async throws {
+        let notes = recorder()
+        try await notes.start(route: "off")
+        fake.storeUnavailable = true; notes.pause()
+        fake.ms += 14_400_000; notes.poll()
+        XCTAssertFalse(notes.recording); fake.storeUnavailable = false
+        XCTAssertThrowsError(try store.request(destination: .app))
+        notes.poll()
+        let next = try store.request(destination: .app)
+        notes.poll(); XCTAssertEqual(try store.read(), next) // retired once; a newer session is never touched
+    }
+
     func testMissedPauseDeadlineIsWrittenOnceStorageReturns() async throws {
         let notes = recorder()
         try await notes.start(route: "off")

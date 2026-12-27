@@ -271,7 +271,8 @@ enum NoteFiles {
 
     /// Stop and Cancel from the lock screen or a shortcut arrive through the shared session; so does the time limit.
     func poll() {
-        guard current != nil, let own = session else { return }
+        guard let own = session else { return }
+        guard current != nil else { return endSession() }
         // An expired pause also lost its session, so it is told apart first. It needs no storage.
         if let pausedAt, clock() - pausedFrom >= Self.maximumMs || Date() >= Self.pauseDeadline(pausedAt) { return stop(notice: Self.pauseExpired) }
         let shared: DictationSession?
@@ -473,11 +474,13 @@ enum NoteFiles {
         guard let own = session, let store = try? sessions() else { return false }
         return (try? store.update(id: own.id, generation: own.generation) { $0.expires = date }) ?? false
     }
+    /// Frees dictation and the next note. While storage fails the session stays known, and every poll tries again.
     private func endSession() {
-        if let own = session, let store = try? sessions() {
-            _ = try? store.update(id: own.id, generation: own.generation) { $0.phase = .completed; $0.command = .none; $0.expires = Date().addingTimeInterval(120) }
-        }
-        session = nil
+        guard let own = session else { return }
+        do {
+            try sessions().update(id: own.id, generation: own.generation) { $0.phase = .completed; $0.command = .none; $0.expires = Date().addingTimeInterval(120) }
+            session = nil
+        } catch {}
     }
 
     // MARK: Microphone

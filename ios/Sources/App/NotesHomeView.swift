@@ -397,6 +397,9 @@ struct NoteRecordingView: View {
                 }.padding(.top, 18)
             }.padding(EdgeInsets(top: 22, leading: 22, bottom: 34, trailing: 22))
         }.foregroundStyle(.white).background(Color.ink.ignoresSafeArea())
+        .onChange(of: notes.notice) { _, notice in // focus stays on the button, so say why a Resume was refused
+            if let notice { AccessibilityNotification.Announcement(notice).post() }
+        }
     }
     private func control(_ title: String, icon: String, color: Color, label: String, action: @escaping () -> Void) -> some View {
         VStack(spacing: 7) {
