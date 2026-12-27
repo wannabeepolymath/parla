@@ -701,6 +701,8 @@ extension SavedAudioImportStorage {
             active = false
         }
         func snapshot(_ b: Work) -> Receipt { b.result(carryOut:rawCount,domain:registryDomain!) }
+        /// Closes what a failed optional step left open, so the phase can finish without it. A close that fails still poisons.
+        func drop(_ b: Work) throws { while let token = temporary.last { try consume(token,b) } }
         func finish(_ b: Work) throws -> Receipt {
             guard temporary.isEmpty else { throw Failure.uncertain }
             try checkpoint("phase-exit",name:nil,fixed:17,b); try bottom.checkpoint("before-outward-receipt",name:nil)
