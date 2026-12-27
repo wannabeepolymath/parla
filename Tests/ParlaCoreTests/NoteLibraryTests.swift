@@ -99,6 +99,67 @@ final class NoteLibraryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: previous), third)
     }
 
+    private func notes(_ text: String, edited: Bool? = nil) throws -> Data {
+        let task = NoteDocument.Item(type: "task", text: text, owner: "Jo", due: "Friday", lines: [1])
+        let document = NoteDocument(kind: "meeting", title: "Launch", sections: [.init(id: "actions", items: [task])],
+                                    route: "onDevice", model: "test", generatedAt: 1, dropped: 0, incompleteWindows: [], edited: edited)
+        return try JSONEncoder().encode(document)
+    }
+
+    func testReplacementSizeAndRecovery() throws {
+        let item = record(), id = item.id
+        try library.create(item)
+        let folder = directory.appendingPathComponent("notes/\(id.uuidString)")
+        let old = try notes("Confirm date"), new = try notes("Confirm launch on Friday", edited: true)
+        // The only staged file must be recovered before comparing the opened bytes.
+        try old.write(to: folder.appendingPathComponent("notes.next.json"))
+        XCTAssertTrue(try library.replaceNotes(id, opened: old, with: new))
+        XCTAssertThrowsError(try library.replaceNotes(id, opened: new, with: Data(count: NoteLibrary.notesBytes + 1))) {
+            XCTAssertEqual($0 as? NoteLibrary.Failure, .tooLarge)
+        }
+        XCTAssertEqual(try library.readNotes(id), new)
+        // A committed switch may still be waiting for the backup rename.
+        try new.write(to: folder.appendingPathComponent("notes.old.json"))
+        try old.write(to: folder.appendingPathComponent("notes.json"))
+        let flags = try library.editedNotes(id)
+        XCTAssertFalse(flags.current); XCTAssertTrue(flags.previous)
+    }
+
+    func testOnlyOneEditorCanReplaceTheSameBytes() async throws {
+        let item = record(), store = try XCTUnwrap(library)
+        try store.create(item)
+        let opened = try notes("Confirm launch")
+        try store.writeNotes(item.id, opened, keepPrevious: false)
+        let drafts = try (1...12).map { try notes("Launch on June \($0)", edited: true) }
+        let winners = try await withThrowingTaskGroup(of: Data?.self) { group in
+            for revised in drafts {
+                group.addTask {
+                    try store.replaceNotes(item.id, opened: opened, with: revised) ? revised : nil
+                }
+            }
+            var saved: [Data] = []
+            for try await result in group { if let result { saved.append(result) } }
+            return saved
+        }
+        XCTAssertEqual(winners.count, 1)
+        XCTAssertEqual(try store.readNotes(item.id), winners.first)
+    }
+
+    func testEditFlagsReadBothVersionsTogether() async throws {
+        let item = record(), store = try XCTUnwrap(library)
+        try store.create(item)
+        try store.writeNotes(item.id, notes("Confirm date"), keepPrevious: false)
+        try store.writeNotes(item.id, notes("Confirm Friday", edited: true), keepPrevious: true)
+        let swapping = Task.detached {
+            for _ in 0..<100 { _ = try store.restorePreviousNotes(item.id) }
+        }
+        for _ in 0..<50 {
+            let state = try store.editedNotes(item.id)
+            XCTAssertNotEqual(state.current, state.previous)
+        }
+        try await swapping.value
+    }
+
     func testTakePreviousNotesIsSingleUse() throws {
         let item = record()
         try library.create(item)

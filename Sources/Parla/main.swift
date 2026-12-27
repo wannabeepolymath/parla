@@ -804,6 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hubModel.stopRecoveryPlayback()
         scratchpad.quitIntent()
         scratchpad.save() // flush a pending debounced edit
+        MainActor.assumeIsolated { meetingHub.saveEdits() } // and an open draft on the Notes page
         hubModel.flushPendingSave() // and a Hub edit still inside its debounce
         releaseRecognitionForExit()
     }

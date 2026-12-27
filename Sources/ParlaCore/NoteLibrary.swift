@@ -116,13 +116,36 @@ public struct NoteLibrary: Sendable {
     // Cross-process access is out of scope: one app process owns the library.
     private static let notesLock = NSLock()
 
-    /// `keepPrevious` is true only on a kind switch: the old file becomes `notes.previous.json`.
+    /// `keepPrevious` is true on a kind switch and over edited notes: the old file becomes `notes.previous.json`.
     /// Steps: stage `notes.next.json`, hard-link the current file as `notes.old.json`, rename next over current
     /// (the commit), rename old over previous. Every crash or failure state is told apart by which files exist
     /// (see `settleNotes`), and `notes.json` is never missing.
     public func writeNotes(_ id: UUID, _ data: Data, keepPrevious: Bool) throws {
         guard data.count <= Self.notesBytes else { throw Failure.tooLarge }
         try Self.notesLock.withLock { try writeNotesLocked(id, data, keepPrevious: keepPrevious) }
+    }
+
+    /// Saves edited notes over `opened`, the exact bytes the editor read; false when the file holds anything else. The
+    /// compare and the replace share one lock, so a newer write is never lost between them.
+    public func replaceNotes(_ id: UUID, opened: Data, with data: Data) throws -> Bool {
+        guard data.count <= Self.notesBytes else { throw Failure.tooLarge }
+        return try Self.notesLock.withLock {
+            try settleNotes(existingFolder(id))
+            guard try readFile(id, "notes.json", cap: Self.notesBytes) == opened else { return false }
+            try writeNotesLocked(id, data, keepPrevious: false)
+            return true
+        }
+    }
+
+    /// Whether a person edited the current notes, and the copy kept for "Restore previous".
+    public func editedNotes(_ id: UUID) throws -> (current: Bool, previous: Bool) {
+        try Self.notesLock.withLock {
+            try settleNotes(existingFolder(id))
+            func edited(_ name: String) throws -> Bool {
+                try readFile(id, name, cap: Self.notesBytes).flatMap { try? JSONDecoder().decode(NoteDocument.self, from: $0) }?.edited == true
+            }
+            return (try edited("notes.json"), try edited("notes.previous.json"))
+        }
     }
 
     private func writeNotesLocked(_ id: UUID, _ data: Data, keepPrevious: Bool) throws {

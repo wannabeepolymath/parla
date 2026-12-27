@@ -36,9 +36,19 @@ public struct NoteDocument: Codable, Equatable, Sendable {
     public let kind: String, title: String, sections: [Section]
     public let route: String, model: String, generatedAt: Int64 // wall clock, nanoseconds since 1970, like NoteRecord.created
     public let dropped: Int, incompleteWindows: [MissingWindow]
+    public let edited: Bool? // true once a person saved their own wording; otherwise nil
     public init(kind: String, title: String, sections: [Section], route: String, model: String, generatedAt: Int64,
-                dropped: Int, incompleteWindows: [MissingWindow]) {
+                dropped: Int, incompleteWindows: [MissingWindow], edited: Bool? = nil) {
         self.kind = kind; self.title = title; self.sections = sections; self.route = route; self.model = model
         self.generatedAt = generatedAt; self.dropped = dropped; self.incompleteWindows = incompleteWindows
+        self.edited = edited
+    }
+    // Explicit so notes nobody edited keep exactly the shared keys: `edited` is written only when true.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind); try c.encode(title, forKey: .title); try c.encode(sections, forKey: .sections)
+        try c.encode(route, forKey: .route); try c.encode(model, forKey: .model); try c.encode(generatedAt, forKey: .generatedAt)
+        try c.encode(dropped, forKey: .dropped); try c.encode(incompleteWindows, forKey: .incompleteWindows)
+        if edited == true { try c.encode(true, forKey: .edited) }
     }
 }

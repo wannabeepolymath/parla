@@ -172,13 +172,15 @@ import ParlaCore
     @Published private(set) var activeNote: UUID?
     var busy: Bool { activeNote != nil }
     var onNoteChanged: ((UUID) -> Void)?
+    /// The Notes page saves its open draft: on leaving the page, closing the window and quitting.
+    var saveEdits: () -> Void = {}
     /// Lane 04: transcribe each note after Stop. Off only in tests that pin the explicit Transcribe path.
     var automaticProcessing = true
     /// Lane 07: who writes notes for a route. nil is production (`NoteModels`); tests inject a fake.
     var noteModel: ((Settings) throws -> (model: NoteModel,name: String,windowBytes: Int))?
     /// The queue's notes generation, cancelled with transcription so a recording never waits for a model.
     private var notesTask: Task<NoteDocument,Error>?
-    private var regenerating: Set<UUID> = []
+    private(set) var regenerating: Set<UUID> = []
     private var playback: MeetingRecognitionExecution.Authority?
     /// Set before the Notes page opens to select a note (the pill's Open).
     @Published var requestedNote: UUID?
@@ -468,6 +470,7 @@ import ParlaCore
     func retryOpen() { openPage() }
     /// Leaving the page or closing the window ends page concerns only; recording and processing go on.
     func leavePage() {
+        saveEdits()
         page = false; pageIntent = UUID(); challenge = nil; recordingChallenge = nil
         verifiedText = nil; owner?.revokeTextReads(); playback?.revoke(); playback = nil; publish()
     }
@@ -784,6 +787,7 @@ import ParlaCore
         return try store.withExportProtection(operation:id,authorized:authorized,validateDestination:validateDestination,perform:perform)
     }
     func reserveShutdown() {
+        saveEdits()
         guard reservation == nil,lifecycleDriver == nil else { return }; reservation = UUID(); retirement = nil
         housekeeping?.cancel(); housekeeping = nil
         revokeCaptureAuthority(newLifetime:true); pageIntent = UUID(); cancelTranscription(); owner?.revokeTextReads(); owner?.requestStopSaving(); owner?.reserveQuit(); cancelDeadline()
@@ -1073,15 +1077,16 @@ extension MeetingHubController {
         }
     }
     /// The Retry table (lane 07): `.saved` re-runs transcription then notes, `.writing` writes notes again from the
-    /// existing transcript, nil offers no Retry. No Retry replaces `notes.previous.json`. A ready note's closed gap goes
+    /// existing transcript, nil offers no Retry. Only a Retry over edited notes replaces `notes.previous.json`, with those notes. A ready note's closed gap goes
     /// back to transcription when `chunks` (that note's own store) holds a sealed chunk for it that can be transcribed
     /// again; a capture loss or removed audio falls through to the next row. `chunks` nil means not checked yet: the
-    /// gap is offered, and `retryNote` opens the note's store and checks before anything runs.
+    /// gap is offered, and `retryNote` opens the note's store and checks before anything runs. `edited` (the current or the
+    /// kept notes) refuses `.saved`: a new transcript renumbers the lines those notes cite.
     static func retryStep(_ record: NoteRecord,transcript: NoteTranscript?,document: NoteDocument?,
-                          chunks: [MeetingSessionStore.ChunkMetadata]?) -> NoteRecord.Status? {
+                          chunks: [MeetingSessionStore.ChunkMetadata]?,edited: Bool = false) -> NoteRecord.Status? {
         switch record.status {
-        case .failed: return record.failedStep == "notes" ? .writing : record.failedStep == "transcript" ? .saved : nil
-        case .ready where transcript?.gaps.contains(where:{ retranscribable($0,chunks) }) == true: return .saved
+        case .failed: return record.failedStep == "notes" ? .writing : record.failedStep == "transcript" && !edited ? .saved : nil
+        case .ready where !edited && transcript?.gaps.contains(where:{ retranscribable($0,chunks) }) == true: return .saved
         case .ready where document?.incompleteWindows.isEmpty == false: return .writing
         default: return nil
         }
@@ -1101,12 +1106,14 @@ extension MeetingHubController {
     /// first opens its own store to check its chunks, so that check waits while busy (throws `.held`).
     func retryNote(_ id: UUID) async throws {
         guard let d = dependencies,!regenerating.contains(id),let first = try? d.library.load(id) else { return }
+        func edited() throws -> Bool { let edits = try d.library.editedNotes(id); return edits.current || edits.previous }
         var chunks = storeChunks(id)
-        if first.status == .ready,chunks == nil,(try? readTranscript(id,d))??.gaps.contains(where:{ Self.retranscribable($0,nil) }) == true {
+        if try !edited(),first.status == .ready,chunks == nil,(try? readTranscript(id,d))??.gaps.contains(where:{ Self.retranscribable($0,nil) }) == true {
             chunks = try await openChunks(id)
         }
         guard !regenerating.contains(id),let record = try? d.library.load(id),
-              let step = Self.retryStep(record,transcript:try? readTranscript(id,d),document:try? readNotes(id,d),chunks:chunks ?? []) else { return }
+              let step = Self.retryStep(record,transcript:try? readTranscript(id,d),document:try? readNotes(id,d),chunks:chunks ?? [],
+                                        edited:try edited()) else { return }
         updateNote(id) { $0.status = step; $0.failure = nil; $0.failedStep = nil }
         processQueue()
     }
@@ -1219,7 +1226,7 @@ extension MeetingHubController {
             defer { if notesTask == task { notesTask = nil } }
             let document = try await task.value
             guard authority.current else { throw CancellationError() }
-            try d.library.writeNotes(note,JSONEncoder().encode(document),keepPrevious:false)
+            try d.library.writeNotes(note,JSONEncoder().encode(document),keepPrevious:d.library.editedNotes(note).current)
             updateNote(note) { Self.adopt(document,into:&$0) }
         } catch where authority.current && !(error is CancellationError) {
             updateNote(note) { $0.status = .failed; $0.failedStep = "notes"; $0.failure = Self.notesFailed; Self.dateTitle(&$0) }
@@ -1247,8 +1254,9 @@ extension MeetingHubController {
     }
     /// Lane 06 "Switching kind": nil is Auto. Needs no store, so it runs while another note records. The choice (nil
     /// clears it) and the route are saved first, so a failure keeps the choice for Retry and the page never claims the
-    /// transcript stayed on this Mac after a provider saw it. On success the old notes become `notes.previous.json`;
-    /// on failure the notes files are untouched and the error is thrown.
+    /// transcript stayed on this Mac after a provider saw it. On success the old notes become `notes.previous.json`,
+    /// unless an edited copy is kept there and they are not edited; on failure the notes files are untouched and the
+    /// error is thrown.
     func regenerateNote(_ id: UUID,kind: String?) async throws {
         guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
         let record = try d.library.load(id), settings = try d.settings()
@@ -1257,13 +1265,29 @@ extension MeetingHubController {
         regenerating.insert(id); defer { regenerating.remove(id) }
         try d.library.update(id) { $0.kindChosen = kind; $0.route = settings.notesRoute }; onNoteChanged?(id)
         let document = try await generate(transcript,fixedKind:kind,settings).value
-        try d.library.writeNotes(id,JSONEncoder().encode(document),keepPrevious:true)
+        let edits = try d.library.editedNotes(id)
+        try d.library.writeNotes(id,JSONEncoder().encode(document),keepPrevious:edits.current || !edits.previous)
         updateNote(id) { Self.adopt(document,into:&$0) }
     }
-    /// Puts `notes.previous.json` back, once (lane 06: offered until used); false when there is none.
+    /// Saves an edited document over `opened`, the bytes its editor read; throws, leaving the notes as they are, when the
+    /// file has changed or the note is being transcribed or written. `lines` pairs each line's old id with its new one.
+    func saveNotes(_ id: UUID,_ document: NoteDocument,opened: Data,lines: [(old: String,new: String)]) throws -> Data {
+        guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
+        let record = try d.library.load(id), data = try JSONEncoder().encode(document)
+        guard record.status == .ready || record.status == .failed else { throw MeetingSession.Failure.held }
+        // Ticks go first, so a saved task never loses its tick; a save that is then refused takes them back,
+        // or a later line with the same words would appear done.
+        let ticks = lines.filter { record.checked.contains($0.old) && !record.checked.contains($0.new) }.map(\.new)
+        if !ticks.isEmpty { try d.library.update(id) { $0.checked += ticks } }
+        do { guard try d.library.replaceNotes(id,opened:opened,with:data) else { throw MeetingSession.Failure.held } }
+        catch { if !ticks.isEmpty { try? d.library.update(id) { $0.checked.removeAll(where:ticks.contains) } }; throw error }
+        onNoteChanged?(id); return data
+    }
+    /// Puts `notes.previous.json` back, once (lane 06: offered until used); false when there is none. Edited notes are
+    /// swapped with it instead, so they stay restorable.
     @discardableResult func restorePreviousNotes(_ id: UUID) throws -> Bool {
         guard let d = dependencies,!regenerating.contains(id) else { throw MeetingSession.Failure.held }
-        guard try d.library.takePreviousNotes(id) else { return false }
+        guard try d.library.editedNotes(id).current ? d.library.restorePreviousNotes(id) : d.library.takePreviousNotes(id) else { return false }
         if let document = try readNotes(id,d) { updateNote(id) { $0.kindChosen = document.kind; Self.adopt(document,into:&$0) } }
         return true
     }
