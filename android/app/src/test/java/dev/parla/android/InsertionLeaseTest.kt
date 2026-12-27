@@ -63,6 +63,7 @@ class InsertionLeaseTest {
 
     private suspend fun insert(
         eligible: Boolean = true, live: Boolean = true, accepted: Boolean = true, confirmed: Boolean = true,
+        authorizeWrite: () -> Boolean = operation::authorizeDispatch, writeFailure: Exception? = null,
         duringProbe: suspend () -> Unit = {},
     ): Boolean {
         return writeOnce(
@@ -76,7 +77,11 @@ class InsertionLeaseTest {
                 if (!InsertionPolicy.allows(captured, current, true, lease.valid)) return false
                 InsertionText("friend", InsertionPolicy.replacement(current, "friend") ?: return false)
             },
-            consume = { calls += "consume"; if (!lease.consume()) return false },
+            consume = { current ->
+                assertEquals(editor, current)
+                calls += "consume"
+                if (!lease.consume()) return false
+            },
             eligible = { calls += "eligible"; connection.takeIf { eligible } },
             probe = { target ->
                 assertSame(connection, target)
@@ -84,10 +89,24 @@ class InsertionLeaseTest {
                 duringProbe()
                 live
             },
-            authorize = { calls += "authorize"; if (!operation.authorizeDispatch()) return false },
-            commit = { target, text -> assertSame(connection, target); calls += "commit($text)" },
-            setText = { _, text -> calls += "setText($text)"; if (!accepted) return false },
-            verify = { _, _, committed -> calls += if (committed) "verifyCommit" else "verifySetText"; confirmed },
+            authorize = { calls += "authorize"; if (!authorizeWrite()) return false },
+            commit = { target, text ->
+                assertSame(connection, target)
+                calls += "commit($text)"
+                if (writeFailure != null) throw writeFailure
+            },
+            setText = { current, text ->
+                assertEquals(editor, current)
+                calls += "setText($text)"
+                if (writeFailure != null) throw writeFailure
+                if (!accepted) return false
+            },
+            verify = { current, text, committed ->
+                assertEquals(editor, current)
+                assertEquals(InsertionText("friend", "Hello friend"), text)
+                calls += if (committed) "verifyCommit" else "verifySetText"
+                confirmed
+            },
         )
     }
 
@@ -99,10 +118,15 @@ class InsertionLeaseTest {
     }
 
     @Test fun staleSessionUsesSetTextAndNeverCommits() = runTest {
-        assertTrue(insert(live = false))
-        assertEquals(listOf("setText(Hello friend)"), writes)
-        assertEquals(listOf("refresh", "probe", "refresh", "validate", "consume", "authorize",
-            "setText(Hello friend)", "verifySetText"), calls - "eligible")
+        assertTrue(insert(live = false) { editor = editor.copy(maxTextLength = 12) })
+        assertEquals(listOf("refresh", "eligible", "probe", "refresh", "validate", "consume", "authorize",
+            "setText(Hello friend)", "verifySetText"), calls)
+    }
+
+    @Test fun liveSessionHonorsATighterLengthLimitAfterTheProbe() = runTest {
+        assertFalse(insert { editor = editor.copy(maxTextLength = 11) })
+        assertNoDispatch()
+        assertEquals(listOf("refresh", "eligible", "probe", "refresh", "validate"), calls)
     }
 
     @Test fun editorChangedDuringProbeGetsNoWrite() = runTest {
@@ -124,7 +148,7 @@ class InsertionLeaseTest {
         val inserted = insert { editor = editor.copy(dataSensitive = true) }
         assertNoDispatch()
         assertFalse(inserted)
-        assertEquals(listOf("refresh", "probe", "refresh"), calls - "eligible")
+        assertEquals(listOf("refresh", "eligible", "probe", "refresh"), calls)
     }
 
     @Test fun cancelDuringProbeWritesNothingAndLeavesTheOperationUnissued() = runTest {
@@ -140,15 +164,26 @@ class InsertionLeaseTest {
         editor = editor.copy(password = true)
         assertFalse(insert())
         assertNoDispatch()
-        assertEquals(listOf("refresh"), calls - "eligible")
+        assertEquals(listOf("refresh"), calls)
+    }
+
+    @Test fun revocationStopsTheWriteEvenWhenTheProbeReturnsNormally() = runTest {
+        assertFalse(insert { operation.revoke() })
+        assertFalse(operation.writeIssued)
+        assertEquals(listOf("refresh", "eligible", "probe", "refresh", "validate", "consume", "authorize"), calls)
+    }
+
+    @Test fun authorizationExceptionStopsBeforeDispatch() = runTest {
+        val failure = IllegalStateException("Authorization unavailable")
+        assertSame(failure, runCatching { insert(authorizeWrite = { throw failure }) }.exceptionOrNull())
+        assertTrue(writes.isEmpty())
+        assertEquals("authorize", calls.last())
     }
 
     @Test fun liveSessionCommitsOnceAndNeverSetsText() = runTest {
-        assertTrue(insert())
-        assertEquals(listOf("commit(friend)"), writes)
-        assertEquals(listOf("consume", "authorize", "commit(friend)", "verifyCommit"), calls.filterNot {
-            it == "eligible" || it == "probe" || it == "refresh" || it == "validate"
-        })
+        assertTrue(insert { editor = editor.copy(maxTextLength = 12) })
+        assertEquals(listOf("refresh", "eligible", "probe", "refresh", "validate", "consume", "authorize",
+            "commit(friend)", "verifyCommit"), calls)
     }
 
     @Test fun unconfirmedCommitNeverTriggersASecondWrite() = runTest {
@@ -159,9 +194,40 @@ class InsertionLeaseTest {
 
     @Test fun ineligibleConnectionSkipsTheProbeAndSetsText() = runTest {
         assertTrue(insert(eligible = false))
-        assertFalse("probe" in calls)
+        assertEquals(listOf("refresh", "eligible", "validate", "consume", "authorize",
+            "setText(Hello friend)", "verifySetText"), calls)
+    }
+
+    @Test fun unconfirmedStaleSessionWriteNeverRetriesOrCommits() = runTest {
+        assertFalse(insert(live = false, confirmed = false) { editor = editor.copy(maxTextLength = 12) })
+        assertEquals(listOf("refresh", "eligible", "probe", "refresh", "validate", "consume", "authorize",
+            "setText(Hello friend)", "verifySetText"), calls)
+    }
+
+    @Test fun unconfirmedWriteWithoutAConnectionNeverRetries() = runTest {
+        assertFalse(insert(eligible = false, confirmed = false))
+        assertEquals(listOf("refresh", "eligible", "validate", "consume", "authorize",
+            "setText(Hello friend)", "verifySetText"), calls)
+    }
+
+    @Test fun rejectedStaleSessionWriteStopsWithoutCommittingOrVerifying() = runTest {
+        assertFalse(insert(live = false, accepted = false))
         assertEquals(listOf("setText(Hello friend)"), writes)
-        assertEquals("verifySetText", calls.last())
+        assertEquals("setText(Hello friend)", calls.last())
+    }
+
+    @Test fun commitExceptionNeverFallsBackToSetText() = runTest {
+        val failure = IllegalStateException("Connection lost")
+        assertSame(failure, runCatching { insert(writeFailure = failure) }.exceptionOrNull())
+        assertEquals(listOf("refresh", "eligible", "probe", "refresh", "validate", "consume", "authorize",
+            "commit(friend)"), calls)
+    }
+
+    @Test fun setTextExceptionNeverRetriesCommitsOrVerifies() = runTest {
+        val failure = IllegalStateException("Node disconnected")
+        assertSame(failure, runCatching { insert(live = false, writeFailure = failure) }.exceptionOrNull())
+        assertEquals(listOf("setText(Hello friend)"), writes)
+        assertEquals("setText(Hello friend)", calls.last())
     }
 
     @Test fun rejectedSetTextIsNotFollowedByACommit() = runTest {
