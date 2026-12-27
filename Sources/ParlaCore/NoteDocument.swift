@@ -36,9 +36,18 @@ public struct NoteDocument: Codable, Equatable, Sendable {
     public let kind: String, title: String, sections: [Section]
     public let route: String, model: String, generatedAt: Int64 // wall clock, nanoseconds since 1970, like NoteRecord.created
     public let dropped: Int, incompleteWindows: [MissingWindow]
+    public let edited: Bool?
     public init(kind: String, title: String, sections: [Section], route: String, model: String, generatedAt: Int64,
                 dropped: Int, incompleteWindows: [MissingWindow]) {
         self.kind = kind; self.title = title; self.sections = sections; self.route = route; self.model = model
         self.generatedAt = generatedAt; self.dropped = dropped; self.incompleteWindows = incompleteWindows
+        edited = nil
+    }
+    // Read the optional flag, but keep writing the original shared keys until editing is implemented.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind); try c.encode(title, forKey: .title); try c.encode(sections, forKey: .sections)
+        try c.encode(route, forKey: .route); try c.encode(model, forKey: .model); try c.encode(generatedAt, forKey: .generatedAt)
+        try c.encode(dropped, forKey: .dropped); try c.encode(incompleteWindows, forKey: .incompleteWindows)
     }
 }

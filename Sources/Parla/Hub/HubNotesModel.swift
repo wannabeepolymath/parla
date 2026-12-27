@@ -341,6 +341,19 @@ import ParlaCore
         }
     }
 
+    // MARK: Written notes (inert until the editor is implemented)
+
+    var canEdit: Bool { false }
+    var editWait: String? { nil }
+    func beginEditing() {}
+    func draftText(_ id: String) -> String? { nil }
+    func editLine(_ id: String, text: String, owner: String? = nil, due: String? = nil) {}
+    func addLine(to section: String, text: String) {}
+    func saveEdits() {}
+    func cancelEdits() {}
+    var rewriteConfirmation: String? { nil }
+    func confirmRewrite(_ confirmed: Bool) {}
+
     // MARK: Never wait
 
     var canSwitchKind: Bool {
