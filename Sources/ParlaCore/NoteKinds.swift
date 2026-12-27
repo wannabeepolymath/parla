@@ -64,12 +64,14 @@ public struct NoteKind: Codable, Equatable, Sendable {
         kind("custom-\(UUID().uuidString)", "", "", s("Summary", "Summary", "prose"), s("Notes", "Notes", "point"), s("Action items", "Action items", "task"))
     }
 
-    /// The template as it is stored: line breaks become `\n`, other control characters go, text is NFC. Text over a limit is
-    /// refused, never cut. `others` are the saved templates; an older version of this one among them doesn't count.
+    /// The template as it is stored: line breaks become `\n`, tabs become spaces, other control characters go,
+    /// text is NFC. Text over a limit is refused, never cut. `others` are the saved templates; an older version of this one
+    /// among them doesn't count.
     public func validatedTemplate(others: [NoteKind] = []) throws -> NoteKind {
         func require(_ ok: Bool, _ message: String) throws { if !ok { throw TemplateRefusal(errorDescription: message) } }
         func clean(_ text: String) -> String {
             let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: "\n")
+                .replacingOccurrences(of: "\t", with: " ") // a dropped tab would join two words
             return String(String.UnicodeScalarView(lines.unicodeScalars.filter { $0 == "\n" || $0.properties.generalCategory != .control }))
                 .precomposedStringWithCanonicalMapping
         }

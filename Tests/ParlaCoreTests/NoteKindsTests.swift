@@ -106,6 +106,11 @@ final class NoteKindsTests: XCTestCase {
         XCTAssertEqual(Array(kind.guidance.utf8), Array("Café\nSecond line".utf8))
     }
 
+    func testPastedTabsKeepWordsApart() throws {
+        let kind = try template(name: "Risk\tlog", guidance: "Risks\tOwner\n\tDue", headings: ["Next\tsteps"]).validatedTemplate()
+        XCTAssertEqual(kind.name, "Risk log"); XCTAssertEqual(kind.guidance, "Risks Owner\n Due"); XCTAssertEqual(kind.sections.map(\.id), ["Next steps"])
+    }
+
     func testOnlyPromptedTemplatesUseShortSectionIds() {
         XCTAssertEqual(NoteKind.all.map { $0.prompted() }, NoteKind.all)
         let kind = template(headings: (1...8).map { "Topic \($0)" }), sent = kind.prompted()
