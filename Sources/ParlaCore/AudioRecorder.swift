@@ -1143,6 +1143,8 @@ public final class AudioRecorder {
         resamplerLock.unlock()
         lock.lock()
         samples.append(contentsOf: tail)
+        // The last chunk and the tail can both cross the ceiling, which the engines refuse.
+        samples.removeLast(max(0, samples.count - sampleCeiling))
         let captured = samples
         captureFormat = nil
         let failures = failedBuffers
