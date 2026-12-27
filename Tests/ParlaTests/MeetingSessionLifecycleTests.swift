@@ -2090,6 +2090,20 @@ extension MeetingStreamingIngressLifecycleTests {
         }
     }
 
+    // Skipping a chunk never waves a lost authority through: the pass still refuses, after an earlier chunk was already renamed too.
+    func testNoteRecoveryStillRefusesWhenAuthorityIsLostInsideASkippedChunk() throws {
+        let disk = LifecycleMeetingBottom(), ledger = try prepare(disk,[(0,8000,.registered),(0,8000,.registered)])
+        let store = recoveryStore(disk)
+        _ = try store.bootstrap()
+        var allowed = true
+        disk.observe = { op,name in if op == "read-open",name == ledger.chunks[1].pending { allowed = false } }
+        XCTAssertThrowsError(try store.terminal(reason:.interrupted,unknownMask:3,generation:0,holdEpoch:1,flags:1,authorized:{allowed}))
+        disk.observe = nil
+        let saved = try MeetingSession.Ledger.decode(disk.metadata)
+        XCTAssertNil(saved.terminal); XCTAssertEqual(saved.chunks,ledger.chunks)
+        XCTAssertTrue(disk.names.contains(ledger.chunks[0].final)); XCTAssertTrue(disk.names.contains(ledger.chunks[1].pending))
+    }
+
     @MainActor func testNoteRecoveryUnreadableTailStillSavesTheNote() async throws {
         let notes = HubNoteFixture(bottom:nil), id = UUID()
         defer { notes.remove() }
