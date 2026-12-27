@@ -23,6 +23,7 @@ internal class DictationFlow(private val pipeline: Pipeline = Pipeline(), privat
         app: String = "",
         /** Reviewed nearby text for this capture; its result is for insertion only. */
         nearby: NearbyContext? = null,
+        fieldLost: () -> Boolean = { false },
         /** Selected-text change of the recognized source. A failed change writes nothing. */
         transform: (suspend (String, (String) -> String) -> CleanupResult)? = null,
     ): HistoryEntry {

@@ -41,6 +41,8 @@ internal fun CoroutineScope.launchGuarded(context: kotlin.coroutines.CoroutineCo
                                           unstarted: () -> Unit, work: suspend CoroutineScope.() -> Unit): Job =
     launch(context) { if (entry.enter()) work() }.apply { invokeOnCompletion { if (entry.abandon()) unstarted() } }
 
+internal fun keepsSpeech(command: Boolean, privateEditor: Boolean, consent: Boolean): Boolean = false
+
 /** One foreground service owns the overlay and one cancellable session at a time. */
 class ParlaService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
