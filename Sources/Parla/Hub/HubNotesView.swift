@@ -207,7 +207,7 @@ struct HubNotesView: View {
                 }
                 Button("Edit templates…") { editingTemplates = true }
             } label: {
-                Text(notes.switchingKind ? "Writing notes…" : notes.kindLabel)
+                Text(notes.switchingKind ? "Writing notes…" : notes.kindLabel.count > 30 ? notes.kindLabel.prefix(29) + "…" : notes.kindLabel)
             }
             .menuStyle(.borderlessButton).fixedSize().disabled(!notes.canSwitchKind).help(notes.editWait ?? "")
             .accessibilityLabel("Kind of note: \(notes.kindName ?? "none")")
