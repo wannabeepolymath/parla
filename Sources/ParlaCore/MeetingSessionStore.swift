@@ -509,17 +509,23 @@ public final class MeetingSessionStore: @unchecked Sendable {
         }
         for i in open.suffix(2) {
             let c = l.chunks[i], auth = { try self.authority(l,usable:false,authorized:authorized) }
-            try b.charge(f:1,io:1)
-            // A plain lookup, not inspect: a mismatch must skip the chunk instead of failing the note.
-            guard let name = c.aliases.first(where: { names.contains($0) }),let s = try lease.bottom.named(parent:lease.directory,name:name),
-                  s.st_mode == S_IFREG | 0o600,s.st_nlink == 1,s.st_size == Int64(c.bytes),Member(s).sameBirth(c.member) else { continue }
-            let token = try lease.writeOpen(name,member:Member(s),cap:Int64(c.bytes),b) // a registered file may never have been synced
-            let m = try lease.syncClose(token,name:name,registered:c.member,cap:Int64(c.bytes),authorized:auth,b)
-            let bytes = try lease.read(name,expected:m,cap:Int64(c.bytes),hash:nil,collect:true,authorized:auth,b).1
-            try b.charge(f:17); try b.hashed(bytes.count)
-            guard SavedAudioImportStorage.digest(bytes) == c.hash else { continue }
-            l.chunks[i].member = name == c.final ? m : try lease.rename(name,member:m,to:c.final,replacing:nil,authorized:auth,b)
-            l.chunks[i].stage = c.frames < 6400 ? .tooShort : .sealed
+            do {
+                try b.charge(f:1,io:1)
+                // A plain lookup, not inspect: a mismatch must skip the chunk instead of failing the note.
+                guard let name = c.aliases.first(where: { names.contains($0) }),let s = try lease.bottom.named(parent:lease.directory,name:name),
+                      s.st_mode == S_IFREG | 0o600,s.st_nlink == 1,s.st_size == Int64(c.bytes),Member(s).sameBirth(c.member) else { continue }
+                let token = try lease.writeOpen(name,member:Member(s),cap:Int64(c.bytes),b) // a registered file may never have been synced
+                let m = try lease.syncClose(token,name:name,registered:c.member,cap:Int64(c.bytes),authorized:auth,b)
+                let bytes = try lease.read(name,expected:m,cap:Int64(c.bytes),hash:nil,collect:true,authorized:auth,b).1
+                try b.charge(f:17); try b.hashed(bytes.count)
+                guard SavedAudioImportStorage.digest(bytes) == c.hash else { continue }
+                l.chunks[i].member = name == c.final ? m : try lease.rename(name,member:m,to:c.final,replacing:nil,authorized:auth,b)
+                l.chunks[i].stage = c.frames < 6400 ? .tooShort : .sealed
+            } catch {
+                // A chunk that cannot be opened, synced or read stays unfinished: the note still opens with its other audio.
+                // The publish that follows rechecks the folder, the authority and the budget, so nothing else is waved through.
+                try lease.drop(b)
+            }
         }
     }
     public func terminal(reason: MeetingSession.Reason, unknownMask: UInt64, generation: UInt64, holdEpoch: UInt64, flags: UInt64, authorized: () -> Bool) throws -> Receipt {

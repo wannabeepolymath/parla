@@ -2060,6 +2060,52 @@ extension MeetingStreamingIngressLifecycleTests {
         }
     }
 
+    // A complete chunk that cannot be opened, classified or read stays unfinished. The note still opens and keeps its other audio.
+    func testNoteRecoveryUnreadableChunkStaysUnfinishedAndTheNoteStillOpens() throws {
+        for fault in ["write-open","read-open","offloaded","offloaded-at-read"] {
+            let disk = LifecycleMeetingBottom(), label = fault
+            let ledger = try prepare(disk,[(0,8000,.sealed),(0,8000,.registered),(0,8000,.registered)])
+            let tail = ledger.chunks[2], node = try XCTUnwrap(disk.rootNode?.children[tail.pending])
+            switch fault {
+            case "write-open": disk.openFault = { _,name,mode in if name == tail.pending,mode == .write { throw MeetingStorageFault.io } }
+            case "read-open": disk.openFault = { _,name,mode in if name == tail.pending,mode == .read { throw MeetingStorageFault.io } }
+            case "offloaded": node.s.st_flags |= 0x4000_0000 // refused with the write descriptor still open
+            default: disk.observe = { op,name in if op == "read-open",name == tail.pending { node.s.st_flags |= 0x4000_0000 } } // read descriptor open
+            }
+            let store = recoveryStore(disk)
+            _ = try store.bootstrap()
+            XCTAssertNoThrow(try interrupt(store),label)
+            let saved = try XCTUnwrap(store.metadata())
+            XCTAssertEqual(saved.terminal,.interrupted,label); XCTAssertFalse(saved.unavailable,label)
+            // The readable chunk before it is still finished in the same pass.
+            XCTAssertEqual(saved.chunks.map(\.stage),[.sealed,.sealed,.registered],label)
+            XCTAssertTrue(disk.rootNode?.children[tail.pending] === node,label)
+            for chunk in ledger.chunks.prefix(2) {
+                XCTAssertEqual(try store.readSource(session:ledger.session,chunk:chunk.id,authorized:{true}),lifecycleWAV(),label)
+            }
+            XCTAssertEqual(NoteTimeline.place(saved.chunks).end,1000,label)
+            disk.openFault = nil; disk.observe = nil
+            try store.detach()
+            XCTAssertTrue(disk.descriptors.isEmpty,label)
+        }
+    }
+
+    @MainActor func testNoteRecoveryUnreadableTailStillSavesTheNote() async throws {
+        let notes = HubNoteFixture(bottom:nil), id = UUID()
+        defer { notes.remove() }
+        try notes.library.create(.init(id:id,created:1_000_000_000_000,sources:[.init(label:"Microphone",kind:"microphone")],
+                                       status:.recording,route:"onDevice",audioKept:true))
+        let disk = try notes.bottom(note:id)
+        let pending = try prepare(disk,[(0,8000,.sealed),(0,8000,.sealed),(0,8000,.registered)]).chunks[2].pending
+        disk.openFault = { _,name,mode in if name == pending,mode == .read { throw MeetingStorageFault.io } }
+        let hub = try MeetingHubRig(notes:notes)
+        defer { hub.release() }
+        hub.controller.maintainSavedMeeting()
+        guard await hubComplete({ await hub.controller.drainActions() }) else { return }
+        XCTAssertEqual(try notes.library.load(id).status,.saved)
+        XCTAssertEqual(hub.controller.model.state,.stopped)
+    }
+
     func testNoteRecoveryTailThresholdAndKeep() throws {
         let disk = LifecycleMeetingBottom(), ledger = try prepare(disk,[(0,6400,.written),(0,6399,.registered)])
         let store = recoveryStore(disk)
