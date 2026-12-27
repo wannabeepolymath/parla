@@ -378,7 +378,8 @@ class ParlaAccessibilityService : AccessibilityService() {
         log.consent = hasConsent()
         if (log.consent != true) { log.reject("consent"); return null }
         // Password/sensitive metadata is checked before reading the node's text.
-        val metadata = EditorSnapshot(
+        val info = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
+        val metadata = InsertionPolicy.resolveInputType(EditorSnapshot(
             packageName = node.packageName?.toString().orEmpty(),
             windowId = node.windowId,
             viewId = node.viewIdResourceName,
@@ -389,7 +390,7 @@ class ParlaAccessibilityService : AccessibilityService() {
             visible = node.isVisibleToUser, inputType = node.inputType, password = node.isPassword,
             dataSensitive = Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive,
             maxTextLength = node.maxTextLength,
-        )
+        ), info?.packageName, info?.inputType)
         log.editor = metadata
         log.textRead = false
         if (InsertionPolicy.sensitive(metadata) || !metadata.editable || !metadata.enabled || !metadata.focused || !metadata.visible) {

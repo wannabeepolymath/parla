@@ -171,7 +171,7 @@ class ParlaService : Service() {
     /** The anchor for a capture, or null after reporting why. Selected-text changes need a non-empty selection. */
     private fun capture(owner: ParlaAccessibilityService, selected: Boolean): EditorAnchor? {
         val anchor = owner.captureAnchor({ pkg -> !selected && NearbyText.granted(store.data.value, pkg) }, selected) { fieldLost(selected) }
-        if (anchor == null) fail(if (selected) "Select text in a non-sensitive field, keep your keyboard open, then try again."
+        if (anchor == null) fail(if (selected) "Select some text, keep your keyboard open, then try again. parla can't change text in passwords, number fields and fields it can't check."
             else "parla can't dictate here. It skips passwords, number fields and fields it can't check. Tap a text field, keep your keyboard open, then try again.")
         return anchor
     }
