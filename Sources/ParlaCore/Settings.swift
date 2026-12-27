@@ -322,8 +322,13 @@ public struct Settings: Codable, Equatable, Sendable {
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? true
         notesAcknowledgedAt = try? c.decodeIfPresent(Date.self, forKey: .notesAcknowledgedAt)
         notesSource = ((try? c.decodeIfPresent(NotesSource.self, forKey: .notesSource)) ?? nil) ?? .microphone
-        // A template edited by hand into something unusable is left out; the rest stay.
-        noteTemplates = ((try? c.decodeIfPresent([NoteKind].self, forKey: .noteTemplates)) ?? nil)?.compactMap { try? $0.validatedTemplate() } ?? []
+        // A template edited by hand into something unusable is left out; the rest stay. So is a second one with the same
+        // id: picking either would send the first.
+        struct Entry: Decodable { let kind: NoteKind?; init(from decoder: Decoder) { kind = try? NoteKind(from: decoder) } }
+        for case let kind? in ((try? c.decodeIfPresent([Entry].self, forKey: .noteTemplates)) ?? nil ?? []).map(\.kind)
+        where !noteTemplates.contains(where: { $0.id == kind.id }) {
+            if let kind = try? kind.validatedTemplate(others: noteTemplates) { noteTemplates.append(kind) }
+        }
         storedNotesRoute = ((try? c.decodeIfPresent(String.self, forKey: .storedNotesRoute)) ?? nil).flatMap { Self.notesRoutes.contains($0) ? $0 : nil }
     }
 

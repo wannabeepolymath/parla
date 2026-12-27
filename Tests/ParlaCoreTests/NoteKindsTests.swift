@@ -106,6 +106,11 @@ final class NoteKindsTests: XCTestCase {
         XCTAssertEqual(Array(kind.guidance.utf8), Array("Café\nSecond line".utf8))
     }
 
+    func testCombiningMarksCannotHideAForbiddenHeadingCharacter() throws {
+        for heading in ["Plans\"\u{301}", "Plans\\\u{FE0F}"] { XCTAssertThrowsError(try template(headings: [heading]).validatedTemplate()) }
+        XCTAssertNoThrow(try template(headings: ["Café ☕️ “plans”"]).validatedTemplate())
+    }
+
     func testPastedTabsKeepWordsApart() throws {
         let kind = try template(name: "Risk\tlog", guidance: "Risks\tOwner\n\tDue", headings: ["Next\tsteps"]).validatedTemplate()
         XCTAssertEqual(kind.name, "Risk log"); XCTAssertEqual(kind.guidance, "Risks Owner\n Due"); XCTAssertEqual(kind.sections.map(\.id), ["Next steps"])

@@ -169,6 +169,21 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    func testLoadedTemplatesKeepTheGoodOnesAndTheEditorsLimits() throws {
+        func template(_ name: String, id: String = NoteKind.newTemplate().id) throws -> Any {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+                NoteKind(id: id, name: name, guidance: "Keep dates.", sections: NoteKind.newTemplate().sections)))
+        }
+        func names(_ entries: [Any]) throws -> [String] {
+            try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: ["noteTemplates": entries])).noteTemplates.map(\.name)
+        }
+        let id = NoteKind.newTemplate().id
+        XCTAssertEqual(try names([template("Diary"), ["name": "Incomplete"], NSNull(), 7, template("Launch")]), ["Diary", "Launch"])
+        XCTAssertEqual(try names([template("Diary", id: id), template("Launch", id: id)]), ["Diary"]) // picking Launch would send Diary
+        XCTAssertEqual(try names([template("Team 1"), template("TEAM 1"), template("Team 2")]), ["Team 1", "Team 2"])
+        XCTAssertEqual(try names((1...21).map { try template("Team \($0)") }), (1...20).map { "Team \($0)" })
+    }
+
     func testInvalidItemTypeDoesNotHideTheTemplatesAroundIt() throws {
         let store = tempStore()
         var settings = Settings()

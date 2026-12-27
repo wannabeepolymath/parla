@@ -296,7 +296,7 @@ struct GeneralPage: View {
 
     private var notesRouteDetail: String? {
         switch model.settings.notesRoute {
-        case "provider": return "Sends the transcript text to \(notesProvider). Audio stays on this Mac."
+        case "provider": return "Sends the transcript text, and your template if you picked one, to \(notesProvider). Audio stays on this Mac."
         case "onDevice": return LocalCleanupNative.availability([]) == nil ? nil : "Apple Intelligence isn't available on this Mac, so notes can't be written here."
         default: return nil
         }

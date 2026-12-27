@@ -94,7 +94,7 @@ public struct NoteKind: Codable, Equatable, Sendable {
         for (heading, section) in zip(headings, sections) {
             try require(!blank(heading), "A heading is empty. Fill it in or remove it.")
             try require(heading.count <= 40 && !heading.contains("\n"), "Keep the heading “\(heading)” to one line of 40 characters or fewer.")
-            try require(!heading.contains { "\"\\".contains($0) }, "The heading “\(heading)” has a \" or \\ in it. Remove it.")
+            try require(!heading.unicodeScalars.contains { "\"\\".unicodeScalars.contains($0) }, "The heading “\(heading)” has a \" or \\ in it. Remove it.")
             try require(seen.insert(key(heading)).inserted, "Two headings are named “\(heading)”. Rename one.")
             try require(Self.itemTypes.contains(section.type), "Choose a type for the heading “\(heading)”.")
         }
