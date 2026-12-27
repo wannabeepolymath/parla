@@ -778,7 +778,7 @@ private fun PracticeScreen(ready: Boolean, onSetup: () -> Unit) {
             setPadding(30,30,30,30); setBackgroundColor(android.graphics.Color.rgb(247,235,255))
             contentDescription = "Practice editor"
         } }, modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp).clip(RoundedCornerShape(20.dp)))
-        Text("Changing fields, moving the cursor or editing cancels dictation. If text does not appear, check the field before copying and pasting the result from parla.", color = Muted, fontSize = 12.sp, lineHeight = 20.sp)
+        Text("If you change fields, move the cursor or edit while dictating, parla stops and keeps your words without typing them. If text does not appear, check the field before copying and pasting the result from parla.", color = Muted, fontSize = 12.sp, lineHeight = 20.sp)
     }
 }
 @Composable

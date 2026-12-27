@@ -20,6 +20,8 @@ class BubbleWindow(
     private val onRelease: () -> Unit,
     private val onCancel: () -> Unit,
     private val onAction: (BubbleAction) -> Unit,
+    /** Android took the hold gesture away; not the user's Cancel. */
+    private val onHoldCancel: () -> Unit = onCancel,
 ) {
     private var actions = emptyList<BubbleAction>()
     private val wm = context.getSystemService(WindowManager::class.java)
@@ -99,7 +101,7 @@ class BubbleWindow(
                     holding = false
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    handler.removeCallbacks(hold); if (holding) onCancel(); holding = false
+                    handler.removeCallbacks(hold); if (holding) onHoldCancel(); holding = false
                     if (dragging) { dragging = false; applyPlacement() } // abandoned drag: back to the saved side
                 }
             }

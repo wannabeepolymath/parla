@@ -12,6 +12,34 @@ import org.junit.Test
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class InsertionLeaseTest {
+    @Test fun fieldLossKeepsOrdinaryDictationWithConsent() {
+        assertTrue("ordinary dictation should finish", keepsSpeech(command = false, privateEditor = false, consent = true))
+    }
+
+    @Test fun fieldLossDiscardsACommand() {
+        assertFalse(keepsSpeech(command = true, privateEditor = false, consent = true))
+    }
+
+    @Test fun fieldLossDiscardsSpeechFromAPrivateEditor() {
+        assertFalse(keepsSpeech(command = false, privateEditor = true, consent = true))
+    }
+
+    @Test fun fieldLossDiscardsSpeechWithoutConsent() {
+        assertFalse(keepsSpeech(command = false, privateEditor = false, consent = false))
+    }
+
+    @Test fun fieldLossCallbackCannotConsumeTheLeaseItIsFinishing() {
+        lateinit var captured: InsertionLease
+        var called = false
+        captured = InsertionLease {
+            called = true
+            assertFalse(captured.valid)
+            assertFalse(captured.consume())
+        }
+        captured.invalidate()
+        assertTrue(called)
+    }
+
     @Test fun editorInvalidationCancelsPendingWorkBeforeItCanProduceAResult() = runTest {
         val provider = CompletableDeferred<String>()
         var result: String? = null
