@@ -72,7 +72,9 @@ internal class DictationFlow(private val pipeline: Pipeline = Pipeline(), privat
             // Capture-time opt-in, like desktop permitsOriginalCopy: ordinary dictation only, not a preset transform.
             val keepOriginal = transform == null && frozen.settings.keepLastOriginal && frozen.settings.outputMode != "selectedPreset"
             var original: OriginalCopyOwner.Attempt? = null
-            val insertion = if(fieldLost()) FIELD_LOST else timing.span(null,TimingStage.insertion,finish = { if(it == INSERTED) TimingOutcome.ok else TimingOutcome.unconfirmed }) { deliver(text) {
+            // History off and too long for the five-minute card: the words are gone, so the note must not say they were kept.
+            val lost = if(frozen.settings.noHistory && !retained) FIELD_LOST.removeSuffix(" Text kept in parla.") else FIELD_LOST
+            val insertion = if(fieldLost()) lost else timing.span(null,TimingStage.insertion,finish = { if(it == INSERTED) TimingOutcome.ok else TimingOutcome.unconfirmed }) { deliver(text) {
                 if(!operation.authorizeDispatch()) false else {
                     if(keepOriginal) original = originals.dispatched() else originals.clear()
                     val uncertain = "Text may have been inserted. Check the field before pasting."

@@ -263,4 +263,17 @@ class DictationFlowTest {
     @Test fun validFieldWithHistoryOffInsertsOnce() = runBlocking {
         checkFinalFieldRead(noHistory = true, loseField = false)
     }
+
+    @Test fun lostTextTooLongForTheCardWithHistoryOffIsNotCalledKept() = runBlocking {
+        val words = "नमस्ते ".repeat(1800).trim() // both copies together exceed the card's 64 KiB
+        try {
+            val result = DictationFlow().run(PendingOperation(), LocalData(Settings(outputMode = "raw", noHistory = true)),
+                AppCategory.unknown, false, 600000, transcribe = { words }, key = { "" },
+                save = { _, _ -> error("history is off") }, deliver = { _, _ -> error("field lost") },
+                stage = { _, _ -> }, fieldLost = { true })
+            assertNull(RecoveryVault.current())
+            assertTrue(result.note, result.note.startsWith("Not inserted: the text field changed."))
+            assertFalse(result.note, result.note.contains("Text kept in parla."))
+        } finally { RecoveryVault.clear() }
+    }
 }
