@@ -456,7 +456,7 @@ import ParlaCore
     // MARK: Never wait
 
     var canSwitchKind: Bool {
-        guard draft == nil,let note = note,!switchingKind,settings().notesRoute != "off",transcript?.lines.isEmpty == false else { return false }
+        guard draft == nil,noteRead,let note = note,!switchingKind,settings().notesRoute != "off",transcript?.lines.isEmpty == false else { return false }
         return note.status == .ready || (note.status == .failed && note.failedStep == "notes")
     }
 
@@ -476,7 +476,10 @@ import ParlaCore
 
     func restorePrevious() {
         guard draft == nil,let id = selected else { return }
-        do { try controller.restorePreviousNotes(id) } catch { message = "Couldn't restore the previous notes." }
+        do {
+            try controller.restorePreviousNotes(id)
+            noteRead = false // the page still shows the replaced notes; a rewrite now would skip an edited copy's confirmation
+        } catch { message = "Couldn't restore the previous notes." }
         reload()
     }
 

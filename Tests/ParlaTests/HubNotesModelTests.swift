@@ -531,6 +531,18 @@ extension HubNotesModelTests {
         XCTAssertEqual(try r.library.load(id),record); XCTAssertEqual(try document(r,id),original)
     }
 
+    func testRewriteWaitsForTheRestoredNotesThenAsks() async throws {
+        let (r,fake) = try notesRig([Self.lecture]); defer { r.release() }
+        let id = try seed(r); try markEdited(r,id)
+        try r.library.writeNotes(id,JSONEncoder().encode(Self.doc(title:"Rewritten")),keepPrevious:true)
+        let model = await page(r,select:id), edited = try r.library.editedNotes(id)
+        XCTAssertFalse(edited.current); XCTAssertTrue(edited.previous); XCTAssertTrue(model.canSwitchKind)
+        model.restorePrevious(); model.switchKind("lecture")
+        XCTAssertFalse(model.switchingKind); await model.settled()
+        XCTAssertEqual(fake.calls,0); XCTAssertEqual(model.document?.edited,true)
+        model.switchKind("lecture"); XCTAssertEqual(model.rewriteConfirmation,Self.warning)
+    }
+
     func testFailedRegenerationKeepsSavedEdit() async throws {
         let (r,fake) = try notesRig([.failure(CredentialFailure("offline"))]); defer { r.release() }
         let id = try seed(r), model = await page(r,select:id)
