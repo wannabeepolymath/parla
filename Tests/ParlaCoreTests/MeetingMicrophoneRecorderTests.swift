@@ -116,6 +116,30 @@ private final class MeetingRecorderConverter: MeetingPCMConverting, @unchecked S
 }
 
 final class MeetingMicrophoneRecorderTests: XCTestCase {
+    func testHostStampKeepsWholeFramesWithinAMillisecond() {
+        let stamp = AVAudioTime.hostTime(forSeconds:10.00049) // 7.84 frames past ten seconds
+        XCTAssertEqual(MeetingRecorderRun.hostFrame(stamp,valid:true,now:stamp),160_007)
+    }
+
+    func testEmptyConverterOutputCannotSplitOrRetimeTheNextSamples() throws {
+        let ingress = MeetingAudioIngress(context:.init(session:UUID(),ownerGeneration:1,source:UUID(),sourceGeneration:7,
+            segment:UUID(),epoch:UUID()),recordsChunkTimes:true,spareChunks:1)
+        try ingress.reserve(id:UUID(),slot:1); try ingress.reserve(id:UUID(),slot:2); try ingress.activate()
+        let converter = MeetingRecorderConverter(), run = MeetingRecorderRun(ingress:ingress,makeConverter:{ _ in converter })
+        let buffer = MeetingRecorderEngine.buffer(.init(repeating:0.25,count:8_000))
+        run.gate.receive(buffer,hostFrame:160_000)
+        converter.feedFrames = 0
+        run.gate.receive(buffer,hostFrame:184_000)
+        converter.feedFrames = nil
+        run.gate.receive(buffer,hostFrame:168_000)
+        converter.tail = [0.5]
+        run.requestStop(); XCTAssertTrue(run.finish())
+        let d = try ingress.take(XCTUnwrap(ingress.readyPermit))
+        XCTAssertEqual(d.hostStart,160_000); XCTAssertEqual(d.frames,16_001)
+        XCTAssertEqual(d.bytes.suffix(2),Data([0,64]))
+        try ingress.retire(d.permit); XCTAssertTrue(ingress.facts.settled)
+    }
+
     func testHostStampRequiresValidityAndAcceptsAtMostFiveSecondsEitherWay() {
         func frame(_ seconds: Double, valid: Bool = true) -> Int64? {
             MeetingRecorderRun.hostFrame(AVAudioTime.hostTime(forSeconds:seconds),valid:valid,now:AVAudioTime.hostTime(forSeconds:10))

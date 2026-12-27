@@ -616,6 +616,65 @@ final class MeetingStreamingIngressLifecycleTests: XCTestCase {
         XCTAssertTrue(stamped.ledger.gaps.isEmpty)
     }
 
+    @MainActor func testContinuousRecordingKeepsExactTimesAndOneKnownSegment() async throws {
+        let r = try await record { try $0.feed(480_000,at:160_000); try $0.feed(8_000,at:640_000) }
+        XCTAssertEqual(r.chunks.map(\.timing),[
+            .init(pts:160_000,denominator:16_000,sample:0,rate:16_000,epoch:lifecycleID(200),mapping:.validated),
+            .init(pts:640_000,denominator:16_000,sample:480_000,rate:16_000,epoch:lifecycleID(200),mapping:.validated)])
+        XCTAssertEqual(r.ledger.segments.map(\.timing.mapping),[.unknown,.validated])
+        XCTAssertEqual(r.ledger.chunks.map(\.segment),[1,1])
+        let p = NoteTimeline.place(r.chunks)
+        XCTAssertEqual(r.chunks.compactMap { p.starts[$0.id] },[0,30_000])
+        XCTAssertEqual(p.end,30_500); XCTAssertTrue(p.gaps.isEmpty && !p.approximate)
+    }
+
+    @MainActor func testAppDropoutKeepsBothFullTracksWithin240Chunks() async throws {
+        let r = try await record(pair:true,timeout:.seconds(600)) { rig in
+            try rig.feed(8_000,at:160_000,track:1)
+            try rig.feed(8_000,at:184_000,track:1)
+            XCTAssertNil(rig.streams[1].readyPermit)
+            try rig.feed(464_000,at:192_000,track:1)
+            try rig.feed(480_000,at:160_000)
+            for i in 1..<120 {
+                // Both final chunks already have slots. At the ceiling no more can be reserved.
+                if i < 119 { for t in 0..<2 { try await rig.recharge(after:i,track:t) } }
+                let start = 160_000+Int64(i)*480_000
+                try rig.feed(480_000,at:start)
+                try rig.feed(480_000,at:start+16_000,track:1)
+            }
+        }
+        XCTAssertEqual(r.ledger.tracks.map(\.captured),[57_600_000,57_600_000])
+        XCTAssertEqual(r.chunks.count,240)
+        XCTAssertTrue(r.chunks.allSatisfy { $0.frames == 480_000 })
+        let unknown = r.chunks.filter { $0.timing.mapping == .unknown }
+        XCTAssertEqual(unknown.map(\.track),[1]); XCTAssertEqual(unknown.first?.sequence,0)
+        XCTAssertEqual(r.ledger.terminal?.mask,0)
+    }
+
+    @MainActor func testDropoutSplitsUnknownPrefixWithoutForgettingLastKnownEnd() async throws {
+        let r = try await record { rig in
+            // Each clock correction is one frame short of a second. The second known chunk ends at 1,120,000.
+            try rig.feed(480_000,at:160_000); try await rig.recharge(after:1)
+            try rig.feed(480_000,at:624_001); try await rig.recharge(after:2)
+            try rig.feed(6_400,at:1_088_002); try rig.input([0.25])
+            try rig.feed(8_000,at:1_110_403) // one second late, yet still before that known end
+        }
+        XCTAssertEqual(r.chunks.map(\.frames),[480_000,480_000,6_401,8_000])
+        XCTAssertEqual(r.chunks.map(\.timing.mapping),[.validated,.validated,.unknown,.validated])
+        XCTAssertEqual(r.chunks.last?.timing.pts,1_120_000)
+        XCTAssertEqual(r.ledger.chunks.map(\.segment),[1,1,2,3])
+    }
+
+    @MainActor func testShortPrefixDropoutReanchorsWithoutSplittingTheNextBuffer() async throws {
+        let r = try await record { rig in
+            try rig.feed(6_399,at:160_000)
+            try rig.input([0.25],hostFrame:182_399)
+            try rig.feed(8_000,at:182_400)
+        }
+        XCTAssertEqual(r.chunks.map(\.frames),[14_400])
+        XCTAssertEqual(r.chunks.first?.timing.mapping,.unknown)
+    }
+
     @MainActor func testChunkStartsAtFirstSampleInsideCrossingBuffer() async throws {
         let r = try await record { rig in
             try rig.feed(478_911,at:160_000)
