@@ -968,11 +968,11 @@ final class CorrectionWatcher {
 
     private func attach(inserted: String, dictionary: [String]) {
         pendingArm = nil
-        guard let (element, pid) = Self.focusedElement(), let value = Self.value(of: element) else { return }
+        guard let (element, pid) = Self.focusedElement() else { return }
         // Two different secure signals, same refusal — the field (a password
-        // field's masked value must never be diffed or logged) and the keyboard
+        // field's masked value must never be read, diffed or logged) and the keyboard
         // (some other process holds it, so nothing of ours landed anyway).
-        guard !Self.isSecure(element), !IsSecureEventInputEnabled() else { return }
+        guard !Self.isSecure(element), !IsSecureEventInputEnabled(), let value = Self.value(of: element) else { return }
         // Same proof the erase paths require before they touch a field: the text
         // immediately before the cursor is exactly what we typed. Anything Parla
         // cannot verify it wrote, it does not learn from.
