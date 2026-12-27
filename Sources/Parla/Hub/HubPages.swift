@@ -19,6 +19,7 @@ struct GeneralPage: View {
     @State private var showPermissions = false
     @State private var showAdvanced = false
     @State private var askingCloud = false
+    @State private var editingTemplates = false
     @FocusState private var baseURLFocused: Bool
 
     var body: some View {
@@ -229,6 +230,11 @@ struct GeneralPage: View {
                     }
                     .labelsHidden().frame(width: 210)
                 }
+                HubDivider()
+                HubRow("Note templates", detail: "Your own headings and instructions, in the kind menu of every note") {
+                    Button("Edit Templates…") { editingTemplates = true }.buttonStyle(HubButtonStyle())
+                        .sheet(isPresented: $editingTemplates) { HubNoteTemplatesView(model: model) }
+                }
                 if let accepted = model.settings.notesAcknowledgedAt {
                     HubDivider()
                     HubRow("Recording notice accepted on \(accepted.formatted(date: .abbreviated, time: .omitted))",
@@ -290,7 +296,7 @@ struct GeneralPage: View {
 
     private var notesRouteDetail: String? {
         switch model.settings.notesRoute {
-        case "provider": return "Sends the transcript text to \(notesProvider). Audio stays on this Mac."
+        case "provider": return "Sends the transcript text, and your template if you picked one, to \(notesProvider). Audio stays on this Mac."
         case "onDevice": return LocalCleanupNative.availability([]) == nil ? nil : "Apple Intelligence isn't available on this Mac, so notes can't be written here."
         default: return nil
         }
@@ -1198,7 +1204,7 @@ struct PrivacyPage: View {
                         Button("Manage") { model.requestedPage = .profiles }.buttonStyle(HubButtonStyle())
                     }
                     HubDivider()
-                    HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text.")
+                    HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text and the template you picked, if any.")
                 }
             }
 

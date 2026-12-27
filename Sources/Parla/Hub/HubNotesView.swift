@@ -13,6 +13,7 @@ struct HubNotesView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var confirmDelete = false
+    @State private var editingTemplates = false
     @FocusState private var editing: String?
 
     init(hub: HubModel, controller: MeetingHubController, openSettings: @escaping () -> Void) {
@@ -50,6 +51,7 @@ struct HubNotesView: View {
             Button("Cancel",role:.cancel) { notes.confirmRewrite(false) }
             Button("Write again") { notes.confirmRewrite(true) }
         }
+        .sheet(isPresented:$editingTemplates) { HubNoteTemplatesView(model:hub) }
     }
 
     // MARK: Library
@@ -198,11 +200,17 @@ struct HubNotesView: View {
                 Button("Auto") { notes.switchKind(nil) }
                 Divider()
                 ForEach(NoteKind.all,id:\.id) { kind in Button(kind.name) { notes.switchKind(kind.id) } }
+                Divider()
+                if !hub.settings.noteTemplates.isEmpty {
+                    ForEach(hub.settings.noteTemplates,id:\.id) { template in Button(template.name) { notes.switchKind(template.id) } }
+                    Divider()
+                }
+                Button("Edit templates…") { editingTemplates = true }
             } label: {
-                Text(notes.switchingKind ? "Writing notes…" : (NoteKind.named(note.kind)?.name ?? "Kind"))
+                Text(notes.switchingKind ? "Writing notes…" : notes.kindLabel)
             }
             .menuStyle(.borderlessButton).fixedSize().disabled(!notes.canSwitchKind).help(notes.editWait ?? "")
-            .accessibilityLabel("Kind of note: \(NoteKind.named(note.kind)?.name ?? "none")")
+            .accessibilityLabel("Kind of note: \(notes.kindName ?? "none")")
             if note.kindChosen == nil,notes.document != nil { Text("picked automatically").font(.system(size:12)) }
         }
     }
