@@ -251,6 +251,7 @@ enum NoteFiles {
     /// After the person's pause, or a call iOS did not resume from. The session's expiry is lifted first, so a recording
     /// note never holds one that can run out; a refused microphone leaves the note paused with its deadline.
     func resume() {
+        poll() // a pause that ran out, or a Stop already sent, ends the note before the microphone can start
         guard current != nil, paused else { return }
         guard pausedAt == nil || expireSession(at: .distantFuture) else { notice = Self.resumeFailed; return }
         do {
@@ -271,13 +272,15 @@ enum NoteFiles {
     /// Stop and Cancel from the lock screen or a shortcut arrive through the shared session; so does the time limit.
     func poll() {
         guard current != nil, let own = session else { return }
+        // An expired pause also lost its session, so it is told apart first. It needs no storage.
+        if let pausedAt, clock() - pausedFrom >= Self.maximumMs || Date() >= Self.pauseDeadline(pausedAt) { return stop(notice: Self.pauseExpired) }
         let shared: DictationSession?
         do { shared = try sessions().read() } catch { return } // unreadable storage never ends a recording
-        // An expired pause also lost its session, so it is told apart first.
-        if let pausedAt, clock() - pausedFrom >= Self.maximumMs || Date() >= Self.pauseDeadline(pausedAt) { return stop(notice: Self.pauseExpired) }
         if shared?.id != own.id || shared?.generation != own.generation || shared?.phase != .recording || shared?.command != SessionCommand.none {
             return stop()
         }
+        // The deadline could not be written when the person paused, or when a Resume failed: write it now.
+        if let pausedAt, let expires = shared?.expires, expires > Self.pauseDeadline(pausedAt).addingTimeInterval(1) { expireSession(at: Self.pauseDeadline(pausedAt)) }
         if pausedAt == nil, clock() - origin >= Self.maximumMs { paused ? stop() : rollOver() }
     }
 
@@ -386,7 +389,7 @@ enum NoteFiles {
             else if let last = capture.gaps.indices.last, capture.gaps[last].endMs == nil { capture.gaps[last].endMs = max(now - origin, capture.gaps[last].startMs) }
             try capture.save(folder)
         } catch { return end(notice: Self.saveFailed, seal: false) }
-        if let at = pausedAt { origin = now - chunkStart; started = started?.addingTimeInterval(Date().timeIntervalSince(at)) } else { chunkStart = now - origin }
+        if let at = pausedAt { origin = now - chunkStart; started = started?.addingTimeInterval(Date().timeIntervalSince(at)) } else { chunkStart = max(now - origin, chunkStart) }
         pausedAt = nil; paused = false; notice = nil
         showActivity(RecordingActivity.ContentState.noteRecording)
     }

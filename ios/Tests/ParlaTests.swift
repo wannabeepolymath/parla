@@ -925,6 +925,58 @@ final class NotesHomeTests: XCTestCase {
         notes.resume(); notes.poll()
         XCTAssertTrue(notes.current == id, "Resume in the same part"); XCTAssertEqual(try capture(id).state, .recording)
     }
+    func testResumeAfterFourHoursSavesTheNoteInsteadOfRestarting() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.pause()
+        fake.ms += 14_400_000; notes.resume()
+        XCTAssertFalse(notes.recording); XCTAssertEqual(fake.starts, 1)
+        XCTAssertEqual(notes.notice, "Paused for four hours, so the note ended. Saved.")
+        XCTAssertEqual(try record(id).durationMs, 1_000); XCTAssertEqual(try capture(id).gaps, [])
+    }
+
+    func testResumeAfterAStopWasSentDoesNotStartTheMicrophone() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.pause()
+        let session = try XCTUnwrap(try store.read())
+        try store.command(.stop, id: session.id, generation: session.generation)
+        notes.resume()
+        XCTAssertFalse(notes.recording); XCTAssertEqual(fake.starts, 1); XCTAssertEqual(try capture(id).state, .stopped)
+    }
+
+    func testFourHourPauseEndsTheNoteWhileStorageIsUnreadable() async throws {
+        let notes = recorder()
+        try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 1_000; notes.pause()
+        fake.storeUnavailable = true; fake.ms += 14_399_999; notes.poll()
+        XCTAssertTrue(notes.recording)
+        fake.ms += 1; notes.poll()
+        XCTAssertFalse(notes.recording); XCTAssertEqual(notes.notice, "Paused for four hours, so the note ended. Saved.")
+    }
+
+    func testMissedPauseDeadlineIsWrittenOnceStorageReturns() async throws {
+        let notes = recorder()
+        try await notes.start(route: "off")
+        fake.storeUnavailable = true; notes.pause(); fake.storeUnavailable = false
+        XCTAssertEqual(try store.read()?.expires, .distantFuture)
+        notes.poll()
+        XCTAssertTrue(notes.paused)
+        XCTAssertEqual(try XCTUnwrap(try store.read()?.expires).timeIntervalSinceNow, 14_400, accuracy: 60)
+        notes.resume(); notes.poll()
+        XCTAssertTrue(notes.recording)
+        XCTAssertFalse(notes.paused); XCTAssertEqual(try store.read()?.expires, .distantFuture)
+    }
+
+    func testAudioAfterACallNeverOverlapsTheLastSample() async throws {
+        let notes = recorder()
+        let id = try await notes.start(route: "off")
+        notes.append(speech(16_000)); fake.ms = 990; notes.interruptionBegan()
+        fake.ms = 999; notes.resume()
+        notes.append(speech(1_600)); fake.ms = 1_100; notes.pause(); notes.stop()
+        XCTAssertEqual(try capture(id).chunks.map(\.startMs), [0, 1_000]); XCTAssertEqual(try record(id).durationMs, 1_100)
+    }
+
     func testFourHourPauseFreesTheSessionAndSavesOnPoll() async throws {
         let notes = recorder()
         let id = try await notes.start(route: "off")
@@ -946,8 +998,8 @@ final class NotesHomeTests: XCTestCase {
         fake.ms += NoteRecorder.maximumMs
         XCTAssertEqual(try store.read(now: deadline)?.active, false)
         let keyboard = try store.request(destination: .keyboard, document: UUID(), instance: UUID())
-        notes.resume()
-        XCTAssertTrue(notes.paused); XCTAssertEqual(fake.starts, 1)
+        notes.resume() // the pause ran out: the note ends here, without waiting for the next poll
+        XCTAssertFalse(notes.recording); XCTAssertEqual(fake.starts, 1)
         notes.poll()
         XCTAssertFalse(notes.recording); XCTAssertEqual(notes.notice, NoteRecorder.pauseExpired)
         XCTAssertEqual(try record(id).durationMs, 1_000)
