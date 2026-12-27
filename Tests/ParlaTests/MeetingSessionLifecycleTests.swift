@@ -129,10 +129,10 @@ final class LifecycleMeetingBottom: MeetingStorageBottom {
 }
 
 private func lifecycleID(_ n: UInt64) -> UUID { UUID(uuidString:String(format:"00000000-0000-0000-0000-%012llx",n))! }
-private func lifecycleWAV() -> Data {
+private func lifecycleWAV(frames: Int = 8_000) -> Data {
     func le(_ n: Int,_ count: Int) -> Data { Data((0..<count).map { UInt8(truncatingIfNeeded:n >> ($0*8)) }) }
     var bytes = Data("RIFF".utf8)
-    bytes.append(le(16_036,4))
+    bytes.append(le(36+frames*2,4))
     bytes.append(Data("WAVEfmt ".utf8))
     bytes.append(le(16,4))
     bytes.append(le(1,2))
@@ -142,8 +142,8 @@ private func lifecycleWAV() -> Data {
     bytes.append(le(2,2))
     bytes.append(le(16,2))
     bytes.append(Data("data".utf8))
-    bytes.append(le(16_000,4))
-    bytes.append(Data(repeating:0,count:16_000))
+    bytes.append(le(frames*2,4))
+    bytes.append(Data(repeating:0,count:frames*2))
     return bytes
 }
 private func lifecycleProvenance(_ observed: Bool) throws -> MeetingSession.Provenance {
@@ -1749,6 +1749,13 @@ extension MeetingStreamingIngressLifecycleTests {
         return copy
     }
 
+    private func restore(_ image: Node,to disk: LifecycleMeetingBottom) throws {
+        disk.top.s = image.s; disk.top.children = image.children
+        var root = disk.top
+        for part in disk.rootURL.path.split(separator:"/") { root = try XCTUnwrap(root.children[String(part)]) }
+        disk.rootNode = root
+    }
+
     @MainActor private func checkRecovery(_ cuts: [Cut]) async throws {
         for timed in [false,true] {
             var images: [(Int,Cut,Node)] = []
@@ -1825,10 +1832,8 @@ extension MeetingStreamingIngressLifecycleTests {
         try notes.library.create(.init(id:id,created:1_000_000_000_000,sources:[.init(label:"Microphone",kind:"microphone")],
                                        status:.recording,route:"onDevice",audioKept:true))
         let disk = try notes.bottom(note:id)
-        disk.top.s = image.s; disk.top.children = image.children
-        var root = disk.top
-        for part in disk.rootURL.path.split(separator:"/") { root = try XCTUnwrap(root.children[String(part)]) }
-        disk.rootNode = root
+        try restore(image,to:disk)
+        let root = try XCTUnwrap(disk.rootNode)
         let before = try MeetingSession.Ledger.decode(disk.metadata)
         let normal = cut == .normalStop
         XCTAssertEqual(before.state,normal ? .stopped : .active,label)
@@ -1896,6 +1901,303 @@ extension MeetingStreamingIngressLifecycleTests {
                 XCTAssertEqual(bytes,wav,label)
             } catch { XCTFail("\(label) complete WAV could not be read: \(error)") }
             try reader.detach()
+        }
+    }
+
+    private func recoveryStore(_ disk: LifecycleMeetingBottom, at now: Int64 = 1_000_000_000_000) -> MeetingSessionStore {
+        MeetingSessionStore(root:disk.rootURL,profile:.init(),bottom:disk,wallClock:{now})
+    }
+
+    // Use the normal store writer. For a registered chunk, leave its full WAV in place before B publishes.
+    @discardableResult private func prepare(_ disk: LifecycleMeetingBottom,
+        _ chunks: [(track: Int,frames: Int,stage: MeetingSession.Stage)] = [], stopped: Bool = false) throws -> MeetingSession.Ledger {
+        let store = recoveryStore(disk), session = UUID()
+        let timing = MeetingSession.Timing(pts:0,denominator:1,sample:0,rate:16_000,epoch:UUID(),mapping:.unknown)
+        let tracks = 0...(chunks.map(\.track).max() ?? 0)
+        let sources = tracks.map { MeetingSession.Selection(instance:UUID(),kind:$0 == 0 ? .microphone : .selectedApplication,label:"Input",generation:1) }
+        let segments = tracks.map { MeetingSession.Segment(id:UUID(),track:$0,generation:1,timing:timing,canonicalStart:0) }
+        _ = try store.admit(owner:UUID(),session:session,selections:sources,segments:segments,authorized:{true})
+        for (track,frames,stage) in chunks {
+            let t = try MeetingSession.Ledger.decode(disk.metadata).tracks[track], wav = lifecycleWAV(frames:frames)
+            let input = try MeetingSessionStore.ChunkInput(session:session,source:sources[track].instance,id:UUID(),generation:1,track:track,
+                sourceGeneration:1,segment:segments[track].id,sequence:t.sequence,start:t.captured,frames:UInt64(frames),timing:timing,bytes:wav)
+            let a = try store.chunkA(input,authorized:{true})
+            if stage == .registered {
+                let node = try XCTUnwrap(disk.rootNode?.children[MeetingSession.uuid(input.id)+".source.pending"])
+                node.body = .metadata(wav); node.s.st_size = Int64(wav.count); node.s.st_mtimespec.tv_sec += 1
+            } else {
+                let b = try store.chunkB(a,bytes:wav,authorized:{true})
+                if stage == .sealed { _ = try store.chunkC(b,authorized:{true}) }
+            }
+        }
+        if stopped { _ = try store.terminal(reason:.normalStop,unknownMask:0,generation:1,holdEpoch:1,flags:0,authorized:{true}) }
+        try store.detach(); disk.reset(); disk.payloadReads = 0
+        return try MeetingSession.Ledger.decode(disk.metadata)
+    }
+
+    @discardableResult private func interrupt(_ store: MeetingSessionStore) throws -> MeetingSessionStore.Receipt {
+        try store.terminal(reason:.interrupted,unknownMask:3,generation:0,holdEpoch:1,flags:1,authorized:{true})
+    }
+
+    func testNoteRecoveryRefusesAmbiguousStraysWithoutUnlinking() throws {
+        let id = MeetingSession.uuid(lifecycleID(0xabcdef)), source = id+".source.pending", result = id+".result.pending"
+        for draft in [false,true] {
+            for scenario in ["nonempty","two","uppercase","malformed","activeResult","stoppedSource","foreign","unlistedWAV","deleting","linked"] {
+                let disk = LifecycleMeetingBottom(), label = "\(scenario), draft \(draft)"
+                try prepare(disk,stopped:scenario == "stoppedSource")
+                if scenario == "deleting" {
+                    let store = recoveryStore(disk)
+                    _ = try store.bootstrap()
+                    _ = try store.deleteIntent(id:UUID(),terminalGeneration:1,holdEpoch:1,authorized:{true})
+                    try store.detach()
+                }
+                switch scenario {
+                case "nonempty": try disk.add(source,data:Data([1]))
+                case "two": try disk.add(source); try disk.add(MeetingSession.uuid(UUID())+".source.pending")
+                case "uppercase": try disk.add(id.uppercased()+".source.pending")
+                case "malformed": try disk.add("not-a-uuid.source.pending")
+                case "activeResult","deleting": try disk.add(result)
+                case "stoppedSource": try disk.add(source)
+                case "foreign": try disk.add(source); try disk.add("foreign.txt")
+                case "unlistedWAV": try disk.add(source); try disk.add(id+".source.wav")
+                default: try disk.add(source); disk.rootNode?.children[source]?.s.st_nlink = 2
+                }
+                if draft { try disk.add("manifest.next",data:Data([123])) }
+                disk.reset()
+                let root = try XCTUnwrap(disk.rootNode), files = root.children.mapValues { $0.bytes(0,$0.length) }
+                let store = recoveryStore(disk)
+                XCTAssertThrowsError(try store.bootstrap(),label)
+                XCTAssertEqual(root.children.mapValues { $0.bytes(0,$0.length) },files,label)
+                XCTAssertFalse(disk.events.contains { $0.0 == "unlink" },label)
+                XCTAssertEqual(disk.payloadReads,0,label)
+                XCTAssertTrue(disk.descriptors.isEmpty,label)
+            }
+        }
+    }
+
+    func testNoteRecoveryDiscardsOneEmptyPlaceholderBeforeOpening() throws {
+        for stopped in [false,true] {
+            for draft in [false,true] {
+                let disk = LifecycleMeetingBottom()
+                let ledger = try prepare(disk,[(0,8000,.sealed)],stopped:stopped), names = disk.names
+                let name = MeetingSession.uuid(UUID())+(stopped ? ".result.pending" : ".source.pending")
+                let outside = Node(name:name,inode:42,directory:false)
+                disk.top.children[name] = outside
+                try disk.add(name)
+                if draft { try disk.add("manifest.next",data:Data([123])) }
+                let store = recoveryStore(disk)
+                XCTAssertEqual(try store.bootstrap().session,ledger.session)
+                XCTAssertEqual(disk.names,names); XCTAssertEqual(disk.payloadReads,0)
+                XCTAssertTrue(disk.top.children[name] === outside); XCTAssertEqual(outside.s.st_nlink,1)
+                XCTAssertEqual(store.lastOperation?.cost.syncAttempts,1)
+                XCTAssertLessThan(try XCTUnwrap(disk.events.lastIndex { $0.0 == "unlink" }),try XCTUnwrap(disk.events.lastIndex { $0.0 == "directory-sync" }))
+                try interrupt(store)
+                XCTAssertEqual(try store.metadata()?.terminal,stopped ? .normalStop : .interrupted)
+                XCTAssertEqual(try store.readSource(session:ledger.session,chunk:ledger.chunks[0].id,authorized:{true}),lifecycleWAV())
+                try store.detach()
+            }
+        }
+    }
+
+    @MainActor func testNoteRecoveryExpiredRecordingWithStrayStillExpires() async throws {
+        let notes = HubNoteFixture(bottom:nil), id = UUID()
+        defer { notes.remove() }
+        try notes.library.create(.init(id:id,created:1_000_000_000_000,sources:[.init(label:"Microphone",kind:"microphone")],
+                                       status:.recording,route:"onDevice",audioKept:true))
+        let disk = try notes.bottom(note:id), ledger = try prepare(disk,[(0,8000,.registered)])
+        let stray = MeetingSession.uuid(UUID())+".source.pending"
+        try disk.add(stray)
+        let hub = try MeetingHubRig(notes:notes)
+        defer { hub.release() }
+        hub.clock = ledger.expires
+        hub.controller.maintainSavedMeeting()
+        guard await hubComplete({ await hub.controller.drainActions() }) else { return }
+        let record = try notes.library.load(id)
+        XCTAssertEqual(record.status,.failed); XCTAssertFalse(record.audioKept)
+        XCTAssertEqual(record.failure,"This recording expired before Parla could reopen it.")
+        XCTAssertTrue(disk.events.contains { $0.0 == "unlink" && $0.1 == stray })
+        XCTAssertTrue(disk.names.isEmpty); XCTAssertNil(hub.controller.model.metadata)
+        XCTAssertEqual(disk.payloadReads,0)
+    }
+
+    func testNoteRecoveryLeavesUnverifiedAudioUntouched() throws {
+        for stage in [MeetingSession.Stage.registered,.written] {
+            for fault in ["hash","identity","short","oversize","mode","link","absent"] {
+                let disk = LifecycleMeetingBottom(), label = "\(stage) \(fault)"
+                let ledger = try prepare(disk,[(0,8000,.sealed),(0,8000,stage)]), tail = ledger.chunks[1]
+                let node = try XCTUnwrap(disk.rootNode?.children[tail.pending])
+                var bytes = node.bytes(0,node.length)
+                switch fault {
+                case "hash": bytes[44] ^= 1
+                case "identity": node.s.st_ino += 100
+                case "short": bytes.removeLast()
+                case "oversize": bytes.append(0)
+                case "mode": node.s.st_mode = S_IFREG | 0o644
+                case "link": node.s.st_nlink = 2
+                default:
+                    // The lookup misses after enumeration. The original entry is back for the exit audit.
+                    let root = try XCTUnwrap(disk.rootNode)
+                    disk.namedFault = { _,name in if name == tail.pending { root.children[name] = nil } }
+                    disk.observe = { op,_ in if op == "encode-ledger" { root.children[tail.pending] = node } }
+                }
+                node.body = .metadata(bytes); node.s.st_size = Int64(bytes.count)
+                let member = SavedAudioImportStorage.Member(node.s), names = disk.names, store = recoveryStore(disk)
+                _ = try store.bootstrap(); XCTAssertEqual(disk.payloadReads,0,label)
+                XCTAssertEqual(store.lastOperation?.cost.syncAttempts,0,label)
+                try interrupt(store)
+                XCTAssertEqual(disk.payloadReads > 0,fault == "hash",label)
+                XCTAssertEqual(try MeetingSession.Ledger.decode(disk.metadata).chunks,ledger.chunks,label)
+                XCTAssertEqual(disk.names,names,label)
+                XCTAssertTrue(disk.rootNode?.children[tail.pending] === node,label)
+                XCTAssertEqual(SavedAudioImportStorage.Member(node.s),member,label)
+                XCTAssertEqual(node.bytes(0,node.length),bytes,label)
+                let saved = try XCTUnwrap(store.metadata()), timeline = NoteTimeline.place(saved.chunks)
+                XCTAssertFalse(saved.unavailable,label); XCTAssertEqual(timeline.end,500,label)
+                XCTAssertEqual(timeline.starts,[ledger.chunks[0].id:0],label)
+                XCTAssertEqual(try store.readSource(session:ledger.session,chunk:ledger.chunks[0].id,authorized:{true}),lifecycleWAV(),label)
+                try store.detach()
+            }
+        }
+    }
+
+    func testNoteRecoveryTailThresholdAndKeep() throws {
+        let disk = LifecycleMeetingBottom(), ledger = try prepare(disk,[(0,6400,.written),(0,6399,.registered)])
+        let store = recoveryStore(disk)
+        _ = try store.bootstrap(); try interrupt(store)
+        XCTAssertEqual(try store.metadata()?.chunks.map(\.stage),[.sealed,.tooShort])
+        try store.setKeep(true,authorized:{true}); try store.detach()
+        let kept = recoveryStore(disk,at:ledger.expires)
+        XCTAssertFalse(try kept.bootstrap().expired)
+        try kept.sweepRawAudio(authorized:{true})
+        XCTAssertTrue(try XCTUnwrap(kept.metadata()).kept)
+        XCTAssertEqual(try kept.readSource(session:ledger.session,chunk:ledger.chunks[0].id,authorized:{true}),lifecycleWAV(frames:6400))
+        XCTAssertEqual(disk.rootNode?.children[ledger.chunks[1].final]?.bytes(0,MeetingSession.sourceBytes),lifecycleWAV(frames:6399))
+        try kept.detach()
+    }
+
+    func testNoteRecoveryTwoFullTracksFitOneInterruptedPhase() throws {
+        let disk = LifecycleMeetingBottom(), ledger = try prepare(disk,[(0,480_000,.registered),(1,480_000,.written)])
+        let store = recoveryStore(disk)
+        _ = try store.bootstrap(); XCTAssertEqual(disk.payloadReads,0)
+        let receipt = try interrupt(store), cost = receipt.cost
+        XCTAssertEqual(receipt.phase,.interrupted); XCTAssertEqual(cost.publications,1)
+        XCTAssertLessThanOrEqual(cost.validates,32); XCTAssertLessThanOrEqual(cost.enumerations,2)
+        XCTAssertLessThanOrEqual(cost.credits,65_536)
+        XCTAssertLessThanOrEqual(cost.credits-cost.retirement+512+17,65_536) // Work.charge reserves unwind and failure
+        XCTAssertLessThanOrEqual(cost.fixed,2048-17); XCTAssertLessThanOrEqual(cost.progress,1024)
+        XCTAssertEqual(try store.metadata()?.chunks.map(\.stage),[.sealed,.sealed])
+        for chunk in ledger.chunks {
+            let sync = try XCTUnwrap(disk.events.firstIndex { $0 == ("file-sync",chunk.pending) })
+            XCTAssertLessThan(sync,try XCTUnwrap(disk.events.firstIndex { $0 == ("read-open",chunk.pending) }))
+            XCTAssertEqual(try store.readSource(session:ledger.session,chunk:chunk.id,authorized:{true}),lifecycleWAV(frames:480_000))
+        }
+        try store.detach()
+    }
+
+    @MainActor func testNoteRecoveryCanRestartDuringInterruptionPublication() async throws {
+        let disk = LifecycleMeetingBottom(), ledger = try prepare(disk,[(0,8000,.registered)]), chunk = ledger.chunks[0]
+        let store = recoveryStore(disk)
+        _ = try store.bootstrap()
+        var cuts: [(String,Node)] = []
+        disk.observe = { op,name in
+            func save(_ label: String) { cuts.append((label,Self.snapshot(disk.top))) }
+            if op == "read-open",name == chunk.pending { save("audio synced") }
+            if name == "manifest.next" {
+                switch op {
+                case "encode-ledger": save("audio renamed")
+                case "created": save("empty"); disk.writeLimit = 256
+                case "write" where disk.rootNode?.children["manifest.next"]?.length == 256:
+                    save("prefix"); disk.writeLimit = .max
+                case "input-hash": save("full")
+                case "rename": save("draft synced")
+                default: break
+                }
+            }
+            if op == "publication" { save("published") }
+        }
+        try interrupt(store); disk.observe = nil; try store.detach()
+        XCTAssertEqual(cuts.map(\.0),["audio synced","audio renamed","empty","prefix","full","draft synced","published"])
+        for (label,image) in cuts {
+            let rig = MeetingLifecycleRig()
+            try restore(image,to:rig.bottom)
+            let before = try MeetingSession.Ledger.decode(rig.bottom.metadata)
+            XCTAssertEqual(before.chunks[0].stage,label == "published" ? .sealed : .registered,label)
+            XCTAssertTrue(rig.bottom.names.contains(label == "audio synced" ? chunk.pending : chunk.final),label)
+            await rig.owner.refresh()
+            XCTAssertEqual(rig.owner.state,.stopped,label)
+            XCTAssertEqual(rig.owner.metadata?.chunks.map(\.stage),[.sealed],label)
+            XCTAssertFalse(rig.bottom.names.contains("manifest.next"),label)
+            XCTAssertEqual(try rig.store.readSource(session:ledger.session,chunk:chunk.id,authorized:{true}),lifecycleWAV(),label)
+            rig.owner.reserveQuit(); try await rig.owner.committedDetach()
+        }
+    }
+
+    @MainActor func testNoteRecoveryFinishesLastTwoThenOldestOnReopen() async throws {
+        let rig = MeetingLifecycleRig(), disk = rig.bottom
+        let ledger = try prepare(disk,[(0,8000,.written),(0,8000,.registered),(0,8000,.written)])
+        let first = recoveryStore(disk)
+        _ = try first.bootstrap(); try interrupt(first)
+        XCTAssertEqual(try first.metadata()?.chunks.map(\.stage),[.written,.sealed,.sealed])
+        XCTAssertTrue(disk.names.contains(ledger.chunks[0].pending))
+        try first.detach()
+        await rig.owner.refresh()
+        XCTAssertEqual(rig.owner.metadata?.chunks.map(\.stage),[.sealed,.sealed,.sealed])
+        XCTAssertEqual(try rig.store.readSource(session:ledger.session,chunk:ledger.chunks[0].id,authorized:{true}),lifecycleWAV())
+        rig.owner.reserveQuit(); try await rig.owner.committedDetach()
+    }
+
+    func testNoteRecoverySkipsRemovedAndRemovingChunksBeforeCountingTwo() throws {
+        let disk = LifecycleMeetingBottom()
+        var ledger = try prepare(disk,[(0,8000,.registered),(0,8000,.written),(0,8000,.written),(0,8000,.written)],stopped:true)
+        let root = try XCTUnwrap(disk.rootNode), removing = ledger.chunks[2], removed = ledger.chunks[3]
+        ledger.retention?.removing = removing.id; ledger.chunks[3].audioRemoved = true
+        root.children.removeValue(forKey:removed.pending)
+        let data = try ledger.encoded(tier:MeetingSession.terminalBytes), manifest = try XCTUnwrap(root.children["manifest.json"])
+        manifest.body = .metadata(data); manifest.s.st_size = Int64(data.count)
+        let store = recoveryStore(disk)
+        _ = try store.bootstrap(); try interrupt(store)
+        let after = try MeetingSession.Ledger.decode(disk.metadata)
+        XCTAssertEqual(after.terminal,ledger.terminal); XCTAssertEqual(after.chunks.map(\.stage),[.sealed,.sealed,.written,.written])
+        XCTAssertEqual(after.chunks[2...],ledger.chunks[2...])
+        XCTAssertFalse(disk.events.contains { $0.1 == removing.pending || $0.1 == removed.pending })
+        XCTAssertTrue(disk.names.contains(removing.pending))
+        try store.sweepRawAudio(authorized:{true})
+        XCTAssertFalse(disk.names.contains(removing.pending))
+        XCTAssertEqual(try store.metadata()?.chunks.map(\.audioRemoved),[false,false,true,true])
+        try store.detach()
+    }
+
+    func testNoteRecoverySweepsOrResumesDeletingRegisteredFinalName() throws {
+        for delete in [false,true] {
+            let disk = LifecycleMeetingBottom()
+            let ledger = try prepare(disk,[(0,8000,.written),(0,8000,.written),(0,8000,.registered)],stopped:true)
+            let root = try XCTUnwrap(disk.rootNode), tail = ledger.chunks[2]
+            let node = try XCTUnwrap(root.children.removeValue(forKey:tail.pending))
+            node.name = tail.final; node.s.st_ctimespec.tv_sec += 1; root.children[tail.final] = node
+            let now = ledger.admitted + MeetingSession.RecordingPolicy.failedAudioRetention
+            let store = recoveryStore(disk,at:now)
+            _ = try store.bootstrap()
+            if delete {
+                let intent = try store.deleteIntent(id:UUID(),terminalGeneration:1,holdEpoch:1,authorized:{true})
+                XCTAssertEqual(try store.deleteSlice(intent,authorized:{true}).deletionRemaining,1)
+                try store.detach()
+                XCTAssertTrue(disk.names.contains(tail.final))
+                let next = recoveryStore(disk,at:now)
+                XCTAssertEqual(try next.bootstrap().state,.deleting)
+                let resumed = try next.resumeDeletion(authorized:{true})
+                XCTAssertEqual(resumed.deletionRemaining,1)
+                let slice = try next.deleteSlice(resumed,authorized:{true})
+                let dead = try next.deleteAuthority(slice,authorized:{true})
+                _ = try next.deleteClose(dead,authorized:{true})
+                XCTAssertTrue(disk.names.isEmpty)
+            } else {
+                try store.sweepRawAudio(authorized:{true})
+                XCTAssertEqual(try store.metadata()?.chunks.map(\.audioRemoved),[true,true,true])
+                XCTAssertEqual(disk.names,["lock","owner.json","manifest.json"])
+                try store.detach()
+            }
+            XCTAssertEqual(node.s.st_nlink,0); XCTAssertEqual(disk.payloadReads,0)
+            XCTAssertTrue(disk.descriptors.isEmpty)
         }
     }
 
