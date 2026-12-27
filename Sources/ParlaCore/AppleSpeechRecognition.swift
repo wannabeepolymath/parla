@@ -224,8 +224,9 @@ public final class AppleSpeechRecognition: RecognitionClient {
                 let text = try results.completed(through: AppleSpeechTime(input.frames, input.format.rate))
                 return .completed(.init(text: text, requestedLocale: locale, resolvedLocale: locale))
             } catch {
-                // A failure nothing revoked is Apple's own: cleanup that then runs past the limit is not a timeout.
-                lock.withLock { if !revokedValue { failedValue = true } }
+                // A failure before the limit that nothing revoked is Apple's own: cleanup that then runs past the limit is not a timeout.
+                let early = clock.now() < deadline
+                lock.withLock { if !revokedValue, early { failedValue = true } }
                 cancel.revoke(); await cancel.join(); _ = await collector.value
                 return .failed(error is CancellationError ? .clientUnavailable : .appleSpeech)
             }

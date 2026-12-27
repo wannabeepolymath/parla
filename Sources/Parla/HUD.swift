@@ -685,7 +685,7 @@ final class HUD: @unchecked Sendable {
         let c = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(c) }) ?? Self.activeScreen() else { return }
         let f = screen.frame, vis = screen.visibleFrame
-        let pf = isIdle ? idlePillFrame(for: dockEdge) : HUD.activePillFrame
+        let pf = isIdle ? idlePillFrame(for: dockEdge) : pill.frame.width > HUD.activePillFrame.width ? pill.frame : HUD.activePillFrame // a widened error or action pill
         let pc = NSPoint(x: panel.frame.minX + pf.midX, y: panel.frame.minY + pf.midY)
         // left/right off the true screen edge; top/bottom off visibleFrame.
         let dists: [(DockEdge, CGFloat)] = [

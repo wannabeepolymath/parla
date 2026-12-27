@@ -244,6 +244,17 @@ final class AppleSpeechTests: XCTestCase {
         XCTAssertEqual(session.cancelCalls, 1)
         XCTAssertNil(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage)
     }
+    func testDeadlineSeenFirstByTheInputLoopStillReportsTimeout() async throws {
+        let session = SpeechTestSession()
+        var factory = factory(session)
+        factory.appleClock = SpeechDeadlineClock().clock // its watchdog is never advanced, so it cannot fire first
+        // The limit passes once audio is being fed, so the input loop, not the watchdog, notices it.
+        factory.appleClock.now = { session.converterCalls == 0 ? 100 : 161 }
+        let handle = try await factory.acquire(request: RecognitionRequest(settings: settings()))
+        let result = await handle.recognize(audio, pass: .fullFinal)
+        XCTAssertNil(result.text)
+        XCTAssertEqual(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage, AppleSpeechRefusal.deadline.message)
+    }
     func testFailedAppleFinalizationHasNoDeadlineMessage() async throws {
         let session = SpeechTestSession(), clock = SpeechDeadlineClock()
         session.finalizeFailure = true
