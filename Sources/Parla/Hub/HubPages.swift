@@ -1173,9 +1173,13 @@ struct PrivacyPage: View {
                 // A profile can pick the Cloud engine while the main engine is local; consent is still required to upload.
                 let everywhere = model.settings.recognitionEngine == .cloud
                 if model.settings.cloudTranscription.consented,
-                   everywhere || model.settings.profiles.contains(where: { $0.recognitionEngine == .cloud }) {
+                   everywhere || model.settings.profiles.contains(where: {
+                       // Ask the resolver, so a profile that is off, invalid or shadowed doesn’t count.
+                       ProfileResolver.resolve(model.settings, at: ProfileDestination(bundleID: $0.targetKind == .app ? $0.target : "com.apple.Safari",
+                           browserURL: $0.targetKind == .host ? "https://" + $0.target : nil)).settings.recognitionEngine == .cloud
+                   }) {
                     HubRow(everywhere ? "Speech recognition uses the cloud" : "Speech recognition uses the cloud in some apps",
-                           detail: "\(everywhere ? "Your dictations go" : "Dictations in apps whose profile uses the Cloud engine go") to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary\(everywhere ? ", unless a profile uses another engine" : "; everywhere else your audio stays on this Mac"). Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
+                           detail: "\(everywhere ? "Your dictations go" : "Dictations you start in apps or websites whose profile uses the Cloud engine go") to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary\(everywhere ? ", unless a profile uses another engine" : "; everywhere else your audio stays on this Mac"). Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
                 } else {
                     HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
                 }
@@ -1183,7 +1187,7 @@ struct PrivacyPage: View {
                 HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text, notes", isExpanded: $showDetails)
                 if showDetails {
                     HubDivider()
-                    HubRow("Password fields are protected", detail: "Parla never types, saves or sends anything in a password field")
+                    HubRow("No dictation in password fields", detail: "Parla won’t start in one. It checks again before the audio upload, the first online cleanup request and typing.")
                     HubDivider()
                     HubRow("Your clipboard is restored", detail: "Parla pastes through the clipboard, then puts back what was there")
                     HubDivider()
@@ -1200,7 +1204,7 @@ struct PrivacyPage: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HubSection("History",
-                           footer: "Dictations into password fields and canceled dictations are never saved.") {
+                           footer: "Dictations stopped by a password field check and canceled dictations aren’t added to History. A spoken command’s result can be.") {
                     HubToggleRow("Keep history", detail: "Saved on this Mac only", isOn: $model.settings.historyEnabled)
                     HubDivider()
                     HubRow("Keep the last") {
@@ -1220,7 +1224,8 @@ struct PrivacyPage: View {
                 HistoryStatus(model: model)
             }
 
-            HubSection("Original text") {
+            HubSection("Original text",
+                       footer: "Undo last dictation and Restore original text are separate. For up to 10 minutes, Parla can keep the field’s text and your dictation in memory for them, even with this off.") {
                 HubToggleRow("Keep original text briefly", detail: "Holds your last dictation’s original text in memory for 30 seconds, even with history off",
                              isOn: $model.settings.keepLastOriginalEnabled)
                 if model.settings.keepLastOriginalEnabled {
