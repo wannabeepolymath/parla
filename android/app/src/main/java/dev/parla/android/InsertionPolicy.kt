@@ -20,7 +20,10 @@ data class EditorSnapshot(
     val password: Boolean,
     val dataSensitive: Boolean = false,
     val maxTextLength: Int = -1,
+    val inputTypeFromIme: Boolean = false,
 ) {
+    internal val canChangeSelection: Boolean get() = selectionStart != selectionEnd
+
     internal fun withTextAndSelection(text: String, start: Int, end: Int): EditorSnapshot {
         // An empty editor has only one possible cursor position, even when Android reports -1.
         val emptyUnknownSelection = text.isEmpty() && (start < 0 || end < 0)
@@ -31,6 +34,8 @@ data class EditorSnapshot(
 
 object InsertionPolicy {
     const val MAX_EDITOR_CHARS = 100_000
+
+    internal fun resolveInputType(editor: EditorSnapshot, infoPackage: String?, infoInputType: Int?): EditorSnapshot = editor
 
     /** Non-text classes and password variations, from input type alone. */
     fun sensitiveType(inputType: Int): Boolean = inputType and 0x0f != 1 || inputType and 0x0ff0 in setOf(0x80, 0x90, 0xe0)

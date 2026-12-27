@@ -172,7 +172,7 @@ class ParlaAccessibilityService : AccessibilityService() {
                 log.reject("unsafe")
                 return null
             }
-            if (requireSelection && editor.selectionStart == editor.selectionEnd) {
+            if (requireSelection && !editor.canChangeSelection) {
                 log.reject("noSelection")
                 return null
             }
