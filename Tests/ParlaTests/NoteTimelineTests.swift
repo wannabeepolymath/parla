@@ -67,6 +67,55 @@ final class NoteTimelineTests: XCTestCase {
         XCTAssertFalse(placed.approximate)
     }
 
+    func testLeadingUnknownUsesFirstClockAndTiedGapsKeepTrackOrder() {
+        let chunks = [chunk(0,track:1,host:10_500),chunk(0),chunk(1,host:10_500),
+                      chunk(1,track:1,host:13_500),chunk(2,host:13_500)]
+        let placed = NoteTimeline.place(chunks)
+        XCTAssertEqual(chunks.compactMap { placed.starts[$0.id] },[1_000,0,1_000,4_000,4_000])
+        XCTAssertEqual(placed.gaps,[.init(track:0,start:2_000,end:4_000,measured:true),
+                                    .init(track:1,start:2_000,end:4_000,measured:true)])
+    }
+
+    func testOnlyTimedStartsCanMeasureMissingAudioInASparseTrack() {
+        // Only part of the track remains. A jump in sample counts alone cannot measure a gap.
+        let chunks = [chunk(1,host:10_000),chunk(3),chunk(4,host:15_000)]
+        let placed = NoteTimeline.place(chunks)
+        XCTAssertEqual(chunks.compactMap { placed.starts[$0.id] },[0,2_000,5_000])
+        XCTAssertEqual(placed.gaps,[.init(track:0,start:3_000,end:5_000,measured:true)])
+    }
+
+    func testGapThresholdUsesFramesBeforeRoundingToMilliseconds() {
+        // The first two losses are one frame short. Only the last is a full second.
+        let ticks: [Int64] = [1_631_999,1_663_998,1_695_998]
+        var chunks = [chunk(0,host:100_000)]
+        for pts in ticks {
+            let sequence = UInt64(chunks.count), frame = sequence * 16_000
+            chunks.append(.init(id:UUID(),generation:1,source:mic,sourceGeneration:1,track:0,sequence:sequence,
+                                canonicalStart:frame,frames:16_000,
+                                timing:.init(pts:pts,denominator:16_000,sample:frame,rate:16_000,epoch:epoch,mapping:.validated),
+                                audioRemoved:false,stage:.sealed,accepted:nil,lastAttempt:nil))
+        }
+        let placed = NoteTimeline.place(chunks)
+        XCTAssertEqual(chunks.compactMap { placed.starts[$0.id] },[0,1_999,3_999,5_999])
+        XCTAssertEqual(placed.gaps,[.init(track:0,start:4_999,end:5_999,measured:true)])
+        XCTAssertEqual(placed.end,6_999)
+    }
+
+    func testExtremeHostTimesStillPlaceEveryChunkWithoutTrapping() {
+        // Span both signed limits, including a half-second tick that overflows when added to whole seconds.
+        let times: [(Int64,UInt64)] = [(.min,16_000),(0,16_000),(.max / 16_000 * 2 + 1,2),(.max,1)]
+        let chunks: [MeetingSessionStore.ChunkMetadata] = times.enumerated().map { index,time in
+            let frame = UInt64(index) * 16_000
+            return .init(id:UUID(),generation:1,source:mic,sourceGeneration:1,track:0,sequence:UInt64(index),
+                         canonicalStart:frame,frames:16_000,
+                         timing:.init(pts:time.0,denominator:time.1,sample:frame,rate:16_000,epoch:epoch,mapping:.validated),
+                         audioRemoved:false,stage:.sealed,accepted:nil,lastAttempt:nil)
+        }
+        let placed = NoteTimeline.place(chunks)
+        XCTAssertEqual(Set(placed.starts.keys),Set(chunks.map(\.id)))
+        XCTAssertEqual(placed.starts[chunks[0].id],0)
+    }
+
     func testEmptyRecordingHasNoPositionsOrGaps() {
         let placed = NoteTimeline.place([])
         XCTAssertTrue(placed.starts.isEmpty)

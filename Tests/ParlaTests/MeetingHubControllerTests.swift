@@ -1413,6 +1413,56 @@ extension MeetingHubControllerTests {
         XCTAssertEqual(try notes(r,note)?.incompleteWindows,[], "notes written again"); XCTAssertEqual(try r.library.load(note).status,.ready)
         XCTAssertEqual(try transcript(r,note),gapped, "from the existing transcript")
     }
+    @MainActor func testAllUnknownRecordingKeepsTranscriptRetryAndDuration() async throws {
+        let r = try notesRig(route:"off",HubNoteModelFake()); defer { r.release() }
+        var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? "opening" : nil }
+        guard await record(r),await drained(r) else { return }
+        let saved = try XCTUnwrap(r.library.list().notes.first), t = try transcript(r,saved.id)
+        let chunks = try XCTUnwrap(r.controller.storeChunks(saved.id))
+        XCTAssertEqual(chunks.map { $0.timing.mapping },[.unknown,.unknown])
+        XCTAssertEqual(chunks.map(\.frames),[480_000,8_000])
+        XCTAssertEqual(saved.durationMs,30_500)
+        XCTAssertEqual(saved.status,.ready)
+        XCTAssertTrue(t.approximate)
+        let first = try XCTUnwrap(chunks.first)
+        XCTAssertEqual(t.lines,[.init(id:1,track:0,start:0,end:30_000,text:"opening",audio:first.id.uuidString,offset:0)])
+        XCTAssertEqual(t.gaps,[.init(track:0,start:30_000,end:30_500)])
+        XCTAssertEqual(MeetingHubController.retryStep(saved,transcript:t,document:nil,chunks:chunks),.saved)
+        XCTAssertFalse(MeetingHubController.retranscribable(.init(track:0,start:0,end:30_000),chunks))
+
+        // Queuing Retry with the store open uses the existing metadata. A second expiry check would throw.
+        r.controller.automaticProcessing = false
+        r.controllerWall = { throw MeetingSession.Failure.clock }
+        try await r.controller.retryNote(saved.id)
+        XCTAssertEqual(try r.library.load(saved.id).status,.saved)
+    }
+
+    @MainActor func testRetryOpensClosedStoreOnlyForReadyNoteWithCapturedGap() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let note = UUID(), measured = NoteTranscript.Gap(track:0,start:500,end:2_500,measured:true)
+        try r.library.create(.init(id:note,created:r.clock,sources:[.init(label:"Microphone",kind:"microphone")],
+                                   status:.ready,route:"onDevice",audioKept:true))
+        let line = NoteTranscript.Line(id:1,track:0,start:0,end:500,text:"Opening",audio:UUID().uuidString,offset:0)
+        let lost = NoteTranscript(lines:[line],gaps:[measured,.init(track:0,start:3_000,end:nil)],approximate:false,speakers:[])
+        try r.library.writeTranscript(note,JSONEncoder().encode(lost))
+        try await r.controller.retryNote(note)
+        XCTAssertNil(r.controller.loadedNote)
+        XCTAssertTrue(r.meetingStores.isEmpty)
+        XCTAssertEqual(try r.library.load(note).status,.ready)
+
+        let mixed = NoteTranscript(lines:[line],gaps:[measured,.init(track:0,start:2_500,end:3_000)],approximate:false,speakers:[])
+        try r.library.writeTranscript(note,JSONEncoder().encode(mixed))
+        try r.library.update(note) { $0.status = .failed; $0.failedStep = "notes" }
+        try await r.controller.retryNote(note)
+        XCTAssertTrue(r.meetingStores.isEmpty)
+        XCTAssertEqual(try r.library.load(note).status,.writing)
+
+        try r.library.update(note) { $0.status = .ready }
+        try await r.controller.retryNote(note)
+        XCTAssertEqual(r.controller.loadedNote,note)
+        XCTAssertEqual(try r.library.load(note).status,.ready,"The store contained no audio to retry")
+    }
+
     /// After a restart no store is open: Retry opens the note's own store, re-transcribes the failed chunk, and a gap with
     /// nothing left to transcribe falls through instead of running transcription.
     @MainActor func testRetryWithTheNotesStoreClosedOpensItAndChecks() async throws {

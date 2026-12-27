@@ -232,6 +232,13 @@ extension HubNotesModelTests {
                        "The failed chunk no longer starts at its sample-count position")
     }
 
+    @MainActor func testRetryNeedsAClosedGapAndTreatsFalseAsUnmeasured() {
+        for chunks: [MeetingSessionStore.ChunkMetadata]? in [nil,[Self.chunk(start:0)]] {
+            XCTAssertFalse(MeetingHubController.retranscribable(.init(track:0,start:0,end:nil),chunks))
+            XCTAssertTrue(MeetingHubController.retranscribable(.init(track:0,start:0,end:30_000,measured:false),chunks))
+        }
+    }
+
     @MainActor func testMeasuredGapNeverOffersRetry() {
         let gap = NoteTranscript.Gap(track:0,start:30_000,end:32_000,measured:true)
         let transcript = NoteTranscript(lines:Self.lines,gaps:[gap],approximate:false,speakers:[])
