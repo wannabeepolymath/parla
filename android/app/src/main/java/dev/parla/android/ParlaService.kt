@@ -114,7 +114,9 @@ class ParlaService : Service() {
             val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
                 (if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
             startForeground(NOTIFICATION, notification(), types)
-            bubble = BubbleWindow(this, ::toggle, { beginRecording() }, ::stopRecording, ::cancelSession, ::action)
+            // A lost field already asked for Finish; a gesture Android cancels after that must not discard the kept words.
+            bubble = BubbleWindow(this, ::toggle, { beginRecording() }, ::stopRecording, ::cancelSession, ::action,
+                onHoldCancel = { if (status.value.phase == Phase.RECORDING) cancelSession() })
             mutableArmed.value = true
             scope.launch { store.data.collect { bubble?.configure(it.settings) } }
             scope.launch {
