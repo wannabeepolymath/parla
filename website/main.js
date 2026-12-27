@@ -194,6 +194,7 @@ radioGroup($('.ledger .seg'), (v) => {
 const pane = $('#faq-pane-text');
 const qs = $$('.q');
 const wide = matchMedia('(min-width: 900px)');
+const inline = matchMedia('(max-width: 760px)'); // answers sit under their question
 function openQ(q) {
   qs.forEach((x) => { const on = x === q; x.setAttribute('aria-expanded', String(on)); $('#' + x.getAttribute('aria-controls')).hidden = !on; });
   const text = $('#' + q.getAttribute('aria-controls')).textContent.trim();
@@ -202,7 +203,12 @@ function openQ(q) {
   if (!reduced) { pane.classList.remove('is-swap'); void pane.offsetWidth; pane.classList.add('is-swap'); }
 }
 qs.forEach((q) => {
-  q.addEventListener('click', () => openQ(q));
+  q.addEventListener('click', () => {
+    const top = q.getBoundingClientRect().top;
+    openQ(q);
+    // closing a long answer above would push the tapped question off screen
+    if (inline.matches) scrollBy(0, q.getBoundingClientRect().top - top);
+  });
   q.addEventListener('focus', () => wide.matches && openQ(q));
   q.addEventListener('mouseenter', () => wide.matches && matchMedia('(hover: hover)').matches && openQ(q));
 });
