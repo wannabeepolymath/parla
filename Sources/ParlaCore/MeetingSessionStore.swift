@@ -318,7 +318,7 @@ public final class MeetingSessionStore: @unchecked Sendable {
             } catch { lease.fail(b,cold:true); issue = true; recordFailure(.admission,b); throw error }
         }
     }
-    /// Metadata only. Discard an unpublished next generation only after auditing the committed authority.
+    /// Metadata only. Discard an unpublished next generation or one unlisted empty placeholder only after auditing the committed authority.
     public func bootstrap() throws -> MeetingSession.Projection {
         try lock.withLock {
             guard ledger == nil, !issue else { throw Failure.unavailable }
@@ -338,13 +338,18 @@ public final class MeetingSessionStore: @unchecked Sendable {
                 try b.charge(f:MeetingSession.timingValidationCredits)
                 let l = try Ledger.decode(current.1)
                 guard l.root == lease.identity, try J.parse(owner.1,cap:4096) == ownerJSON(l) else { throw Failure.unavailable }
-                try audit(names.subtracting(["manifest.next"]),l)
-                if names.contains("manifest.next") {
-                    // Full namespace/committed manifest validation precedes this one bounded unlink.
-                    let next = try lease.inspect("manifest.next",cap:Int64(MeetingSession.deletionBytes),b)
-                    try lease.unlink("manifest.next",member:next,cap:next.bytes,exact:true,missingAllowed:false,b)
-                    try lease.syncDirectory(b)
+                var known = names.subtracting(["manifest.next"]), discard = names.contains("manifest.next") ? [("manifest.next",Int64(MeetingSession.deletionBytes))] : []
+                // Chunks and results create an empty file, publish it, and only then write bytes. One unlisted placeholder holds nothing.
+                let suffix = l.state == .active ? ".source.pending" : ".result.pending"
+                let strays = known.subtracting(targets(l).flatMap(\.aliases)).filter { $0.hasSuffix(suffix) }
+                if l.deletion == nil,strays.count == 1,let stray = strays.first,let id = UUID(uuidString:String(stray.dropLast(suffix.count))),stray == MeetingSession.uuid(id)+suffix {
+                    known.remove(stray); discard.append((stray,0))
                 }
+                try audit(known,l)
+                // Full namespace/committed manifest validation and every inspection precede these bounded unlinks.
+                let members = try discard.map { ($0.0,try lease.inspect($0.0,cap:$0.1,b)) }
+                for (name,member) in members { try lease.unlink(name,member:member,cap:member.bytes,exact:true,missingAllowed:false,b) }
+                if !members.isEmpty { try lease.syncDirectory(b) }
                 _ = try now(l,usable:false)
                 try lease.validate(b); try audit(lease.names(b),l); let cost = try lease.finish(b)
                 _ = receipt(l,phase:.bootstrap,object:nil,generation:nil,member:nil,hash:nil,cost:cost)
@@ -496,13 +501,35 @@ public final class MeetingSessionStore: @unchecked Sendable {
             return (nil,nil,nil,nil)
         }
     }
+    /// A crash can leave a chunk's bytes complete but unacknowledged. Seal it only if the registered file holds exactly the committed hash;
+    /// anything else stays as it is. The writer is serial, so two chunks bound the work inside one phase budget.
+    private func finishChunks(_ l: inout Ledger, _ names: Set<String>, authorized: () -> Bool, _ b: Lease.Work) throws {
+        let open = l.chunks.indices.filter { i in
+            let c = l.chunks[i]; return (c.stage == .registered || c.stage == .written) && !c.audioRemoved && l.retention?.removing != c.id
+        }
+        for i in open.suffix(2) {
+            let c = l.chunks[i], auth = { try self.authority(l,usable:false,authorized:authorized) }
+            try b.charge(f:1,io:1)
+            // A plain lookup, not inspect: a mismatch must skip the chunk instead of failing the note.
+            guard let name = c.aliases.first(where: { names.contains($0) }),let s = try lease.bottom.named(parent:lease.directory,name:name),
+                  s.st_mode == S_IFREG | 0o600,s.st_nlink == 1,s.st_size == Int64(c.bytes),Member(s).sameBirth(c.member) else { continue }
+            let token = try lease.writeOpen(name,member:Member(s),cap:Int64(c.bytes),b) // a registered file may never have been synced
+            let m = try lease.syncClose(token,name:name,registered:c.member,cap:Int64(c.bytes),authorized:auth,b)
+            let bytes = try lease.read(name,expected:m,cap:Int64(c.bytes),hash:nil,collect:true,authorized:auth,b).1
+            try b.charge(f:17); try b.hashed(bytes.count)
+            guard SavedAudioImportStorage.digest(bytes) == c.hash else { continue }
+            l.chunks[i].member = name == c.final ? m : try lease.rename(name,member:m,to:c.final,replacing:nil,authorized:auth,b)
+            l.chunks[i].stage = c.frames < 6400 ? .tooShort : .sealed
+        }
+    }
     public func terminal(reason: MeetingSession.Reason, unknownMask: UInt64, generation: UInt64, holdEpoch: UInt64, flags: UInt64, authorized: () -> Bool) throws -> Receipt {
         let phase: Phase = reason == .expiry ? .expiry : reason == .interrupted ? .interrupted : .stop
-        return try transaction(phase,token:nil,usable:false,tier:MeetingSession.terminalBytes,authorized:authorized) { l,_,_ in
+        return try transaction(phase,token:nil,usable:false,tier:MeetingSession.terminalBytes,authorized:authorized) { l,b,names in
             guard l.state != .deleting,l.state != .authorityDead,self.lease.drained else { throw Failure.held }
             let frames = (0..<2).map { l.tracks.indices.contains($0) ? l.tracks[$0].captured : 0 }
             if reason == .interrupted {
                 for i in l.chunks.indices where l.chunks[i].attempt?.state == .pending { l.chunks[i].attempt?.state = .canceled }
+                try self.finishChunks(&l,names,authorized:authorized,b)
                 // Interrupted recognition cannot rewrite an already committed capture's terminal coverage.
                 if l.state != .active { return (nil,nil,nil,nil) }
             }

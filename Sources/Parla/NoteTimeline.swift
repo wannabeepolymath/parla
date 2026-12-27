@@ -11,6 +11,8 @@ enum NoteTimeline {
     /// sample-count positions round exactly like canonicalStart / 16.
     static func place(_ chunks: [MeetingSessionStore.ChunkMetadata])
         -> (starts: [UUID:Int64], gaps: [NoteTranscript.Gap], approximate: Bool, end: Int64) {
+        // A chunk that never finished saving has no audio to place.
+        let chunks = chunks.filter { $0.stage != .registered && $0.stage != .written }
         // Host times compare only within one epoch. The recorder writes one per note; anything else counts as untimed.
         let mixed = Set(chunks.lazy.filter { $0.timing.mapping == .validated }.map(\.timing.epoch)).count > 1
         if mixed { Logger().fault("Note chunks carry more than one timing epoch; placing them by sample count") }
