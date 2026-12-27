@@ -470,7 +470,7 @@ public struct CleanupClient: CleanupProviding {
                                         "cache_control": ["type": "ephemeral"]]
             body["system"] = [block]
         }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) // same request, same bytes
         if executionPolicy != nil, (req.httpBody?.count ?? 0) > 128 * 1024 { throw SegmentedRetryFailure.request }
 
         try Task.checkCancellation()
