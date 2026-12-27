@@ -486,6 +486,19 @@ extension SavedAudioImportTests {
 }
 
 extension SavedAudioImportTests {
+    @MainActor func testAppleDeadlineMarksSavedFileFailedAndKeepsAudioForRetry() async throws {
+        let rig = try SavedImportRig(), native = AppleOriginSession()
+        try rig.settings.save(AppleOwnerRig().saved); rig.hub.refreshAudioImportConfiguration()
+        rig.factoryProvider = { native.factory(finishingAt: 60) }
+        _ = try await rig.run()
+        XCTAssertEqual(native.calls, 1); XCTAssertFalse(rig.saved.busy)
+        XCTAssertEqual(rig.saved.message, "Apple Speech took too long. Try again.")
+        XCTAssertNil(rig.saved.review); XCTAssertTrue(rig.history.entries.isEmpty)
+        let row = try XCTUnwrap(rig.saved.rows.first)
+        XCTAssertEqual(row.state, .failed); XCTAssertTrue(row.sourceAvailable); XCTAssertNil(row.result)
+        try await rig.close()
+    }
+
     @MainActor func testSavedAppleUsesActualInstalledLeaseAndRefusesMissingAssetsWithoutFallback() async throws {
         let rig = try SavedImportRig(); await rig.ready(); let apple = AppleOwnerRig(), session = AppleOriginSession()
         apple.configure(); await apple.wait(); await apple.prepare()

@@ -134,6 +134,17 @@ private final class ImportTimedNative: @unchecked Sendable {
 }
 
 final class AudioImportTests: XCTestCase {
+    @MainActor func testAppleDeadlineShowsImportErrorWithoutAReview() async throws {
+        let rig = try ImportRig(), native = AppleOriginSession()
+        try rig.store.save(AppleOwnerRig().saved); rig.hub.refreshAudioImportConfiguration()
+        rig.bind(factory: native.factory(finishingAt: 61))
+        await rig.run(try rig.file())
+        XCTAssertEqual(native.calls, 1); XCTAssertFalse(rig.owner.busy)
+        XCTAssertEqual(rig.owner.message, "Apple Speech took too long. Try again.")
+        XCTAssertNil(rig.owner.review); XCTAssertTrue(rig.history.entries.isEmpty)
+        try await rig.close()
+    }
+
     @MainActor func testLanguageRefusalExplainsWhyFileImportCannotStart() async throws {
         let r = try ImportRig()
         var settings = try r.store.savedRetrySnapshot()

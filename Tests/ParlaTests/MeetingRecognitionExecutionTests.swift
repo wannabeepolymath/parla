@@ -265,6 +265,19 @@ extension MeetingRecognitionExecutionTests {
             load:{ try RecognitionHandle(request:$0,load:{_ in client}) })
         XCTAssertEqual(timed.bytes,Data(untimed.raw.utf8)); XCTAssertEqual(timed.bytes,Data(Self.text.utf8))
     }
+    @MainActor func testAppleDeadlineIsAFailedMeetingChunkInsteadOfSilence() async throws {
+        let native = AppleOriginSession(), factory = native.factory(finishingAt: 60)
+        do {
+            _ = try await execute(AppleOwnerRig().saved) { request, operation in
+                try await RecognitionAcquisition.acquire(request: request, resident: nil, factory: factory, operation: operation)
+            }
+            XCTFail("Late text accepted")
+        } catch let failure as RecordingStore.Failure {
+            XCTAssertEqual(failure.message, "Apple Speech took too long. Try again.")
+        }
+        XCTAssertEqual(native.calls, 1)
+    }
+
     @MainActor func testAppleSpeechRequestsUntimedAndReturnsNoCues() async throws {
         var settings = HubSavedSettings().current; settings.recognitionEngine = .appleSpeech; settings.appleSpeechLocale = "en-US"
         let client = ExecutionLiteralClient(text:Self.text,cues:Self.cues)

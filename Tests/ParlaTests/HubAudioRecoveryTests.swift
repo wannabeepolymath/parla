@@ -235,7 +235,10 @@ final class HubAudioRecoveryTests: XCTestCase {
                 completed: { _, _, _ in XCTFail("No delivery expected") })
         }, finished: { await MainActor.run { rig.send(.operationFinished(s.operation)) } })
         await native.finalizing.wait()
-        if elapsed == 60 { await native.canceled.wait() }
+        if elapsed == 60 {
+            await native.canceled.wait()
+            XCTAssertEqual(apple.deadlineMessage, "Apple Speech took too long. Try again.")
+        }
         XCTAssertFalse(s.operation.hasExited)
         XCTAssertEqual(rig.machine.pendingOperation, s.operation)
         let url = finalizer.recording
@@ -244,7 +247,11 @@ final class HubAudioRecoveryTests: XCTestCase {
         XCTAssertTrue(recordings.descriptors().isEmpty)
         rig.secure = secure
         if discardAt != nil {
+            let start = rig.effects.count
             rig.send(.discardPending(token: s.operation.id))
+            XCTAssertEqual(rig.effects.dropFirst(start).compactMap { effect -> HUDState? in
+                if case .hud(let cue) = effect { return cue }; return nil
+            }, [.notice("Discarded")])
             XCTAssertTrue(rig.machine.state == .idle)
             XCTAssertEqual(rig.abortions, [s.operation.id])
             if let url { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
@@ -255,7 +262,7 @@ final class HubAudioRecoveryTests: XCTestCase {
         XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
         if discardAt != nil {
             XCTAssertEqual(rig.effects.count, effects)
-            if elapsed < 60 { XCTAssertNil(apple.deadlineMessage) }
+            XCTAssertEqual(apple.deadlineMessage, elapsed < 60 ? nil : "Apple Speech took too long. Try again.")
         } else {
             XCTAssertTrue(rig.machine.state == .idle)
             XCTAssertEqual(apple.deadlineMessage, "Apple Speech took too long. Try again.")

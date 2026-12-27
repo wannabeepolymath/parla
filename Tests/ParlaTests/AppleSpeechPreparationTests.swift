@@ -418,6 +418,114 @@ final class AppleOriginSession: AppleSpeechSession {
             XCTAssertEqual(rig.requests + rig.reserves, before)
         }
     }
+    func testAppleDeadlineClearsOnNextPassOfTheSameClient() async throws {
+        let native = AppleOriginSession(), operation = PendingOperation(name: "two passes")
+        let handle = try await RecognitionAcquisition.acquire(request: RecognitionRequest(settings: AppleOwnerRig().saved),
+            resident: nil, factory: native.factory(finishingAt: 60), operation: operation)
+        let apple = try XCTUnwrap(handle.client as? AppleSpeechRecognition)
+        XCTAssertNil(apple.deadlineMessage)
+        let samples = [Float](repeating: 0.2, count: 8_000)
+        let first = await handle.recognize(samples, pass: .fullFinal)
+        XCTAssertTrue(first.canceled); XCTAssertNil(first.text)
+        XCTAssertEqual(apple.deadlineMessage, "Apple Speech took too long. Try again.")
+
+        // The clock stays at 60. The second call has a fresh deadline of 120.
+        native.text = "fresh take"
+        let second = await handle.recognize(samples, pass: .fullFinal)
+        XCTAssertEqual(second.text, "fresh take")
+        XCTAssertFalse(apple.deliveryRevoked); XCTAssertNil(apple.deadlineMessage)
+    }
+
+    func testAppleTaskCancellationBeforeDeadlineDoesNotReportTimeout() async throws {
+        let native = AppleOriginSession(), exit = RecognitionTestLatch()
+        let operation = PendingOperation(name: "canceled task")
+        let handle = try await RecognitionAcquisition.acquire(request: RecognitionRequest(settings: AppleOwnerRig().saved),
+            resident: nil, factory: native.factory(finishingAt: 59, hold: exit), operation: operation)
+        let task = Task { await handle.recognize([Float](repeating: 0.2, count: 8_000), pass: .fullFinal) }
+        await native.finalizing.wait()
+        task.cancel(); exit.signal()
+        let result = await task.value
+        XCTAssertTrue(result.canceled); XCTAssertNil(result.text)
+        XCTAssertFalse(operation.shouldAbort)
+        XCTAssertNil(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage)
+    }
+
+    func testAppleAbortPredicateBeforeOrAtDeadlineDoesNotReportTimeout() async throws {
+        for elapsed in [59.0, 60.0] {
+            let native = AppleOriginSession(), operation = PendingOperation(name: "withdrawn request")
+            let factory = native.factory(finishingAt: elapsed)
+            let handle = try await RecognitionAcquisition.acquire(request: RecognitionRequest(settings: AppleOwnerRig().saved),
+                resident: nil, factory: factory, operation: operation)
+            let result = await handle.recognize([Float](repeating: 0.2, count: 8_000), pass: .fullFinal,
+                shouldAbort: { factory.appleClock.now() >= elapsed })
+            XCTAssertEqual(native.calls, 1); XCTAssertTrue(result.canceled); XCTAssertNil(result.text)
+            XCTAssertTrue(handle.client.deliveryRevoked)
+            XCTAssertNil(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage)
+        }
+    }
+
+    func testAppleDeadlineChecksRevocationBeforeTheObserverCanRun() async throws {
+        let native = AppleOriginSession(), exit = RecognitionTestLatch()
+        let operation = PendingOperation(name: "discard")
+        var factory = native.factory(finishingAt: 0, hold: exit)
+        factory.appleClock.now = { operation.shouldAbort ? 60 : 0 }
+        let handle = try await RecognitionAcquisition.acquire(request: RecognitionRequest(settings: AppleOwnerRig().saved),
+            resident: nil, factory: factory, operation: operation)
+        let task = Task { await handle.recognize([Float](repeating: 0.2, count: 8_000), pass: .fullFinal) }
+        await native.finalizing.wait()
+        // Model the gap between setting PendingOperation.revoked and notifying its
+        // observer outside the lock. Only the operation flag is visible to the engine.
+        let token = operation.observePreparationRevocation {}
+        operation.revoke()
+        exit.signal()
+        let result = await task.value
+        operation.removePreparationRevocation(token)
+        XCTAssertTrue(result.canceled); XCTAssertNil(result.text)
+        XCTAssertNil(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage)
+    }
+
+    func testAppleDeadlineSettlesTryoutWithEmptyText() async {
+        let native = AppleOriginSession(), operation = PendingOperation(name: "tryout")
+        let request = RecognitionRequest(settings: AppleOwnerRig().saved)
+        let factory = native.factory(finishingAt: 60)
+        var displayed: [String] = []
+        let task = RecognitionAcquisition.enqueueTryout(previous: nil, operation: operation, work: {
+            await RecognitionAcquisition.tryout(samples: [Float](repeating: 0.2, count: 8_000), request: request,
+                resident: nil, factory: factory, operation: operation)
+        }, current: { true }, done: { displayed.append($0) }, finished: {})
+        await task.value
+        XCTAssertEqual(native.calls, 1); XCTAssertEqual(displayed, [""])
+        XCTAssertTrue(operation.hasExited)
+    }
+
+    func testAppleDeadlineLeavesGuidedFieldReadyToRecordAgain() async throws {
+        let rig = try GuidedRig(), native = AppleOriginSession()
+        var settings = try rig.store.savedRetrySnapshot()
+        settings.recognitionEngine = .appleSpeech; settings.appleSpeechLocale = "en-US"; settings.language = "en"
+        try rig.store.save(settings)
+        rig.factoryProvider = { native.factory(finishingAt: 60) }
+        await rig.begin(); await rig.take()
+        XCTAssertEqual(native.calls, 1); XCTAssertFalse(rig.owner.busy)
+        XCTAssertNotNil(rig.owner.session); XCTAssertNil(rig.owner.session?.candidate)
+        XCTAssertEqual(rig.owner.message, "No speech recognized. Record the field again.")
+        XCTAssertTrue(rig.history.entries.isEmpty && rig.memory.copies.isEmpty)
+        try await rig.close()
+    }
+
+    func testAppleDeadlineCannotPublishAnAutomationResult() async throws {
+        let rig = AutomationRig(), native = AppleOriginSession()
+        rig.settings.recognitionEngine = .appleSpeech; rig.settings.appleSpeechLocale = "en-US"
+        rig.foundationFactory = native.factory(finishingAt: 60); rig.register()
+        let started = try await rig.start(), session = try XCTUnwrap(rig.accepted)
+        // Keep the independent 30s automation timer pending while the Apple clock advances.
+        rig.send(.stopRequested); await rig.run(session).value
+        let result = await rig.broker.stop(sessionID: started.sessionID)
+        XCTAssertEqual(result, .failure(.unavailable))
+        XCTAssertEqual(native.calls, 1); XCTAssertNil(rig.results.read())
+        XCTAssertTrue(rig.machine.state == .idle)
+        XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
+    }
+
     func testSpokenCommandDeadlineEndsTranscriptionWithoutTransforming() async throws {
         let rig = AutomationRig(), native = AppleOriginSession()
         rig.send(.startCommand(settings: AppleOwnerRig().saved, cleanupConfigured: true, focus: .editable, selection: "draft"))
@@ -428,10 +536,10 @@ final class AppleOriginSession: AppleSpeechSession {
         let spoken = await DictationProcessing.command(operation: s.operation, handle: handle,
             samples: [Float](repeating: 0.2, count: 8_000))
         XCTAssertNil(spoken)
-        XCTAssertEqual(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage,
-                       AppleSpeechRefusal.deadline.message)
-        // Exercise the same failure event the command interpreter sends on nil.
-        if spoken == nil { rig.send(.legUnavailable(s, message: "Transcription failed")) }
+        let apple = try XCTUnwrap(handle.client as? AppleSpeechRecognition)
+        let message = try XCTUnwrap(apple.deadlineMessage)
+        rig.send(.legUnavailable(s, message: message))
+        XCTAssertTrue(rig.effects.contains(.hud(.error("Apple Speech took too long. Try again."))))
         s.operation.finish(); rig.send(.operationFinished(s.operation))
         XCTAssertTrue(rig.machine.state == .idle)
         XCTAssertNil(rig.machine.pendingOperation)
