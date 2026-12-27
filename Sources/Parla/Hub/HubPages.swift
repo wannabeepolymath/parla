@@ -1170,8 +1170,12 @@ struct PrivacyPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
             HubSection(nil) {
-                if model.settings.recognitionEngine == .cloud, model.settings.cloudTranscription.consented {
-                    HubRow("Speech recognition uses the cloud", detail: "Your dictations go to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary, unless a profile uses another engine. Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
+                // A profile can pick the Cloud engine while the main engine is local; consent is still required to upload.
+                let everywhere = model.settings.recognitionEngine == .cloud
+                if model.settings.cloudTranscription.consented,
+                   everywhere || model.settings.profiles.contains(where: { $0.recognitionEngine == .cloud }) {
+                    HubRow(everywhere ? "Speech recognition uses the cloud" : "Speech recognition uses the cloud in some apps",
+                           detail: "\(everywhere ? "Your dictations go" : "Dictations in apps whose profile uses the Cloud engine go") to \(HubModel.cloudHost(model.settings.cloudTranscription.baseURL) ?? "your server") for transcription, with words from your dictionary\(everywhere ? ", unless a profile uses another engine" : "; everywhere else your audio stays on this Mac"). Audio from spoken commands, failed dictations you transcribe again, Notes, Import Audio and Voice Templates is never sent. Online cleanup, if you use it, gets text only.")
                 } else {
                     HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
                 }
