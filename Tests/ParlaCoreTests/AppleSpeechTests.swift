@@ -224,12 +224,21 @@ final class AppleSpeechTests: XCTestCase {
         clock.advance(to: 160) // equality, not strictly greater
         await fulfillment(of: [session.cancelEntered], timeout: 3)
         let next = PendingOperationQueue.enqueue(previous: first, operation: PendingOperation(name: "next"), completes: true) { successor = true }
-        XCTAssertTrue(operation.shouldAbort); XCTAssertFalse(successor); XCTAssertEqual(retired, 0)
+        XCTAssertFalse(operation.shouldAbort); XCTAssertFalse(successor); XCTAssertEqual(retired, 0)
         session.releaseFinalize()
         XCTAssertFalse(operation.hasExited); XCTAssertEqual(retired, 0)
         session.cancelLatch.signal(); await next.value
         XCTAssertEqual(result?.native.text, "late"); XCTAssertTrue(result?.canceled == true)
         XCTAssertEqual(retired, 2); XCTAssertTrue(successor); XCTAssertEqual(session.cancelCalls, 1)
+    }
+    func testFailedAppleFinalizationHasNoDeadlineMessage() async throws {
+        let session = SpeechTestSession(), clock = SpeechDeadlineClock()
+        session.finalizeFailure = true
+        var factory = factory(session); factory.appleClock = clock.clock
+        let handle = try await factory.acquire(request: RecognitionRequest(settings: settings()))
+        let result = await handle.recognize(audio, pass: .fullFinal)
+        XCTAssertEqual(result.native, .failed(.appleSpeech))
+        XCTAssertNil(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage)
     }
     func testNegotiatedFractionalRatioRationalOverflowAndResultEventBound() async throws {
         let session = SpeechTestSession(); session.rate = 44_100

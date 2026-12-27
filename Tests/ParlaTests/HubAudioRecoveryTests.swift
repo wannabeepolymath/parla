@@ -165,6 +165,110 @@ final class HubAudioRecoveryTests: XCTestCase {
         XCTAssertEqual(client.calls, 1); XCTAssertEqual(recordings.descriptors().map(\.url), [url])
         hub.saveRecovery(); XCTAssertTrue(history.entries.isEmpty)
     }
+
+    @MainActor func testAppleDeadlineReportsFailureAndKeepsRecoverySource() async throws {
+        let native = AppleOriginSession(), factory = native.factory(finishingAt: 60)
+        try settings.save(AppleOwnerRig().saved); hub.refresh()
+        let url = try failed()
+        hub.onRecoveryTranscribe = { [unowned self] lease, request, done in
+            self.queue = RecoveryTranscription.enqueue(previous: nil, recordings: self.recordings, lease: lease,
+                request: request, authorize: { [unowned self] in self.recordings.refreshPolicy(from: self.settings) },
+                load: { try await RecognitionAcquisition.acquire(request: $0, resident: nil,
+                    factory: factory, operation: lease.operation) }, done: done)
+        }
+        hub.transcribeRecovery(url); await queue?.value
+        XCTAssertEqual(native.calls, 1)
+        XCTAssertEqual(hub.recoveryPreview?.loading, false)
+        XCTAssertEqual(hub.recoveryPreview?.error, "Apple Speech took too long. Try again.")
+        XCTAssertNil(hub.recoveryPreview?.entry)
+        XCTAssertEqual(recordings.descriptors().filter(\.available).map(\.url), [url])
+    }
+
+    @MainActor func testAppleDeadlineEndsDictationAndListsStashedAudio() async throws {
+        try await checkAppleFinal()
+    }
+    @MainActor func testAppleDeadlineWithRecoveryDisabledWritesNoAudio() async throws {
+        try await checkAppleFinal(recovery: false)
+    }
+    @MainActor func testAppleDeadlineDeletesAudioWhenFocusTurnsSecure() async throws {
+        try await checkAppleFinal(secure: true)
+    }
+    @MainActor func testDiscardAfterAppleDeadlineDisposesAudioBeforeNativeExit() async throws {
+        try await checkAppleFinal(discardAt: 60)
+    }
+    @MainActor func testDiscardBeforeAppleDeadlineDisposesAudioBeforeNativeExit() async throws {
+        try await checkAppleFinal(discardAt: 59)
+    }
+
+    @MainActor private func checkAppleFinal(recovery: Bool = true, secure: Bool = false,
+                                           discardAt: TimeInterval? = nil) async throws {
+        let rig = AutomationRig(), native = AppleOriginSession(), exit = RecognitionTestLatch()
+        rig.settings.recognitionEngine = .appleSpeech; rig.settings.appleSpeechLocale = "en-US"
+        rig.settings.recoveryAudioEnabled = recovery
+        try settings.save(rig.settings)
+        rig.keyboard(); rig.send(.stopRequested)
+        guard case .transcribing(let s) = rig.machine.state else { return XCTFail("Expected a pending dictation") }
+        let elapsed = discardAt ?? 60
+        let handle = try await RecognitionAcquisition.acquire(request: s.recognition, resident: nil,
+            factory: native.factory(finishingAt: elapsed, hold: exit), operation: s.operation)
+        let apple = try XCTUnwrap(handle.client as? AppleSpeechRecognition)
+        let recordings = try XCTUnwrap(self.recordings)
+        let finalizer = OrdinaryDictationFinalization(recordings: recordings, settings: settings)
+        let task = PendingOperationQueue.enqueue(previous: nil, operation: s.operation, completes: true, work: {
+            await finalizer.run(operation: s.operation, samples: [Float](repeating: 0.2, count: 8_000), window: nil,
+                prepare: { _, disposal in
+                    await MainActor.run {
+                        rig.beforeEffect = { effect in
+                            if case .abortOperation(s.operation) = effect, let disposal {
+                                XCTAssertTrue(recordings.discard(disposal))
+                            }
+                        }
+                    }
+                    return handle
+                }, recognized: { _, raw in
+                    await MainActor.run {
+                        rig.complete(s, raw: raw, text: raw ?? "")
+                        finalizer.resolve(transcript: raw, secure: rig.secure)
+                    }
+                    return nil as String?
+                }, clean: { _ in XCTFail("No cleanup expected"); return ("", nil) },
+                completed: { _, _, _ in XCTFail("No delivery expected") })
+        }, finished: { await MainActor.run { rig.send(.operationFinished(s.operation)) } })
+        await native.finalizing.wait()
+        if elapsed == 60 { await native.canceled.wait() }
+        XCTAssertFalse(s.operation.hasExited)
+        XCTAssertEqual(rig.machine.pendingOperation, s.operation)
+        let url = finalizer.recording
+        XCTAssertEqual(url != nil, recovery)
+        if let url { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path)) }
+        XCTAssertTrue(recordings.descriptors().isEmpty)
+        rig.secure = secure
+        if discardAt != nil {
+            rig.send(.discardPending(token: s.operation.id))
+            XCTAssertTrue(rig.machine.state == .idle)
+            XCTAssertEqual(rig.abortions, [s.operation.id])
+            if let url { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+        }
+        let effects = rig.effects.count
+        exit.signal(); await task.value
+        XCTAssertTrue(s.operation.hasExited); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
+        if discardAt != nil {
+            XCTAssertEqual(rig.effects.count, effects)
+            if elapsed < 60 { XCTAssertNil(apple.deadlineMessage) }
+        } else {
+            XCTAssertTrue(rig.machine.state == .idle)
+            XCTAssertEqual(apple.deadlineMessage, "Apple Speech took too long. Try again.")
+        }
+        if let url, !secure && discardAt == nil {
+            XCTAssertEqual(recordings.descriptors().filter(\.available).map(\.url), [url])
+        } else if let url {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        } else if FileManager.default.fileExists(atPath: recordings.directory.path) {
+            let files = try FileManager.default.contentsOfDirectory(at: recordings.directory, includingPropertiesForKeys: nil)
+            XCTAssertFalse(files.contains { $0.pathExtension == "wav" })
+        }
+    }
     @MainActor func testSilentShortAndMissingNeverAcquireModel() async throws {
         for url in [try failed(silent: true), try failed(short: true)] {
             hub.transcribeRecovery(url); await queue?.value

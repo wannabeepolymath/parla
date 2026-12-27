@@ -89,6 +89,8 @@ private final class AppleOriginConverter: AppleSpeechConverter {
 }
 final class AppleOriginSession: AppleSpeechSession {
     let latch = RecognitionTestLatch()
+    let finalizing = RecognitionTestLatch(), canceled = RecognitionTestLatch()
+    private var beforeFinalize: () async -> Void = {}
     var calls = 0
     var text = "spoken original"
     func converter(samples: [Float]) async throws -> AppleSpeechConverter { calls += 1; return AppleOriginConverter(samples.count) }
@@ -98,8 +100,18 @@ final class AppleOriginSession: AppleSpeechSession {
         try emit(.init(text: text, start: .init(0, 16_000), end: .init(4_000, 16_000), finalization: .init(4_000, 16_000)))
     }
     func analyze(_ input: AppleSpeechInput) async throws -> AppleSpeechTime? { while try input.next() != nil { }; return .init(input.frames, 16_000) }
-    func finalize(through: AppleSpeechTime) async throws { latch.signal() }
-    func cancelAndFinish() async { latch.signal() }
+    func finalize(through: AppleSpeechTime) async throws {
+        finalizing.signal(); await beforeFinalize(); latch.signal()
+    }
+    func cancelAndFinish() async { canceled.signal(); latch.signal() }
+
+    func factory(finishingAt seconds: TimeInterval, hold: RecognitionTestLatch? = nil) -> RecognitionFactory {
+        let elapsed = B21Clock(), watchdog = RecognitionTestLatch()
+        beforeFinalize = { elapsed.set(seconds); watchdog.signal(); await hold?.wait() }
+        return RecognitionFactory(appleBottom: .init(available: {}, session: { _ in self }),
+            appleClock: .init(now: { elapsed.now }, wait: { _ in await watchdog.wait() }),
+            appleInstalledUse: { _, operation in .init(operation: try XCTUnwrap(operation), retirement: {}) })
+    }
 }
 @MainActor final class AppleSpeechPreparationTests: XCTestCase {
     func testRealOwnerPrepareRecheckNilRequestAndUnknownOwnershipNeverRelease() async throws {
@@ -406,6 +418,77 @@ final class AppleOriginSession: AppleSpeechSession {
             XCTAssertEqual(rig.requests + rig.reserves, before)
         }
     }
+    func testSpokenCommandDeadlineEndsTranscriptionWithoutTransforming() async throws {
+        let rig = AutomationRig(), native = AppleOriginSession()
+        rig.send(.startCommand(settings: AppleOwnerRig().saved, cleanupConfigured: true, focus: .editable, selection: "draft"))
+        rig.send(.stopRequested)
+        guard case .transcribing(let s) = rig.machine.state else { return XCTFail("Expected a pending command") }
+        let handle = try await RecognitionAcquisition.acquire(request: s.recognition, resident: nil,
+            factory: native.factory(finishingAt: 60), operation: s.operation)
+        let spoken = await DictationProcessing.command(operation: s.operation, handle: handle,
+            samples: [Float](repeating: 0.2, count: 8_000))
+        XCTAssertNil(spoken)
+        XCTAssertEqual(try XCTUnwrap(handle.client as? AppleSpeechRecognition).deadlineMessage,
+                       AppleSpeechRefusal.deadline.message)
+        // Exercise the same failure event the command interpreter sends on nil.
+        if spoken == nil { rig.send(.legUnavailable(s, message: "Transcription failed")) }
+        s.operation.finish(); rig.send(.operationFinished(s.operation))
+        XCTAssertTrue(rig.machine.state == .idle)
+        XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertFalse(rig.effects.contains { if case .transform = $0 { return true }; return false })
+        XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
+    }
+
+    func testCancelWhileRecordingAppleDictationNeverStartsRecognitionOrShowsAnError() {
+        let rig = AutomationRig()
+        rig.settings = AppleOwnerRig().saved
+        rig.keyboard()
+        rig.effects.removeAll()
+        XCTAssertTrue(rig.host.keyboard(.cancelRequested(silent: false, reason: .explicitCancel)))
+        XCTAssertTrue(rig.machine.state == .idle); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertEqual(rig.finalizations, 0)
+        let cues = rig.effects.compactMap { effect -> HUDState? in
+            if case .hud(let cue) = effect { return cue }; return nil
+        }
+        XCTAssertEqual(cues, [.cancelled])
+    }
+
+    func testNewDictationWaitsForExpiredAppleCallAndFinishesJustInsideItsOwnLimit() async throws {
+        let rig = AutomationRig(), first = AppleOriginSession(), next = AppleOriginSession()
+        let oldExit = RecognitionTestLatch(), newExit = RecognitionTestLatch()
+        rig.settings.recognitionEngine = .appleSpeech; rig.settings.appleSpeechLocale = "en-US"
+        rig.foundationFactory = first.factory(finishingAt: 60, hold: oldExit)
+        rig.keyboard(); rig.send(.stopRequested)
+        let old = try XCTUnwrap(rig.accepted), previous = rig.run(old)
+        await first.canceled.wait()
+        next.text = "second take"
+        rig.foundationFactory = next.factory(finishingAt: 59.999, hold: newExit)
+        rig.keyboard(); rig.send(.stopRequested)
+        let newer = try XCTUnwrap(rig.accepted), state = rig.machine.state
+        let task = rig.run(newer, previous: previous)
+        XCTAssertFalse(old.operation.hasExited); XCTAssertEqual(next.calls, 0)
+        oldExit.signal(); await next.finalizing.wait()
+        XCTAssertTrue(old.operation.hasExited); XCTAssertTrue(rig.machine.state == state)
+        XCTAssertEqual(rig.machine.pendingOperation, newer.operation)
+        XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
+        newExit.signal(); await task.value
+        XCTAssertEqual(next.calls, 1)
+        XCTAssertEqual(rig.insertions, [next.text]); XCTAssertEqual(rig.history, [next.text])
+        XCTAssertTrue(rig.machine.state == .idle); XCTAssertNil(rig.machine.pendingOperation)
+    }
+
+    func testWhisperNilStillEndsDictationWithoutInsertingOrSaving() async throws {
+        let rig = AutomationRig(), probe = FoundationNativeProbe()
+        probe.outputs = [.init(status: 3)]
+        rig.foundationFactory = probe.factory()
+        rig.keyboard(); rig.send(.stopRequested)
+        await rig.run(try XCTUnwrap(rig.accepted)).value
+        XCTAssertEqual(probe.calls.count, 1)
+        XCTAssertTrue(rig.machine.state == .idle); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertTrue(rig.insertions.isEmpty && rig.history.isEmpty)
+        XCTAssertTrue(rig.effects.contains(.hideHUD))
+    }
+
     func testActualTerminationCoordinatorWaitsForAppleAndClipboardWithOtherParticipantsOff() async throws {
         let rig = AppleOwnerRig(); rig.installation.hold = true; rig.configure(); await rig.wait()
         rig.owner.act(.prepare, locale: "en-US", token: rig.owner.snapshot.token)
