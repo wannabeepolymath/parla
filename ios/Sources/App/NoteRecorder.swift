@@ -28,6 +28,7 @@ struct NoteCapture: Codable, Equatable {
     struct Gap: Codable, Equatable {
         var startMs: Int64
         var endMs: Int64?            // nil: audio is missing and its length is unknown
+        var pausedMs: Int64?
     }
     var state = State.recording
     var chunks: [Chunk] = []
@@ -236,6 +237,8 @@ enum NoteFiles {
         chunkStart = at
     }
 
+    func pause() {}
+    func resume() {}
     func stop(notice: String? = nil) { end(notice: notice) }
 
     /// Stop and Cancel from the lock screen or a shortcut arrive through the shared session; so does the time limit.
