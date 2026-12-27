@@ -9,8 +9,9 @@ with text selected to speak an edit instruction and transform the selection in
 place (see [Command mode](#command-mode)).
 
 The desktop app described below is macOS-only. An initial native Android app
-with on-device English transcription, direct AI cleanup using your own API key,
-a floating microphone, and a voice keyboard lives in [`android/`](android/README.md).
+with local Whisper transcription (English and multilingual models), direct AI
+cleanup using your own API key, and a floating control alongside your existing
+keyboard lives in [`android/`](android/README.md).
 It has emulator coverage; physical-device and target-app qualification is still
 pending. A separate Rust implementation for wlroots compositors
 (sway, Hyprland, river) lives in `linux/` at Milestone 1 — dictate, then paste

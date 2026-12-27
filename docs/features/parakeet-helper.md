@@ -2,9 +2,10 @@
 
 This is an inactive source enabler, not a working or qualified backend. Whisper
 remains the default, with the root tools5.9/macOS13.3/Intel package unchanged.
-A manually saved Parakeet selection is retained and finitely unavailable. No new
-selector, Install/Prepare action, model downloader, helper producer or packaging
-activation is provided. G2 must supply an immutable prepared installation lease;
+A manually saved Parakeet selection is retained and finitely unavailable. G2/G3
+source exists (Hub selector, preparation actions and app producer); production
+release, trust and qualification gates remain closed.
+G2 must supply an immutable prepared installation lease;
 G3 must supply an independently expected fresh trusted bundled product identity.
 The default factory refuses before helper/native/model IO.
 

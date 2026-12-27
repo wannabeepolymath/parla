@@ -1,5 +1,7 @@
 # Cloud Transcription Engine Implementation Plan
 
+> Implementation merged (tasks 1–5); the manual checks in task 6 are separate, and remaining decisions are tracked in `docs/implementation/2026-12-12-cloud-transcription-followups.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add an optional "Cloud" speech engine that uploads the finished recording to an OpenAI-compatible `/audio/transcriptions` endpoint (default Groq `whisper-large-v3-turbo`) and falls back to local Whisper when that fails.

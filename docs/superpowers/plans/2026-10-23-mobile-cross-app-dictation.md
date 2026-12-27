@@ -1,5 +1,7 @@
 # Parla mobile — cross-app dictation implementation plan
 
+> Superseded by the current mobile implementations; kept as a record.
+
 Date: 2026-10-23
 
 Status: Product and execution boundaries confirmed with the user. Android implementation has started; iOS has not started. Platform feasibility gates below must pass before committing to a public release scope or date.

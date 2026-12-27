@@ -14,6 +14,6 @@ Dictionary edits preserve saved priority; Move up / Move down controls send that
 
 Unreadable local settings block writes and provider work. **Settings → Data recovery** offers reload and explicit JSON repair, preserving a dated private copy of original bytes. Failed writes do not publish unsaved state. Package identity, data filenames, keystore alias and backup exclusions remain intact; do not uninstall/reset to migrate.
 
-See [implementation and qualifications](docs/DESKTOP-REPLACEMENT.md), [text provider contract](docs/API-CONTRACT.md), and [native source pin](native/README.md). Historical evidence/releases remain under their original paths. Source version is `1.3.0-dev` / code 4; this session did not assemble or produce an APK.
+See [implementation and qualifications](docs/DESKTOP-REPLACEMENT.md), [text provider contract](docs/API-CONTRACT.md), and [native source pin](native/README.md). Historical evidence/releases remain under their original paths. Source version is `1.3.2` / code 6; packaged artifacts need separate verification.
 
 Focused verification uses the existing Gradle wrapper, SDK, NDK r27b and CMake 3.22.1. The implementation's test/lint/native-check commands and results are recorded in `evidence/desktop-replacement/`. No models, credentials, paid/live provider calls, device/emulator/browser sessions, publishing, commits or pushes were used. Native syntax checks do not prove packaging, model loading, JNI execution, transcription quality, Android UI behavior or 16KiB ELF loading.

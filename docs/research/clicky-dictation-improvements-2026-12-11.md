@@ -1,5 +1,7 @@
 # Dictation improvements learned from Clicky — ranked plan
 
+> Tier 1 implemented; hardware tuning and quality questions remain.
+
 **Date:** 2026-12-11. **Parla baseline:** `main` at `de1b555`. **Clicky baseline:** the HeyClicky rebuild in the sibling `Reverse-engineer/clicky` repo at `b405e08e` (paths below are relative to that repo).
 
 **Method.** Five read-only gpt-6.1-sol investigations (high effort) compared Clicky's push-to-talk dictation with Parla's, area by area: text delivery, speech engines and streaming, correction and dictionary learning, session/hotkey/audio/feedback, and a product-level feature inventory against the original HeyClicky. Each had to search Parla under several names before calling anything absent. Items marked **✅ verified** were re-checked by hand against `main`. The rest are investigator findings with file evidence but no second reading. Line numbers move — re-grep the symbol before trusting a number.

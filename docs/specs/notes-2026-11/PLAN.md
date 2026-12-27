@@ -89,6 +89,8 @@ in the lane named.
 
 ---
 
+Implementation merged for lanes 01–07 and 09–15; lane 08 and the human/device gates remain open.
+
 ## Wave 1 — Mac: a note from a recording
 
 Order: 01 → 02 → 03 and 04 (either order; 04 touches `MeetingHubController.swift` after 02) →
