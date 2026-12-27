@@ -165,6 +165,7 @@ public final class AppleSpeechRecognition: RecognitionClient {
     private let lock = NSLock()
     private var revokedValue = false, running = false
     public var deliveryRevoked: Bool { lock.withLock { revokedValue } }
+    public var deadlineMessage: String? { nil }
     public init(locale: String, bottom: AppleSpeechBottom, clock: AppleSpeechClock = AppleSpeechClock(),
                 operation: PendingOperation? = nil, preparedLease: AppleSpeechLease? = nil, installedUse: @escaping (String) async throws -> AppleSpeechLease) {
         self.locale = locale; self.bottom = bottom; self.clock = clock; self.preparedLease = preparedLease; self.installedUse = installedUse
