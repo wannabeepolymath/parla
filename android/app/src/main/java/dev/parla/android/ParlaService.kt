@@ -172,7 +172,7 @@ class ParlaService : Service() {
     private fun capture(owner: ParlaAccessibilityService, selected: Boolean): EditorAnchor? {
         val anchor = owner.captureAnchor({ pkg -> !selected && NearbyText.granted(store.data.value, pkg) }, selected) { fieldLost(selected) }
         if (anchor == null) fail(if (selected) "Select text in a non-sensitive field, keep your keyboard open, then try again."
-            else "Tap a non-sensitive text field, keep your keyboard open, then try again.")
+            else "parla can't dictate here. It skips passwords, number fields and fields it can't check. Tap a text field, keep your keyboard open, then try again.")
         return anchor
     }
 
