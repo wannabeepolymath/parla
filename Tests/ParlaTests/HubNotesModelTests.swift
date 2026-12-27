@@ -388,3 +388,280 @@ extension HubNotesModelTests {
         model.search = ""; XCTAssertEqual(model.groups.flatMap(\.rows).count,3)
     }
 }
+
+// MARK: Editing written notes
+@MainActor extension HubNotesModelTests {
+    private static let warning = "Write these notes again? Your edited notes will be replaced. You can bring them back with Restore."
+    private static let lecture = reply("lecture","ideas","point","Second")
+    private static let incomplete = doc(incomplete:[.init(start:0,end:30_000)])
+
+    // Seed an existing edit independently of the editor and its encoder.
+    private func markEdited(_ r: MeetingHubRig,_ id: UUID) throws {
+        let data = try XCTUnwrap(r.library.readNotes(id))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        json["edited"] = true
+        try r.library.writeNotes(id,JSONSerialization.data(withJSONObject:json),keepPrevious:false)
+        XCTAssertEqual(try document(r,id)?.edited,true)
+    }
+
+    private func reword(_ model: HubNotesModel) {
+        model.beginEditing(); model.editLine(Self.decision.id,text:"Launch Friday if approved")
+    }
+
+    func testRewordedLineKeepsProofAfterReload() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let quote = NoteDocument.Item(type:"quote",text:"Okay, Friday then",owner:nil,due:nil,lines:[2])
+        let interview = NoteDocument(kind:"interview",title:"Call",sections:[.init(id:"said",items:[quote])],route:"onDevice",
+                                     model:"Test model",generatedAt:0,dropped:0,incompleteWindows:[])
+        let id = try seed(r,document:interview), model = await page(r,select:id), proof = try XCTUnwrap(model.proof(quote))
+        model.beginEditing(); model.editLine(quote.id,text:"Friday works"); model.saveEdits(); await model.settled()
+        let reopened = await page(r,select:id), item = try XCTUnwrap(reopened.sections.first?.items.first)
+        XCTAssertEqual(item,.init(type:"quote",text:"Friday works",owner:nil,due:nil,lines:quote.lines))
+        XCTAssertEqual(reopened.proof(item),proof); XCTAssertEqual(reopened.document?.edited,true)
+    }
+
+    func testAddedLineShowsOnceAndExportsWithoutTime() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), saved = Saved(), model = await page(r,saved,select:id)
+        model.beginEditing()
+        for _ in 0..<2 { model.addLine(to:"decisions",text:"Check with legal") }
+        model.saveEdits(); await model.settled(); model.reload(); await model.settled(); model.copy()
+        let added = model.sections.first?.items.filter { $0.text == "Check with legal" }
+        XCTAssertEqual(added,[.init(type:"point",text:"Check with legal",owner:nil,due:nil,lines:[])])
+        XCTAssertTrue(saved.copies.first?.contains("- Check with legal\n") == true)
+        XCTAssertTrue(model.markdown?.contains("- Check with legal\n") == true)
+    }
+
+    func testGeneratedLinesRequireEveryCitation() {
+        let bad = [[Int](),[1,99]].map { NoteDocument.Item(type:"point",text:"Unverified \($0)",owner:nil,due:nil,lines:$0) }
+        let sections = NoteExport.visibleSections(Self.doc(items:bad + [Self.decision]),starts:[1:0,2:1000,3:2000])
+        XCTAssertEqual(sections.first?.items,[Self.decision])
+    }
+
+    func testClearingLastLineRemovesSectionOnDisk() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        model.beginEditing(); model.editLine(Self.decision.id,text:""); model.saveEdits(); await model.settled()
+        XCTAssertEqual(try document(r,id)?.sections,[.init(id:"actions",items:[Self.task])])
+        XCTAssertFalse(try XCTUnwrap(model.markdown).contains("## Decisions"))
+    }
+
+    func testEditedAttributionInFactsCopyAndExport() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), saved = Saved(); try markEdited(r,id)
+        let model = await page(r,saved,select:id), attribution = "Notes written on this Mac, edited by you"
+        model.copy(); XCTAssertEqual(model.processed,attribution)
+        XCTAssertTrue(saved.copies.first?.contains(attribution) == true); XCTAssertTrue(model.markdown?.contains(attribution) == true)
+    }
+
+    func testRewordedTaskAndRestoredOriginalStayTicked() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), revised = NoteDocument.Item(type:"task",text:"Email support",owner:"Jo",due:"Monday",lines:[2])
+        try r.library.writeNotes(id,JSONEncoder().encode(Self.doc(title:"Second")),keepPrevious:true)
+        let model = await page(r,select:id)
+        model.toggle(Self.task); await model.settled(); model.beginEditing()
+        model.editLine(Self.task.id,text:revised.text,owner:revised.owner,due:revised.due); model.saveEdits(); await model.settled()
+        XCTAssertEqual(try document(r,id)?.sections.last?.items,[revised]); XCTAssertTrue(model.isChecked(revised))
+        model.restorePrevious(); await model.settled()
+        XCTAssertEqual(model.document,Self.doc()); XCTAssertTrue(model.isChecked(Self.task))
+    }
+
+    func testRetryWaitsAndKeepsEditedNotesRestorable() async throws {
+        let (r,fake) = try notesRig([Self.lecture],automatic:true); defer { r.release() }
+        let id = try seed(r,document:Self.incomplete); try markEdited(r,id)
+        let model = await page(r,select:id), original = model.document
+        model.retry(); await model.settled(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(model.rewriteConfirmation,Self.warning); XCTAssertEqual(fake.calls,0)
+        model.confirmRewrite(false); XCTAssertNil(model.rewriteConfirmation); XCTAssertEqual(try document(r,id),original)
+        model.retry(); model.confirmRewrite(true); await model.settled()
+        guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        XCTAssertEqual(try document(r,id)?.kind,"lecture")
+        XCTAssertTrue(try r.controller.restorePreviousNotes(id)); XCTAssertEqual(try document(r,id),original)
+    }
+
+    private func checkTwoChanges(edited: Bool) async throws {
+        let (r,_) = try notesRig([Self.lecture,Self.reply("meeting","decisions","point","Third")]); defer { r.release() }
+        let id = try seed(r)
+        if edited { try markEdited(r,id) }
+        let first = try XCTUnwrap(document(r,id))
+        let model = await page(r,select:id)
+        model.switchKind("lecture"); if edited { model.confirmRewrite(true) }
+        guard await until({ !model.switchingKind }) else { return }; await model.settled()
+        let second = try XCTUnwrap(document(r,id)); XCTAssertEqual(second.kind,"lecture")
+        try await r.controller.regenerateNote(id,kind:"meeting")
+        XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Third")
+        XCTAssertTrue(try r.controller.restorePreviousNotes(id)); XCTAssertEqual(try document(r,id),edited ? first : second)
+        XCTAssertFalse(try r.controller.restorePreviousNotes(id))
+    }
+    func testTwoKindChangesPreserveEdit() async throws { try await checkTwoChanges(edited:true) }
+    func testTwoUneditedKindChangesKeepOnlyLatestPrevious() async throws { try await checkTwoChanges(edited:false) }
+
+    func testRestoreSwapsWhenCurrentNotesAreEdited() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r)
+        try r.library.writeNotes(id,JSONEncoder().encode(Self.doc(title:"Revision")),keepPrevious:true); try markEdited(r,id)
+        let edited = try document(r,id)
+        XCTAssertTrue(try r.controller.restorePreviousNotes(id)); XCTAssertEqual(try document(r,id),Self.doc())
+        XCTAssertTrue(try r.controller.restorePreviousNotes(id)); XCTAssertEqual(try document(r,id),edited)
+    }
+
+    func testKindChangeWaitsAndCancelChangesNothing() async throws {
+        let (r,fake) = try notesRig([Self.lecture]); defer { r.release() }
+        let id = try seed(r); try markEdited(r,id)
+        let model = await page(r,select:id), original = model.document, record = model.note
+        model.switchKind("lecture"); guard await until({ !model.switchingKind }) else { return }
+        XCTAssertEqual(model.rewriteConfirmation,Self.warning); model.confirmRewrite(false); await model.settled()
+        XCTAssertNil(model.rewriteConfirmation); XCTAssertEqual(fake.calls,0); XCTAssertFalse(model.hasPrevious)
+        XCTAssertEqual(try r.library.load(id),record); XCTAssertEqual(try document(r,id),original)
+    }
+
+    func testFailedRegenerationKeepsSavedEdit() async throws {
+        let (r,fake) = try notesRig([.failure(CredentialFailure("offline"))]); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        reword(model); model.saveEdits(); await model.settled()
+        model.switchKind("lecture"); model.confirmRewrite(true)
+        guard await until({ !model.switchingKind }) else { return }; await model.settled()
+        XCTAssertGreaterThan(fake.calls,0); XCTAssertFalse(model.hasPrevious)
+        XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Launch Friday if approved")
+        XCTAssertEqual(model.document?.edited,true)
+    }
+
+    private func checkGapRetry(kept: Bool) async throws {
+        let (r,_) = try notesRig([.success(HubNoteModelFake.reply),Self.lecture],automatic:true); defer { r.release() }
+        var calls = 0; r.recognitionText = { _ in calls += 1; return calls == 1 ? nil : MeetingHubControllerTests.longSpeech }
+        let id = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await hubComplete({ await r.controller.drainActions() }),await hubEntered([r.engine.started]) else { return }
+        for _ in 0...60 { r.engine.emit([Float](repeating:0.5,count:8000)) }
+        r.controller.stopNote(); guard await hubComplete({ await r.controller.drainActions() }) else { return }
+        r.controller.automaticProcessing = false
+        let model = await page(r,select:id)
+        XCTAssertTrue(model.canRetry,"The first chunk failed and is still available")
+        try markEdited(r,id)
+        if kept { try await r.controller.regenerateNote(id,kind:"lecture") }
+        model.reload(); await model.settled()
+        XCTAssertEqual(model.hasPrevious,kept); XCTAssertEqual(model.document?.edited == true,!kept)
+        XCTAssertFalse(model.canRetry); model.retry(); await model.settled()
+        let reason = "Retry is off because you edited these notes."
+        XCTAssertTrue(model.message == reason || model.banners.contains { $0.title == reason || $0.detail == reason })
+        try? await r.controller.retryNote(id)
+        XCTAssertEqual(try r.library.load(id).status,.ready,"Transcript retry must not be queued")
+    }
+    func testGapRetryRefusedForCurrentEdit() async throws { try await checkGapRetry(kept:false) }
+    func testGapRetryRefusedForKeptEdit() async throws { try await checkGapRetry(kept:true) }
+
+    private func checkAutosave(_ exit: (HubNotesModel,UUID) async -> Void) async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), other = try seed(r,Self.note(Self.at(1)),document:Self.doc(title:"Other"))
+        let model = await page(r,select:id)
+        reword(model); await exit(model,other); await model.settled()
+        XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Launch Friday if approved")
+        XCTAssertEqual(try document(r,id)?.edited,true); XCTAssertEqual(try document(r,other),Self.doc(title:"Other"))
+    }
+    func testSelectionSavesToOriginalNote() async throws { try await checkAutosave { $0.selected = $1 } }
+    func testLeavingSavesToOriginalNote() async throws { try await checkAutosave { model,_ in model.leave() } }
+    func testClosingSavesToOriginalNote() async throws { try await checkAutosave { model,_ in model.controller.windowClosed() } }
+    func testQuittingSavesToOriginalNote() async throws {
+        try await checkAutosave { model,_ in
+            model.controller.reserveShutdown(); let drained = await model.controller.drainRestart(); XCTAssertTrue(drained)
+        }
+    }
+
+    func testEditingGatesActionsAndCancelDiscardsDraft() async throws {
+        let (r,_) = try notesRig([Self.lecture]); defer { r.release() }
+        let id = try seed(r), saved = Saved()
+        try r.library.writeNotes(id,JSONEncoder().encode(Self.incomplete),keepPrevious:true)
+        let model = await page(r,saved,select:id)
+        XCTAssertTrue(model.canSwitchKind && model.canRetry && model.canExport && model.hasPrevious)
+        reword(model); XCTAssertEqual(model.editWait,"Finish editing first.")
+        XCTAssertFalse(model.canSwitchKind); XCTAssertFalse(model.canRetry); XCTAssertFalse(model.canExport)
+        model.copy(); XCTAssertTrue(saved.copies.isEmpty); XCTAssertTrue(model.markdown == nil,"Export must wait")
+        model.restorePrevious(); await model.settled(); XCTAssertTrue(model.hasPrevious)
+        model.cancelEdits(); model.leave(); await model.settled()
+        XCTAssertNil(model.draftText(Self.decision.id)); XCTAssertEqual(try document(r,id),Self.incomplete)
+    }
+
+    func testDoneWithoutChangesDoesNotRewriteOrMarkEdited() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        let path = r.notes.root.appendingPathComponent("notes/\(id.uuidString)/notes.json").path
+        func inode() throws -> UInt64 { try XCTUnwrap(FileManager.default.attributesOfItem(atPath:path)[.systemFileNumber] as? UInt64) }
+        let before = try inode()
+        model.beginEditing(); model.saveEdits(); await model.settled()
+        XCTAssertEqual(try inode(),before); XCTAssertNil(try document(r,id)?.edited)
+    }
+
+    func testDeleteDiscardsDraftBeforeLeaving() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        reword(model); model.delete(); model.leave()
+        XCTAssertEqual(try document(r,id),Self.doc(),"Don't autosave during deletion")
+        guard await until({ model.selected == nil }) else { return }; await model.settled()
+        XCTAssertNil(model.message); XCTAssertNil(model.draftText(Self.decision.id)); XCTAssertTrue(try r.library.list().notes.isEmpty)
+    }
+
+    func testSaveDuringRegenerationKeepsDraft() async throws {
+        let (r,_) = try notesRig([Self.lecture]), gate = HubOwnedLatch(); defer { gate.open(); r.release() }
+        r.controller.noteModel = { _ in (model:{ _,_ in await gate.wait(); return HubNoteModelFake.reply },
+                                         name:"Test",windowBytes:NoteGenerator.onDeviceWindowBytes) }
+        let id = try seed(r), model = await page(r,select:id)
+        reword(model)
+        let writing = Task { try await r.controller.regenerateNote(id,kind:"meeting") }
+        guard await until({ gate.entered }) else { gate.open(); try await writing.value; return }
+        await model.settled(); model.saveEdits(); await model.settled()
+        XCTAssertEqual(try document(r,id),Self.doc()); XCTAssertEqual(model.draftText(Self.decision.id),"Launch Friday if approved")
+        XCTAssertEqual(model.message,"Couldn't save your edits."); model.cancelEdits(); XCTAssertFalse(model.canEdit)
+        gate.open(); try await writing.value
+    }
+
+    func testSaveRefusesChangedFileEvenAfterReload() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id), newer = Self.doc(title:"Newer")
+        reword(model); try r.library.writeNotes(id,JSONEncoder().encode(newer),keepPrevious:false)
+        model.reload(); await model.settled(); model.saveEdits(); await model.settled()
+        XCTAssertEqual(try document(r,id),newer); XCTAssertEqual(model.draftText(Self.decision.id),"Launch Friday if approved")
+        XCTAssertEqual(model.message,"Couldn't save your edits.")
+    }
+
+    func testWriteFailureKeepsDraftForAnotherSave() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        let folder = r.notes.root.appendingPathComponent("notes/\(id.uuidString)").path
+        reword(model); try FileManager.default.setAttributes([.posixPermissions:0o500],ofItemAtPath:folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:folder) }
+        XCTAssertThrowsError(try r.library.writeNotes(id,JSONEncoder().encode(Self.doc()),keepPrevious:false))
+        model.saveEdits(); await model.settled()
+        XCTAssertEqual(model.message,"Couldn't save your edits."); XCTAssertEqual(model.draftText(Self.decision.id),"Launch Friday if approved")
+        XCTAssertEqual(try document(r,id),Self.doc())
+        try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:folder)
+        model.saveEdits(); await model.settled()
+        XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Launch Friday if approved")
+    }
+
+    func testEditUnavailableWhileTranscribingOrWriting() async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        for status in [NoteRecord.Status.transcribing,.writing] {
+            let id = try seed(r,Self.note(Self.at(3),status:status)), model = await page(r,select:id)
+            XCTAssertFalse(model.canEdit); model.beginEditing(); XCTAssertNil(model.draftText(Self.decision.id))
+        }
+    }
+
+    private func checkOtherRecording(_ edit: (MeetingHubRig,HubNotesModel,UUID) throws -> Void) async throws {
+        let r = try MeetingHubRig(); defer { r.release() }
+        let id = try seed(r), model = await page(r,select:id)
+        let recording = try XCTUnwrap(r.controller.startNote(source:.microphone,continuing:nil))
+        guard await hubComplete({ await r.controller.drainActions() }),await hubEntered([r.engine.started]) else { return }
+        await model.settled(); try edit(r,model,id); await model.settled()
+        XCTAssertEqual(try document(r,id)?.sections.first?.items.first?.text,"Launch Friday if approved")
+        XCTAssertEqual(model.document?.edited,true); XCTAssertEqual(r.controller.activeNote,recording); XCTAssertNil(try document(r,recording))
+        r.controller.stopNote(); _ = await hubComplete({ await r.controller.drainActions() })
+    }
+    func testNoteFileCanChangeWhileAnotherNoteRecords() async throws {
+        try await checkOtherRecording { r,model,id in
+            let line = NoteDocument.Item(type:"point",text:"Launch Friday if approved",owner:nil,due:nil,lines:Self.decision.lines)
+            try r.library.writeNotes(id,JSONEncoder().encode(Self.doc(items:[line])),keepPrevious:false); try markEdited(r,id); model.reload()
+        }
+    }
+    func testEditWhileAnotherNoteRecords() async throws {
+        try await checkOtherRecording { _,model,_ in XCTAssertTrue(model.canEdit); reword(model); model.saveEdits() }
+    }
+}
