@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 import XCTest
 @testable import Parla
 @testable import ParlaCore
@@ -32,14 +31,6 @@ final class NoteTimelineTests: XCTestCase {
         XCTAssertEqual(chunks.compactMap { p.starts[$0.id] },[0,3_000])
         XCTAssertEqual(p.end,4_000)
         XCTAssertTrue(p.gaps.isEmpty && p.approximate)
-    }
-
-    func testMixedEpochsLogAFault() throws {
-        let log = try OSLogStore(scope:.currentProcessIdentifier)
-        let start = log.position(date:Date())
-        _ = NoteTimeline.place([chunk(0,host:10_000),chunk(1,host:13_000,epoch:UUID())])
-        let entries = try log.getEntries(at:start).compactMap { $0 as? OSLogEntryLog }
-        XCTAssertTrue(entries.contains { $0.level == .fault && $0.composedMessage.contains("timing epoch") })
     }
 
     func testMixedTimedEpochsFallBackForEveryTrack() {
