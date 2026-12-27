@@ -264,6 +264,61 @@ final class RecognitionPreparationTests: XCTestCase {
         XCTAssertNil(outcome.text); XCTAssertNotEqual(outcome, .canceled)
         XCTAssertEqual(owner.snapshot.status, .paused); XCTAssertEqual(f.entries, 0)
     }
+    func testParakeetCrashUsesGuardedWhisperOnce() async throws { try await parakeetFinal(.crash) }
+    func testParakeetNoHelloAtFiveSecondsUsesGuardedWhisperOnce() async throws { try await parakeetFinal(.noHello) }
+    func testParakeetSuccessNeverAcquiresWhisper() async throws { try await parakeetFinal(.success) }
+    func testParakeetShutdownDuringWorkerFailureNeverAcquiresWhisper() async throws { try await parakeetFinal(.shutdown) }
+    func testParakeetFailureCannotBypassPausedWhisper() async throws { try await parakeetFinal(.paused) }
+
+    private enum WorkerEnd { case success, crash, noHello, shutdown, paused }
+    private func parakeetFinal(_ end: WorkerEnd) async throws {
+        let f = try fixture(), rig = ParakeetTestRig(), diagnostics = DiagnosticStore()
+        if end == .paused { try f.held() }
+        let owner = try f.owner(clean: end != .paused)
+        f.output = .init(status: 0, segments: ["second result"])
+        var guarded = f.factory(owner)
+        guarded.native = { _, _ in XCTFail("Safe Start was bypassed"); throw PreparationRefusal.paused }
+        var saved = rig.settings; saved.language = "en"; saved.whisperModelPath = f.request.modelPath
+        let s = DictationSession.Session(gen: 1, mode: .dictation, settings: saved, cleanupConfigured: false, diagnostics: diagnostics)
+        var options = ParakeetFakeOptions()
+        options.holdHello = end == .noHello; options.holdIO = options.holdHello || end == .shutdown
+        options.holdExit = options.holdIO; options.nonzero = end != .success
+        let child = ParakeetFakeChild(options)
+        let first = try await rig.factory(child, logicalClock: true).acquire(request: s.recognition,
+            diagnostics: s.operation.diagnostics, capture: s.operation.id, operation: s.operation)
+        let audio = [Float](repeating: 0.2, count: 8000)
+        let task = Task {
+            var results: [String] = [], requests = 0
+            await DictationProcessing.final(operation: s.operation, samples: audio, window: nil, prepare: { first }, fallback: {
+                requests += 1
+                guard let request = s.recognitionFallback else { return nil }
+                XCTAssertEqual(request.selection, f.request.selection)
+                return try? await guarded.acquire(request: request, diagnostics: s.operation.diagnostics,
+                    capture: s.operation.id, operation: s.operation)
+            }, now: { Double(rig.counters.now()) / 1e9 }, recognized: { handle, raw in
+                if let raw { results.append(raw); XCTAssertEqual(handle.request.selection.engine, end == .success ? .parakeet : .whisper) }
+                return nil as String?
+            }, clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() })
+            return (results, requests)
+        }
+        if options.holdExit {
+            await child.state.inputEntered.wait()
+            if end == .shutdown { task.cancel() } else { rig.counters.advance(5_000_000_000) }
+            await child.state.canceled.wait()
+            XCTAssertEqual(f.admissions, 0, "Wait for actual helper exit and pipe drains")
+            await child.exit.release(256); await child.state.releaseIO()
+        }
+        let (results, requests) = await task.value, received = await child.state.samples
+        XCTAssertEqual(rig.counters.value("launch"), 1); XCTAssertEqual(received, audio)
+        let recovered = end == .crash || end == .noHello
+        XCTAssertEqual(requests, recovered || end == .paused ? 1 : 0)
+        XCTAssertEqual(results, recovered ? ["second result"] : end == .success ? ["local result"] : [])
+        XCTAssertEqual(f.entries, recovered ? 1 : 0); XCTAssertEqual(f.decodes, recovered ? 1 : 0)
+        let record = diagnostics.snapshot().records.first?.recognition
+        XCTAssertEqual(record?.engine, .parakeet); XCTAssertEqual(record?.fallbackEngine, recovered ? .whisper : nil)
+        if recovered { XCTAssertTrue(try f.ledger().entries.contains { $0.key.p == .firstRealAudioRequest && $0.outcome == .completed }) }
+        if end == .paused { XCTAssertEqual(owner.snapshot.status, .paused) }
+    }
     func testBothPhaseHoldsCannotBeClearedByConstructionOrUnpreparedBorrow() async throws {
         for phase in [PreparationPhase.nativeConstruction, .explicitSyntheticWarmup] {
             let f = try fixture(); try f.held(phase)
