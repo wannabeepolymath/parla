@@ -63,7 +63,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
     private var reason: MeetingSession.Reason?, drain: Drain?, body: Body?, bodySerial: UInt64 = 0
     private var snapshotBytes = 0, copies: UInt64 = 0
     private var hadInput = false
-    public init(context: Context) {
+    public init(context: Context, recordsChunkTimes: Bool = false) {
         self.context = context
         var continuation: AsyncStream<Void>.Continuation?
         events = AsyncStream(bufferingPolicy:.bufferingNewest(1)) { continuation = $0 }
@@ -153,7 +153,7 @@ public final class MeetingAudioIngress: @unchecked Sendable {
         return index
     }
     /// Caller retains no buffer here. InputShape must have been checked before any future converter allocation as well.
-    @discardableResult public func receive(_ token: Body, canonical samples: UnsafeBufferPointer<Float>, input: InputShape) throws -> Int {
+    @discardableResult public func receive(_ token: Body, canonical samples: UnsafeBufferPointer<Float>, input: InputShape, hostFrame: Int64? = nil) throws -> Int {
         defer { notify() }
         return try lock.withLock {
             guard body == token,token.nonce == nonce else { throw MeetingSession.Failure.stale }

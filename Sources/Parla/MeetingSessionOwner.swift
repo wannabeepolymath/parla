@@ -51,6 +51,7 @@ import ParlaCore
     }
     private struct Ingress { let ticket: Ticket, hold: MeetingSessionStore.Hold, chunk: Bool; var submitted: Bool }
     let store: MeetingSessionStore
+    var recordsChunkTimes = false
     private let capture: CapturePort, recognition: RecognitionPort, wall: () throws -> Int64, holdEpoch: UInt64
     private(set) var state: State = .idle { didSet { publish() } }
     private(set) var projection: MeetingSession.Projection = .idle { didSet { publish() } }
@@ -322,7 +323,7 @@ import ParlaCore
                 for (i,selection) in selections.enumerated() {
                     let segment = segments[i]
                     let stream = MeetingAudioIngress(context:.init(session:session,ownerGeneration:generation,source:selection.instance,
-                        sourceGeneration:selection.generation,segment:segment.id,epoch:segment.timing.epoch))
+                        sourceGeneration:selection.generation,segment:segment.id,epoch:segment.timing.epoch),recordsChunkTimes:recordsChunkTimes)
                     streams.append(StreamRun(stream,track:i))
                     try chargeStream(stream); try chargeStream(stream); try stream.activate()
                 }

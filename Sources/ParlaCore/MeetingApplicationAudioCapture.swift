@@ -164,6 +164,7 @@ struct ApplicationPCMFormat: Equatable {
 /// readback is frozen, with format/topology listeners fencing any later change.
 struct ApplicationBorrowedPCM {
     let list: UnsafePointer<AudioBufferList>
+    var hostFrame: Int64? = nil
     var declaredFormat: AudioStreamBasicDescription? = nil // typed malformed-shape fake seam
 }
 
@@ -217,7 +218,7 @@ private final class ApplicationAudioPayload {
                 for frame in 0..<frames { channels[channel][frame] = source[format.interleaved ? frame*format.channels+channel : frame] }
             }
             scratch.frameLength = AVAudioFrameCount(frames)
-            run.gate.receive(scratch) // reuse the existing bounded converter/handoff/ingress path
+            run.gate.receive(scratch,hostFrame:borrowed.hostFrame) // reuse the existing bounded converter/handoff/ingress path
         } catch { run.requestStop(.invalidTail) }
     }
 }
@@ -866,8 +867,10 @@ final class NativeApplicationAudioBottom: ApplicationAudioBottom {
 
     func installIOProc(_ owned: ApplicationAudioResources, gate: ApplicationAudioGate, queues: ApplicationAudioQueues) throws {
         guard let aggregate = owned.aggregate,owned.owns(aggregate),owned.io == nil else { throw MeetingSession.Failure.stale }
-        let (status,raw) = creation.ioProc(aggregate.id,queues.pcm) { [gate] _,input,_,_,_ in
-            gate.receive { .init(list:input) } // borrowed list never escapes this synchronous body
+        let (status,raw) = creation.ioProc(aggregate.id,queues.pcm) { [gate] _,input,time,_,_ in
+            gate.receive {
+                .init(list:input,hostFrame:MeetingRecorderRun.hostFrame(time.pointee.mHostTime,valid:time.pointee.mFlags.contains(.hostTimeValid)))
+            }
         }
         try owned.recordIOProcCreation(status:status,raw:raw)
     }
