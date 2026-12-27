@@ -55,13 +55,13 @@ Parla has no account system, ads, analytics, data brokerage or sale of personal 
 
 # Parla for Mac
 
-Parla for Mac needs no account and has no ads, analytics or crash reporting. By default it turns speech into text on your Mac. Audio leaves only if you choose cloud transcription, and text leaves only through an AI provider you set up. Both go straight from your Mac to the service you chose, with your own key if it needs one. The developer has no server in between and does not receive your recordings, text, history or keys.
+Parla for Mac needs no account and has no ads, analytics or crash reporting. By default it turns speech into text on your Mac. Parla uploads audio only if you choose cloud transcription, and sends text from your dictations and apps online only to an AI provider you set up. Both go straight from your Mac to the service you chose, with your own key if it needs one. The developer has no server in between and does not receive your recordings, text, history or keys.
 
 ## Recording and transcription
 
-Parla records when you start a dictation, a spoken command, a note, a voice template or a microphone test. If you turn on **Start dictation instantly**, the microphone stays on between dictations so the first words aren't cut off. Whisper, Parakeet and Apple Speech all transcribe on your Mac.
+Parla records when you start a dictation, a spoken command, a note, a voice template or a microphone test. If you turn on **Start dictation instantly**, the microphone stays on between dictations. Parla then holds up to the last second of sound in memory and adds about half a second from just before you pressed the shortcut. Whisper, Parakeet and Apple Speech all transcribe on your Mac.
 
-**Cloud transcription** is off until you choose the Cloud engine and agree to send recordings to the server it names. If you change the server, Parla asks again. Each finished dictation is then sent there as audio, with words from your dictionary, the model name and your language if you set one. If you use Cloud only in some profiles, only dictations in those apps or websites are sent. If the upload fails, Parla uses the Whisper model on your Mac, if you have one that supports your language. Audio from spoken commands, notes, voice templates, imported files and failed dictations you transcribe again is never sent.
+**Cloud transcription** is off until you choose the Cloud engine and agree to send recordings to the server it names. If you change the server's host name or port, Parla asks again. Each finished dictation is then sent there as audio, with words from your dictionary, the model name and your language if you set one. If you use Cloud only in some profiles, what counts is the app or website you start the dictation in; moving to another one while speaking does not change it. If the upload fails, Parla uses the Whisper model on your Mac, if you have one that supports your language. Audio from spoken commands, notes, voice templates, imported files and failed dictations you transcribe again is never sent.
 
 ## Online cleanup
 
@@ -70,9 +70,15 @@ With Anthropic or an OpenAI-compatible service set up in AI Cleanup, Parla sends
 Text already in your apps is sent in two cases:
 
 - **Text you select.** When you use a spoken command or a rewrite preset on selected text, your provider gets that text and your instruction.
-- **Nearby text.** Off by default for online cleanup. If you turn it on for an app in Profiles, up to about 256 characters before the cursor go with each dictation there. Password fields, browsers, terminals and code editors are skipped.
+- **Nearby text.** Off by default for online cleanup. If you turn it on for an app in Profiles, up to about 256 characters before the cursor go with each dictation there. Password fields are skipped, and so are the browsers, terminals, code editors and password managers Parla recognizes.
 
-**Clean Up Again** in History sends that saved dictation to your provider when you start it. To stop online cleanup, turn cleanup off or choose Apple Intelligence, and check that no app profile turns it on.
+Parla reads more on your Mac than it sends. Through macOS Accessibility it can read the address of the page in your browser to pick a profile and format text, the text you select, and the whole field it types into, to offer Undo and suggest corrections. For nearby text it reads up to 512 characters and keeps about 256. With Apple Intelligence, cleanup uses nearby text by default, and that stays on your Mac.
+
+**Clean Up Again** in History sends that saved dictation to your provider when you start it, if online cleanup is what will run. Apple Intelligence and local rules send nothing.
+
+Cleanup is on by default, but sends nothing online until a provider is set up. To stop it, turn cleanup off or choose Apple Intelligence, and check that no profile turns it on. Removing a saved key may not be enough: if Parla is started with an `ANTHROPIC_API_KEY` environment variable, or the one you named for another service, it uses that first.
+
+Parla accepts `http://` addresses for cleanup and cloud transcription servers. Anything sent to one, including audio, text and your key, is not encrypted on the way.
 
 ## Password fields
 
@@ -82,18 +88,21 @@ These are checks at set moments, not a constant watch. If you move into a passwo
 
 ## What is stored on your Mac
 
-Parla keeps its files in your Library folder, under Application Support/Parla. They are not encrypted by Parla.
+Parla keeps its files in your Library folder under Application Support, in the Parla folder and a few others whose names start with "Parla-". Small preferences, such as where the pill sits, are in Library/Preferences. Parla does not encrypt these files itself; your Mac's own disk encryption, FileVault, is separate.
 
-- **History** keeps your last 50 dictations by default, with the original text, the cleaned text, the app's name and timings. Change the number or turn it off in Data & Privacy. Turning it off does not delete what is already saved. Delete one entry or clear everything on the History page.
-- **Recordings.** Unless you turn this off, each dictation's audio is saved while it is transcribed, then deleted once there is a transcript. If transcription fails, the audio is kept for 7 days so you can try again. Set 1 to 30 days, turn it off or delete the audio in Data & Privacy. Expired audio is removed the next time Parla checks its recordings.
-- **Notes** (version 0.11.0 and later) keep their recording, transcript and written notes until you delete the note. A note can include audio from one app you choose, which may include other people's voices. If you turn off **Keep audio**, the recording expires after 7 days. Your AI provider gets a note's transcript only if you choose it under **Write notes**; it never gets the recording.
-- **Imported audio** is not kept unless you choose to keep a copy. Copies and their transcripts expire after 7 days, or you can delete them sooner.
-- **Settings**, dictionary, snippets, suggested corrections and the Scratchpad stay until you change or delete them. To suggest corrections, Parla watches the field it just typed in for up to a minute.
+- **History** keeps your last 50 dictations by default, with the original text, the cleaned text, the app's name and timings. Change the number or turn it off in Data & Privacy. Turning it off does not delete what is already saved. Delete one entry or clear everything on the History page. If an entry can't be saved, it waits in memory until you save it, discard it or quit.
+- **Recordings.** Unless you turn this off, each dictation's audio is saved while it is transcribed, then deleted once there is a transcript (a developer option, `PARLA_KEEP_RECORDINGS`, keeps it with its transcript until it expires). If transcription fails, the audio is kept for 7 days so you can try again. Set 1 to 30 days, turn it off or delete the audio in Data & Privacy. Expired audio is removed the next time Parla checks its recordings.
+- **Undo and original text** are kept in memory only, separate from History, and never uploaded. For up to 10 minutes after a dictation, Parla can hold the whole text of the field it typed into, before and after, with your original and cleaned words, so that **Undo last dictation** and **Restore original text** work. For 30 seconds it also holds the original text for **Copy original text**; turning off **Keep original text briefly** stops only that copy. Both are gone when you quit.
+- **Notes** (version 0.11.0 and later) keep their recording, transcript and written notes until you delete the note. A note can include audio from one app you choose, which may include other people's voices. If you turn off **Keep audio**, the recording expires 7 days after it was transcribed, or after it was made if it wasn't, and is removed the next time Parla checks. Your AI provider gets a note's transcript only if you choose it under **Write notes**; it never gets the recording.
+- **Imported audio** is not kept unless you choose to keep a copy. M4A and MP3 files get a copy in macOS's temporary folder while they are read, which a crash can leave behind. Copies and their transcripts expire after 7 days, or you can delete them sooner.
+- **Settings**, dictionary, snippets, suggested corrections and the Scratchpad stay until you change or delete them. Replacing your vocabulary from a file, or resetting settings Parla can't read, leaves a backup in the Parla folder until you delete it. To suggest corrections, Parla watches the field it just typed in for up to a minute.
 - **API keys** are saved in your Mac's Keychain. Remove them on the Keys or AI Cleanup page.
-- **Diagnostics** hold timings and outcomes, not your words. They stay in memory until you quit, and leave only if you export them.
-- **A log file**, Logs/Parla.log in your Library folder, records what the app did, not your dictations. It can name the app you were in when Parla refused a password field, and hold the start of an error message from your AI provider. Parla never sends it. You can delete it in Finder.
+- **Diagnostics**, the report you can review and export under Troubleshooting, hold timings and outcomes, not your words. They are separate from the log below. They stay in memory until you quit, and leave only if you export them.
+- **A log file**, Logs/Parla.log in your Library folder, records what the app did. Parla does not write your dictations to it, but it does write errors and refusals from your AI provider, and those can repeat your words. It can also name the app you were in when Parla refused a password field. A second file, Parla.log.1, holds older entries. Parla never sends the log. You can delete both files in Finder.
 
-Moving Parla to the Trash does not remove these files or your saved keys. Delete the Parla folder, the log and the keys yourself if you want them gone.
+Parla pastes through the clipboard: it reads what is there, puts your text in its place, then restores it. **Copy** replaces what was on the clipboard. Text you copy and files you export are outside Parla's control after that.
+
+Moving Parla to the Trash does not remove these files or your saved keys. To remove everything, first remove your keys in Parla and quit it. Then delete the Parla folders in Application Support, both log files, and the file in Library/Preferences whose name ends in "parla.plist".
 
 ## Other connections
 
