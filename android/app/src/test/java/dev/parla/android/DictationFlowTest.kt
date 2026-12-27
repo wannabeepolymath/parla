@@ -198,4 +198,69 @@ class DictationFlowTest {
         assertTrue(work.isCancelled)
         assertNull(op.prepared)
     }
+
+    private suspend fun checkFinalFieldRead(noHistory: Boolean, loseField: Boolean) {
+        val op = PendingOperation()
+        val lease = InsertionLease {}
+        val data = LocalData(Settings(outputMode = "raw", noHistory = noHistory))
+        val saves = mutableListOf<HistoryEntry>()
+        var checks = 0
+        var writes = 0
+        var status: String? = null
+        try {
+            val result = DictationFlow().run(op, data, AppCategory.unknown, false, 1000,
+                transcribe = { "meet me at noon" }, key = { error("raw mode needs no key") },
+                save = { row, update ->
+                    assertFalse(noHistory)
+                    assertEquals(saves.isNotEmpty(), update)
+                    saves += row
+                    if (loseField && !update) lease.invalidate()
+                    true
+                },
+                deliver = { text, authorize ->
+                    assertEquals(1, checks)
+                    assertTrue(lease.consume())
+                    assertTrue(authorize())
+                    assertEquals("meet me at noon", text)
+                    writes++
+                    DictationFlow.INSERTED
+                },
+                stage = { stage, message ->
+                    if (noHistory && loseField && stage == PendingOperation.Stage.ready) lease.invalidate()
+                    if (stage == PendingOperation.Stage.finished) status = message
+                },
+                fieldLost = { checks++; !lease.valid })
+            val expected = if (loseField) lostNote else "Text inserted."
+            assertEquals(1, checks)
+            assertEquals(if (loseField) 0 else 1, writes)
+            assertEquals(!loseField, op.writeIssued)
+            assertEquals(expected, result.note)
+            assertEquals(expected, status)
+            val recovery = checkNotNull(RecoveryVault.current())
+            assertEquals(op.id, recovery.operationID)
+            assertEquals("meet me at noon", recovery.result)
+            assertEquals(expected, recovery.outcome)
+            if (!noHistory) {
+                assertEquals(if (loseField) 2 else 3, saves.size)
+                assertTrue(saves.all { it.id == result.id })
+                assertEquals(result, saves.last())
+            }
+        } finally { RecoveryVault.clear() }
+    }
+
+    @Test fun fieldLostDuringFirstSaveUpdatesTheSameRowOnce() = runBlocking {
+        checkFinalFieldRead(noHistory = false, loseField = true)
+    }
+
+    @Test fun validFieldAfterFirstSaveInsertsOnce() = runBlocking {
+        checkFinalFieldRead(noHistory = false, loseField = false)
+    }
+
+    @Test fun fieldLossWithHistoryOffLeavesACopyableResultAndNoWrite() = runBlocking {
+        checkFinalFieldRead(noHistory = true, loseField = true)
+    }
+
+    @Test fun validFieldWithHistoryOffInsertsOnce() = runBlocking {
+        checkFinalFieldRead(noHistory = true, loseField = false)
+    }
 }
