@@ -17,9 +17,17 @@ public struct NoteTranscript: Codable, Equatable, Sendable {
     }
     public struct Gap: Codable, Equatable, Sendable {
         public let track: Int, start: Int64, end: Int64? // nil: something is missing and its length is unknown
-        public let measured: Bool?
+        public let measured: Bool? // true: the clocks show nothing was captured here, so there is nothing to retry
         public init(track: Int, start: Int64, end: Int64?, measured: Bool? = nil) {
             self.track = track; self.start = start; self.end = end; self.measured = measured
+        }
+        /// `measured` is written only when true, so every other gap keeps the bytes it always had.
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(track, forKey: .track)
+            try container.encode(start, forKey: .start)
+            try container.encodeIfPresent(end, forKey: .end)
+            if measured == true { try container.encode(true, forKey: .measured) }
         }
     }
     /// 10 ms units from the start of the chunk's samples.
@@ -29,7 +37,7 @@ public struct NoteTranscript: Codable, Equatable, Sendable {
     }
     public struct Chunk: Equatable, Sendable {
         public let audio: String, track: Int
-        public let start: Int64, duration: Int64   // ms; on the Mac canonicalStart / 16 and frames / 16
+        public let start: Int64, duration: Int64   // ms; on the Mac the placed start (NoteTimeline) and frames / 16
         public let text: String?    // nil: silent, or no result
         public let cues: [Cue]?     // nil: engine gave no timing
         public let lost: Bool       // capture lost it (stage .unavailable or .interrupted) or recognition failed
