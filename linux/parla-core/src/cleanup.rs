@@ -70,13 +70,31 @@ pub fn allowance(transcript: &str, snippets: &BTreeMap<String, String>) -> usize
     2 * transcript.chars().count() + 200 + expansions
 }
 
-fn api_key(cfg: &Cleanup) -> Option<String> {
+fn api_key(cfg: &Cleanup, lookup: impl FnOnce(&str) -> Option<String>) -> Option<String> {
     cfg.api_key_env
-        .as_ref()
-        .and_then(|n| std::env::var(n).ok())
+        .as_deref()
+        .or_else(|| (cfg.provider == "anthropic").then_some("ANTHROPIC_API_KEY"))
+        .and_then(lookup)
         .filter(|k| !k.is_empty())
         .or_else(|| cfg.api_key.clone())
         .filter(|k| !k.is_empty())
+}
+
+/// Keep URL credentials, paths, query strings and unknown provider values out of the journal.
+pub fn destination(cfg: &Cleanup) -> String {
+    let host = match cfg.provider.as_str() {
+        "none" => return "cleanup off — dictations stay on this machine (set cleanup.provider to enable cleanup)".into(),
+        "anthropic" => "api.anthropic.com".to_string(),
+        "openai-compatible" => {
+            let url = cfg.base_url.as_deref().and_then(|s| reqwest::Url::parse(s).ok());
+            let Some(host) = url.as_ref().and_then(|u| u.host_str()) else {
+                return "cleanup unavailable — check cleanup.base_url".into();
+            };
+            host.to_string()
+        }
+        _ => return "cleanup unavailable — check cleanup.provider".into(),
+    };
+    format!("cleanup via {} — each transcript is sent to {host}", cfg.provider)
 }
 
 /// Short, user-facing reason for an HTTP failure. Takes `cfg` rather than a
@@ -140,7 +158,7 @@ pub async fn clean(transcript: &str, ctx: &Context, cfg: &Cleanup) -> Outcome {
     if cfg.provider == "none" {
         return raw();
     }
-    let Some(key) = api_key(cfg) else {
+    let Some(key) = api_key(cfg, |name| std::env::var(name).ok()) else {
         return fail("no API key");
     };
 
@@ -216,6 +234,38 @@ pub async fn clean(transcript: &str, ctx: &Context, cfg: &Cleanup) -> Outcome {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn only_anthropic_inherits_the_anthropic_key() {
+        let lookup = |name: &str| (name == "ANTHROPIC_API_KEY").then(|| "test-key".into());
+        let off = Cleanup::default();
+        assert_eq!(api_key(&off, lookup), None);
+        assert!(destination(&off).contains("cleanup.provider"));
+        let mut cfg: Cleanup = toml::from_str("provider = 'anthropic'").unwrap();
+        assert_eq!(api_key(&cfg, lookup).as_deref(), Some("test-key"));
+        assert!(destination(&cfg).ends_with("api.anthropic.com"));
+        cfg.api_key_env = Some("CUSTOM_KEY".into());
+        assert_eq!(api_key(&cfg, lookup), None);
+        cfg.provider = "openai-compatible".into();
+        cfg.api_key_env = None;
+        assert_eq!(api_key(&cfg, lookup), None);
+    }
+
+    #[test]
+    fn startup_names_only_the_host_and_provider() {
+        let mut cfg: Cleanup = toml::from_str(r#"
+            provider = "openai-compatible"
+            base_url = "https://user:secret@api.groq.com/openai/v1?token=private"
+            model = "openai/gpt-oss-120b"
+            api_key_env = "GROQ_API_KEY"
+        "#).unwrap();
+        assert_eq!(api_key(&cfg, |name| Some(name.into())).as_deref(), Some("GROQ_API_KEY"));
+        assert_eq!(destination(&cfg), "cleanup via openai-compatible — each transcript is sent to api.groq.com");
+        cfg.base_url = Some("secret".into());
+        assert_eq!(destination(&cfg), "cleanup unavailable — check cleanup.base_url");
+        cfg.provider = "secret".into();
+        assert_eq!(destination(&cfg), "cleanup unavailable — check cleanup.provider");
+    }
 
     #[test]
     fn sanitizer_strips_wrapping_quotes() {
