@@ -6,6 +6,7 @@ final class RecognitionRequestTests: XCTestCase {
         struct Call { let samples: Int; let prompt: String?; let language: String? }
         var calls: [Call] = []
         var result: String? = "tail"
+        var deliveryRevoked = false
         func transcribe(_ samples: [Float], initialPrompt: String?, language: String?, shouldAbort: (() -> Bool)?) async -> String? {
             calls.append(.init(samples: samples.count, prompt: initialPrompt, language: language))
             return shouldAbort?() == true ? nil : result
@@ -66,6 +67,55 @@ final class RecognitionRequestTests: XCTestCase {
             for hud in [HUDState?.none, .error("Paste failed"), .savedToHistory, .rawFallback("Cleanup failed"), .noTextField] {
                 XCTAssertNil(s.fallbackNotice(using: used, over: hud, secure: false))
             }
+        }
+    }
+
+    func testMigratedLanguageStillRejectsARenamedEnglishOnlyFallbackModel() throws {
+        let saved = try JSONDecoder().decode(Settings.self, from: Data(#"{"recognitionEngine":"appleSpeech","appleSpeechLocale":"es-MX","whisperModelPath":"/owned/custom.bin"}"#.utf8))
+        let s = DictationSession.Session(gen: 1, mode: .dictation, settings: saved, cleanupConfigured: false, diagnostics: nil)
+        let fallback = try XCTUnwrap(s.recognitionFallback)
+        XCTAssertEqual(fallback.selection, .whisper(localPath: "/owned/custom.bin"))
+        XCTAssertEqual(fallback.language, "es")
+        XCTAssertNil(fallback.languageRefusal)
+        XCTAssertEqual(fallback.loadedModelRefusal(.englishOnly), .englishOnly)
+    }
+
+    func testDiscardAtEndOfPreparationDoesNotReportAnAttempt() async throws {
+        for discard in [false, true] {
+            let store = DiagnosticStore(), client = Client()
+            let operation = PendingOperation(name: "Dictation", origin: .dictation, diagnostics: store)
+            var saved = Settings(); saved.whisperModelPath = ModelCatalog.directory.appendingPathComponent("ggml-base.bin").path
+            let request = RecognitionRequest(settings: saved)
+            let handle = try RecognitionHandle(request: request) { _ in client }
+            var texts: [String] = []
+            await DictationProcessing.final(operation: operation, samples: audio, window: nil, prepare: {
+                if discard { operation.revoke() }
+                return handle
+            }, fallback: { XCTFail(); return nil }, unavailable: { XCTFail() }, recognized: { _, raw in
+                XCTAssertEqual(operation.stage, .recognizing)
+                if let raw { texts.append(raw) }
+                return nil as String?
+            }, clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() })
+            let record = try XCTUnwrap(store.snapshot().records.first)
+            XCTAssertEqual(record.resolvedASR, discard ? .unavailable : .base)
+            XCTAssertEqual(record.asr, discard ? .unknown : .text)
+            XCTAssertEqual(texts, discard ? [] : ["tail"])
+            XCTAssertEqual(client.calls.count, discard ? 0 : 1)
+        }
+    }
+
+    func testRevokedNativeFailureNeverRequestsAnotherEngine() async throws {
+        for revoked in [false, true] {
+            let client = Client()
+            client.result = nil; client.deliveryRevoked = revoked
+            let handle = try RecognitionHandle(request: RecognitionRequest(settings: Settings())) { _ in client }
+            var requests = 0
+            await DictationProcessing.final(operation: PendingOperation(name: "Dictation"), samples: audio, window: nil,
+                prepare: { handle }, fallback: { requests += 1; return nil },
+                recognized: { _, raw in XCTAssertNil(raw); return nil as String? },
+                clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() })
+            XCTAssertEqual(client.calls.count, 1)
+            XCTAssertEqual(requests, revoked ? 0 : 1)
         }
     }
 

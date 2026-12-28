@@ -314,7 +314,9 @@ final class RecognitionPreparationTests: XCTestCase {
         XCTAssertEqual(requests, recovered || end == .paused ? 1 : 0)
         XCTAssertEqual(results, recovered ? ["second result"] : end == .success ? ["local result"] : [])
         XCTAssertEqual(f.entries, recovered ? 1 : 0); XCTAssertEqual(f.decodes, recovered ? 1 : 0)
-        let record = diagnostics.snapshot().records.first?.recognition
+        let facts = try XCTUnwrap(diagnostics.snapshot().records.first)
+        XCTAssertEqual(facts.requestedASR, .parakeetINT4)
+        let record = facts.recognition
         XCTAssertEqual(record?.engine, .parakeet); XCTAssertEqual(record?.fallbackEngine, recovered ? .whisper : nil)
         if recovered { XCTAssertTrue(try f.ledger().entries.contains { $0.key.p == .firstRealAudioRequest && $0.outcome == .completed }) }
         if end == .paused { XCTAssertEqual(owner.snapshot.status, .paused) }
