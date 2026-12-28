@@ -41,6 +41,7 @@ regression and a cleanup regression are never conflated.
 
 `--apple-intelligence` requires on-device cleanup in full or cleanup-only runs.
 It skips saved settings and refuses to run if the system model is unavailable.
+Cleanup defaults to English. Use `--language fr`, for example, for French.
 It cannot be combined with `--model` or `--cleanup-cmd`.
 
 `--model <id>` swaps the cleanup model for that run
@@ -61,10 +62,14 @@ only, and `--out <path>` writes the fixtures somewhere other than
    replacing both dates with the first and last local recording days (inclusive).
    The offline export creates an owner-only folder at
    `~/Library/Application Support/Parla-Evaluation/<today>/drafts`.
-   For another export use `--out` with a new private folder outside the repository.
+   For another export use `--out` with a new private local folder outside the
+   repository. Files are owner-only (0600). The tool refuses iCloud Drive,
+   CloudStorage, Dropbox, Google Drive, OneDrive and iCloud-synced Desktop
+   or Documents folders. Keep drafts away from other sync services too.
 
 `review.tsv` lists each draft by number. A recorded History ID takes precedence.
-Older recordings can match one exact raw transcript. Unpaired drafts copy the
+An older recording pairs by exact raw text only if a single recording and a
+single unclaimed History row match. Unpaired drafts copy the
 raw guess into the golden. **Listen to every WAV and correct both text files**
 before counting a case. The raw file should contain exactly what you said,
 and the golden should contain what you wanted typed. Never commit personal

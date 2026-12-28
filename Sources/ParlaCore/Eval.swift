@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import Darwin
 
 public enum Eval {
     public static func normalize(_ s: String) -> String {
@@ -383,10 +384,11 @@ public enum Eval {
 
 public enum EvalCleanupSelection {
     /// Check before discovery or ASR. No access to saved settings, credentials or usage logs.
-    public static func appleIntelligence(runtime: LocalCleanupRuntime = .init()) throws
+    public static func appleIntelligence(language: String? = nil, runtime: LocalCleanupRuntime = .init()) throws
         -> (settings: Settings, client: CleanupProviding) {
         var settings = Settings()
         settings.cleanup.provider = "apple-intelligence"
+        if let language { settings.language = language }
         let configuration = LocalCleanupConfiguration(settings: settings)
         if let reason = runtime.recheck(configuration) { throw reason }
         return (settings, AppleIntelligenceCleanup(configuration: configuration, runtime: runtime, usage: { _, _, _ in }))
@@ -409,13 +411,21 @@ public enum EvalCollection {
     public enum Failure: String, Error {
         case dates = "Use an inclusive date range in YYYY-MM-DD format."
         case output = "Choose a new folder outside the repository and Parla’s data folder."
+        case synced = "Choose a local folder outside synced storage."
         case source = "Could not read the recordings or History."
     }
 
-    public static func collect(from: String, to: String, out: URL?,
-                               applicationSupport: URL = FileManager.default.urls(for: .applicationSupportDirectory,
-                                                                                in: .userDomainMask)[0],
-                               now: Date = Date()) throws -> String {
+    public static func collect(from: String, to: String, out: URL?) throws -> String {
+        let home = ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        return try collect(from: from, to: to, out: out, applicationSupport: home.appendingPathComponent("Library/Application Support"),
+                           home: home)
+    }
+
+    static func collect(from: String, to: String, out: URL?, applicationSupport: URL, now: Date = Date(),
+                        home: URL? = nil, ubiquitous: (URL) throws -> Bool = {
+                            try $0.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem == true
+                        }, afterWrite: () throws -> Void = {}) throws -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
@@ -428,7 +438,7 @@ public enum EvalCollection {
         let source = applicationSupport.appendingPathComponent("Parla")
         let recordings = source.appendingPathComponent("recordings")
         let output = out ?? applicationSupport.appendingPathComponent("Parla-Evaluation/\(formatter.string(from: now))/drafts")
-        let destination = try privateDestination(output, source: source)
+        let destination = try privateDestination(output, source: source, home: home ?? applicationSupport, ubiquitous: ubiquitous)
         func kind(_ url: URL) -> FileAttributeType? {
             (try? fm.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
         }
@@ -441,17 +451,12 @@ public enum EvalCollection {
             entries = try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: history))
         }
         let byID = Dictionary(grouping: entries, by: \.id)
-        let byText = Dictionary(grouping: entries, by: { Data($0.raw.utf8) })
         let files = try fm.contentsOfDirectory(at: recordings, includingPropertiesForKeys: nil)
         let names = Set(files.map(\.lastPathComponent))
 
-        // Exclusive creation protects earlier corrections, including a second export today.
-        let parent = destination.deletingLastPathComponent()
-        if !fm.fileExists(atPath: parent.path) {
-            try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
-        guard mkdir(destination.path, 0o700) == 0 else { throw Failure.output }
-        var review = [String](), ids = 0, matches = 0, skipped = 0
+        // Count both sides before assigning any legacy match, regardless of file order.
+        var drafts: [(wav: URL, raw: Data, legacy: Bool, id: UUID?)] = []
+        var legacyCount = [Data: Int](), claims = [UUID: Int](), skipped = 0
         for wav in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where wav.pathExtension == "wav" {
             let day = String(wav.lastPathComponent.prefix(10))
             guard from <= day, day <= to, valid(day) else { continue }
@@ -462,31 +467,83 @@ public enum EvalCollection {
                   let audio = try? AVAudioFile(forReading: wav), audio.length > 0 else { skipped += 1; continue }
 
             let pairing = RecordingStore.historySidecar(for: wav)
+            let legacy = !names.contains(pairing.lastPathComponent)
+            var id: UUID?
+            if legacy { legacyCount[raw, default: 0] += 1 }
+            else if kind(pairing) == .typeRegular, let value = try? String(contentsOf: pairing, encoding: .utf8),
+                    let recorded = UUID(uuidString: value) {
+                id = recorded
+                claims[recorded, default: 0] += 1
+            }
+            drafts.append((wav, raw, legacy, id))
+        }
+        let available = entries.filter { claims[$0.id] == nil && byID[$0.id]?.count == 1 }
+        let byText = Dictionary(grouping: available, by: { Data($0.raw.utf8) })
+
+        // Pin each directory without following replacements, then create the leaf exclusively.
+        var parent = try EvalCorpusIO.directory(AT_FDCWD, "/")
+        defer { close(parent) }
+        for name in destination.dropLast() {
+            let next: Int32
+            if let existing = try? EvalCorpusIO.directory(parent, name) { next = existing }
+            else {
+                guard mkdirat(parent, name, 0o700) == 0 else { throw Failure.output }
+                next = try EvalCorpusIO.directory(parent, name)
+            }
+            close(parent); parent = next
+        }
+        guard let leaf = destination.last else { throw Failure.output }
+        guard mkdirat(parent, leaf, 0o700) == 0 else { throw Failure.output }
+        var info = stat()
+        guard fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Failure.output }
+        let created = EvalCorpusIO.Identity(info)
+        func stillOurs() -> Bool {
+            var info = stat()
+            return fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0
+                && created.sameDirectory(EvalCorpusIO.Identity(info))
+        }
+        var written = [String](), complete = false
+        defer { if !complete && stillOurs() { unlinkat(parent, leaf, AT_REMOVEDIR) } }
+        let folder = try EvalCorpusIO.directory(parent, leaf)
+        defer {
+            if !complete { for name in written { unlinkat(folder, name, 0) } }
+            close(folder)
+        }
+        guard created.sameDirectory(try EvalCorpusIO.identity(folder)) else { throw Failure.output }
+        func write(_ data: Data, _ name: String) throws {
+            let fd = openat(folder, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw Failure.output }
+            written.append(name)
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            guard fchmod(fd, 0o600) == 0 else { throw Failure.output }
+            try handle.write(contentsOf: data)
+            try handle.close()
+            try afterWrite()
+            guard stillOurs() else { throw Failure.output }
+        }
+
+        var review = [String](), ids = 0, matches = 0
+        for (wav, raw, legacy, id) in drafts {
             var golden = raw, method = "unpaired"
-            if names.contains(pairing.lastPathComponent) {
-                // A removed History row or an explicit unpaired marker must never
-                // inherit a different dictation's edits, even for identical speech.
-                if kind(pairing) == .typeRegular, let value = try? String(contentsOf: pairing, encoding: .utf8),
-                   let id = UUID(uuidString: value), let rows = byID[id], rows.count == 1,
-                   raw.elementsEqual(rows[0].raw.utf8) {
-                    golden = Data(rows[0].best.utf8); method = "recorded id"; ids += 1
-                }
-            } else if let rows = byText[raw], rows.count == 1 {
+            if let id, claims[id] == 1, let rows = byID[id], rows.count == 1, raw.elementsEqual(rows[0].raw.utf8) {
+                golden = Data(rows[0].best.utf8); method = "recorded id"; ids += 1
+            } else if legacy, legacyCount[raw] == 1, let rows = byText[raw], rows.count == 1 {
                 golden = Data(rows[0].best.utf8); method = "unique exact raw text"; matches += 1
             }
             let number = String(format: "%04d", review.count + 1)
-            let base = destination.appendingPathComponent(number)
-            try fm.copyItem(at: wav, to: base.appendingPathExtension("wav"))
-            try raw.write(to: base.appendingPathExtension("raw.txt"), options: .withoutOverwriting)
-            try golden.write(to: base.appendingPathExtension("golden.txt"), options: .withoutOverwriting)
+            try write(Data(contentsOf: wav, options: .mappedIfSafe), number + ".wav")
+            try write(raw, number + ".raw.txt")
+            try write(golden, number + ".golden.txt")
             review.append("\(number)\t\(method)\n")
         }
-        try Data(review.joined().utf8).write(to: destination.appendingPathComponent("review.tsv"), options: .withoutOverwriting)
+        try write(Data(review.joined().utf8), "review.tsv")
+        complete = true
         return "drafts=\(review.count) id=\(ids) exact=\(matches) unpaired=\(review.count - ids - matches) skipped=\(skipped)"
     }
 
     // Resolve the existing ancestor first, including aliases above a still-missing directory.
-    private static func privateDestination(_ output: URL, source: URL) throws -> URL {
+    private static func privateDestination(_ output: URL, source: URL, home: URL,
+                                           ubiquitous: (URL) throws -> Bool) throws -> [String] {
         let fm = FileManager.default
         var parent = output.standardizedFileURL
         var missing = [String]()
@@ -495,8 +552,12 @@ public enum EvalCollection {
             missing.append(parent.lastPathComponent)
             parent.deleteLastPathComponent()
         }
-        guard !missing.isEmpty else { throw Failure.output }
-        let resolved = parent.resolvingSymlinksInPath()
+        guard !missing.isEmpty, let physical = realpath(parent.path, nil) else { throw Failure.output }
+        defer { free(physical) }
+        // Foundation shortens /private/var and /private/tmp back to symlinks.
+        // Keep the physical components for the no-follow descriptor walk.
+        let path = String(cString: physical)
+        let resolved = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
         let app = source.resolvingSymlinksInPath().path
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().resolvingSymlinksInPath().path
@@ -508,6 +569,18 @@ public enum EvalCollection {
                 folder.deleteLastPathComponent()
             }
         }
-        return missing.reversed().reduce(resolved) { $0.appendingPathComponent($1, isDirectory: true) }
+        let destination = missing.reversed().reduce(resolved) { $0.appendingPathComponent($1, isDirectory: true) }
+        let root = home.resolvingSymlinksInPath()
+        func under(_ relative: String) -> Bool {
+            let path = root.appendingPathComponent(relative).resolvingSymlinksInPath().path.lowercased()
+            return (destination.path.lowercased() + "/").hasPrefix(path + "/")
+        }
+        if ["Library/Mobile Documents", "Library/CloudStorage", "Dropbox", "Google Drive", "OneDrive"].contains(where: under) {
+            throw Failure.synced
+        }
+        if under("Desktop") || under("Documents") {
+            guard (try? ubiquitous(resolved)) == false else { throw Failure.synced }
+        }
+        return Array((path as NSString).pathComponents.dropFirst()) + missing.reversed()
     }
 }

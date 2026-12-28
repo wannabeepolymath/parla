@@ -21,7 +21,7 @@ final class EvalCorpusCLITests: XCTestCase {
         let p = Process(), output = Pipe(), error = Pipe()
         p.executableURL = try executable(); p.arguments = arguments
         p.currentDirectoryURL = fixture.root
-        p.environment = [:]
+        p.environment = arguments.first == "collect" ? ["HOME": fixture.root.path, "CFFIXED_USER_HOME": fixture.root.path] : [:]
         p.standardOutput = output; p.standardError = error
         try p.run()
         let pid = p.processIdentifier
@@ -34,11 +34,30 @@ final class EvalCorpusCLITests: XCTestCase {
     }
     func testOnDeviceFlagRejectsConflictsBeforeDiscovery() throws {
         let fixture = try EvalCorpusFixture()
+        let invalid = try probe(["--cleanup-only", "--apple-intelligence", "--language", "invalid!"], fixture: fixture)
+        XCTAssertEqual(invalid.0, 2)
+        XCTAssertTrue(invalid.1.contains(LocalCleanupReason.unknownLanguage.message))
         for args in [["--asr-only"], ["--model", "other"], ["verify"], ["notes", "--score"]] {
             let (status, message) = try probe(args + ["--apple-intelligence"], fixture: fixture)
             XCTAssertEqual(status, 2)
             XCTAssertTrue(message.contains("--apple-intelligence requires"))
         }
+    }
+
+    func testCollectPrintsOnlyCountsForPrivateDrafts() throws {
+        let fixture = try EvalCorpusFixture()
+        let app = fixture.root.appendingPathComponent("Library/Application Support/Parla")
+        let recordings = app.appendingPathComponent("recordings")
+        try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+        let row = HistoryEntry(raw: "PRIVATE-RAW", cleaned: "PRIVATE-CLEANED")
+        try JSONEncoder().encode([row]).write(to: app.appendingPathComponent("history.json"))
+        let base = recordings.appendingPathComponent("2026-02-27-123456-000")
+        try RecordingStore.writeWAV([0.1, 0, -0.1], to: base.appendingPathExtension("wav"))
+        try Data(row.raw.utf8).write(to: base.appendingPathExtension("hyp.txt"))
+        let (status, output) = try probe(["collect", "--from", "2026-02-27", "--to", "2026-02-27", "--out", "drafts"], fixture: fixture)
+        XCTAssertEqual(status, 0)
+        XCTAssertEqual(output, "drafts=1 id=0 exact=1 unpaired=0 skipped=0\n")
+        XCTAssertEqual(try String(contentsOf: fixture.root.appendingPathComponent("drafts/0001.golden.txt"), encoding: .utf8), row.cleaned)
     }
 
     func testCollectRejectsMissingAndMixedArgumentsOffline() throws {

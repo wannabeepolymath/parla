@@ -53,12 +53,12 @@ final class EvalCorpusIO {
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
-    private static func identity(_ fd: Int32) throws -> Identity {
+    static func identity(_ fd: Int32) throws -> Identity {
         var value = stat()
         guard fstat(fd, &value) == 0 else { throw EvalCorpusError.unreadable }
         return Identity(value)
     }
-    private static func directory(_ parent: Int32, _ name: String) throws -> Int32 {
+    static func directory(_ parent: Int32, _ name: String) throws -> Int32 {
         let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw EvalCorpusError.path }
         return fd

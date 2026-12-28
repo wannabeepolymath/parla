@@ -10,7 +10,9 @@ final class EvalCollectionTests: XCTestCase {
         let ready = LocalCleanupRuntime(availability: { _ in nil })
         let selected = try EvalCleanupSelection.appleIntelligence(runtime: ready)
         XCTAssertTrue(selected.settings.usesAppleIntelligence)
-        XCTAssertTrue(selected.client is AppleIntelligenceCleanup)
+        XCTAssertEqual((selected.client as? AppleIntelligenceCleanup)?.configuration.sourceLocale, "en")
+        let french = try EvalCleanupSelection.appleIntelligence(language: "fr", runtime: ready)
+        XCTAssertEqual((french.client as? AppleIntelligenceCleanup)?.configuration.sourceLocale, "fr")
     }
 
     private func fixture(_ body: (URL, URL) throws -> Void) throws {
@@ -59,22 +61,25 @@ final class EvalCollectionTests: XCTestCase {
             let before = try snapshot()
             let now = Date()
             let report = try EvalCollection.collect(from: "2026-02-27", to: "2026-02-28", out: nil, applicationSupport: support, now: now)
-            XCTAssertEqual(report, "drafts=7 id=1 exact=2 unpaired=4 skipped=2")
+            XCTAssertEqual(report, "drafts=7 id=1 exact=3 unpaired=3 skipped=2")
             let day = RecordingStore.name(now).prefix(10)
             let out = support.appendingPathComponent("Parla-Evaluation/\(day)/drafts")
             XCTAssertEqual(try fm.attributesOfItem(atPath: out.path)[.posixPermissions] as? Int, 0o700)
+            for file in try fm.contentsOfDirectory(at: out, includingPropertiesForKeys: nil) {
+                XCTAssertEqual(try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+            }
             func read(_ file: String) throws -> String { try String(contentsOf: out.appendingPathComponent(file), encoding: .utf8) }
             XCTAssertEqual(try read("0001.raw.txt"), "repeat")
             XCTAssertEqual(try read("0001.golden.txt"), "Repeat this.")
             XCTAssertEqual(try read("0002.golden.txt"), "Unique.")
-            XCTAssertEqual(try read("0003.golden.txt"), "repeat")
+            XCTAssertEqual(try read("0003.golden.txt"), "Another.")
             XCTAssertEqual(try read("0004.golden.txt"), "unique")
             XCTAssertEqual(try read("0005.golden.txt"), "unique")
             XCTAssertEqual(try read("0006.golden.txt"), "unique ")
             XCTAssertEqual(try read("0007.golden.txt"), "untouched")
             XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("0001.wav")),
                            try Data(contentsOf: recordings.appendingPathComponent("2026-02-27-000000-000.wav")))
-            XCTAssertEqual(try read("review.tsv"), "0001\trecorded id\n0002\tunique exact raw text\n0003\tunpaired\n"
+            XCTAssertEqual(try read("review.tsv"), "0001\trecorded id\n0002\tunique exact raw text\n0003\tunique exact raw text\n"
                 + "0004\tunpaired\n0005\tunpaired\n0006\tunpaired\n0007\tunique exact raw text\n")
             XCTAssertThrowsError(try EvalCollection.collect(from: "2026-02-27", to: "2026-02-28", out: out, applicationSupport: support))
             XCTAssertEqual(try snapshot(), before)
@@ -103,6 +108,111 @@ final class EvalCollectionTests: XCTestCase {
             }
             let report = try EvalCollection.collect(from: day, to: day, out: good, applicationSupport: support)
             XCTAssertEqual(report, "drafts=0 id=0 exact=0 unpaired=0 skipped=0")
+        }
+    }
+
+    private let day = "2026-02-27"
+    private func recording(_ folder: URL, _ index: Int, _ text: String, _ id: UUID? = nil) throws {
+        let base = folder.appendingPathComponent("\(day)-00000\(index)-000")
+        try RecordingStore.writeWAV([0.1, 0, -0.1], to: base.appendingPathExtension("wav"))
+        try Data(text.utf8).write(to: base.appendingPathExtension("hyp.txt"))
+        if let id { try Data(id.uuidString.utf8).write(to: base.appendingPathExtension("history-id")) }
+    }
+
+    func testLegacyPairingIsOneToOneAfterRecordedClaims() throws {
+        try fixture { support, recordings in
+            let rows = ["twice", "claimed", "shared", "duplicate", "once", "ambiguous", "ambiguous"].map {
+                HistoryEntry(raw: $0, cleaned: $0 + "!")
+            }
+            let collision = HistoryEntry(id: rows[3].id, raw: "duplicate", cleaned: "wrong")
+            try JSONEncoder().encode(rows + [collision]).write(to: support.appendingPathComponent("Parla/history.json"))
+            try recording(recordings, 0, "twice")
+            try recording(recordings, 1, "twice")
+            try recording(recordings, 2, "claimed")
+            try recording(recordings, 3, "claimed", rows[1].id)
+            try recording(recordings, 4, "shared", rows[2].id)
+            try recording(recordings, 5, "shared", rows[2].id)
+            try recording(recordings, 6, "duplicate", rows[3].id)
+            try recording(recordings, 7, "once")
+            try recording(recordings, 8, "ambiguous")
+            let out = support.appendingPathComponent("drafts")
+            let report = try EvalCollection.collect(from: day, to: day, out: out, applicationSupport: support)
+            XCTAssertEqual(report, "drafts=9 id=1 exact=1 unpaired=7 skipped=0")
+            for (i, expected) in ["twice", "twice", "claimed", "claimed!", "shared", "shared", "duplicate", "once!", "ambiguous"].enumerated() {
+                let url = out.appendingPathComponent("000\(i+1).golden.txt")
+                XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), expected)
+            }
+        }
+    }
+
+    func testSyncedDestinationsAndAliasesAreRefusedButLocalFoldersWork() throws {
+        try fixture { support, _ in
+            let fm = FileManager.default
+            let home = support.appendingPathComponent("home")
+            for name in ["Library/Mobile Documents", "Library/CloudStorage", "Dropbox", "Google Drive", "OneDrive", "Desktop", "Documents"] {
+                let folder = home.appendingPathComponent(name)
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                let alias = support.appendingPathComponent(UUID().uuidString)
+                try fm.createSymbolicLink(at: alias, withDestinationURL: folder)
+                for base in [folder, alias] {
+                    let out = base.appendingPathComponent("private/drafts")
+                    XCTAssertThrowsError(try EvalCollection.collect(from: day, to: day, out: out, applicationSupport: support,
+                                                                   home: home, ubiquitous: {
+                        XCTAssertEqual($0.path, folder.resolvingSymlinksInPath().path)
+                        return name == "Desktop" || name == "Documents"
+                    })) { XCTAssertEqual($0 as? EvalCollection.Failure, .synced) }
+                    XCTAssertFalse(fm.fileExists(atPath: out.path))
+                }
+                if name == "Desktop" || name == "Documents" {
+                    _ = try EvalCollection.collect(from: day, to: day, out: folder.appendingPathComponent("local"),
+                                                   applicationSupport: support, home: home, ubiquitous: { _ in false })
+                }
+            }
+            _ = try EvalCollection.collect(from: day, to: day, out: home.appendingPathComponent("Dropbox backup"), applicationSupport: support, home: home)
+        }
+    }
+
+    func testFailedExportRemovesOnlyItsOwnDraftsAndCanRetry() throws {
+        try fixture { support, recordings in
+            try recording(recordings, 0, "private")
+            let fm = FileManager.default
+            let out = support.appendingPathComponent("drafts")
+            var count = 0
+            XCTAssertThrowsError(try EvalCollection.collect(from: day, to: day, out: out, applicationSupport: support, afterWrite: {
+                count += 1
+                XCTAssertTrue(fm.fileExists(atPath: out.appendingPathComponent("0001.wav").path))
+                throw CocoaError(.fileWriteOutOfSpace)
+            }))
+            XCTAssertEqual(count, 1)
+            XCTAssertFalse(fm.fileExists(atPath: out.path))
+            let report = try EvalCollection.collect(from: day, to: day, out: out, applicationSupport: support)
+            XCTAssertEqual(report, "drafts=1 id=0 exact=0 unpaired=1 skipped=0")
+        }
+    }
+
+    func testPlantedFileAndSwappedDirectoryNeverReceiveDrafts() throws {
+        try fixture { support, recordings in
+            try recording(recordings, 0, "private")
+            let fm = FileManager.default
+            let outside = support.appendingPathComponent("outside")
+            try fm.createDirectory(at: outside, withIntermediateDirectories: false)
+            for swap in [false, true] {
+                let out = support.appendingPathComponent(swap ? "swap" : "file")
+                var planted = false
+                XCTAssertThrowsError(try EvalCollection.collect(from: day, to: day, out: out, applicationSupport: support, afterWrite: {
+                    if swap {
+                        try fm.moveItem(at: out, to: support.appendingPathComponent("original"))
+                        try fm.createSymbolicLink(at: out, withDestinationURL: outside)
+                    } else {
+                        try fm.createSymbolicLink(at: out.appendingPathComponent("0001.raw.txt"),
+                                                  withDestinationURL: outside.appendingPathComponent("leak"))
+                    }
+                    planted = true
+                }))
+                XCTAssertTrue(planted)
+                XCTAssertEqual(try fm.contentsOfDirectory(atPath: outside.path), [])
+                if swap { XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: out.path), outside.path) }
+            }
         }
     }
 }
