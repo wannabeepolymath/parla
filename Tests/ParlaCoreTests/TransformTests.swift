@@ -143,6 +143,51 @@ final class TransformTests: XCTestCase {
         XCTAssertEqual(result.text, "cat"); XCTAssertEqual(calls, 0)
     }
 
+    func testEachStarterSeparatesInstructionFromDictationAndKeepsOriginalOnFailure() async throws {
+        let source = "Login mein 2 retries rakho, no, make that 3."
+        for starter in TransformStarter.all {
+            var s = settings()
+            let preset = starter.makeDraft()
+            s.transformPresets = [preset]
+            s.selectedPresetID = preset.id
+            let client = Client()
+            let pipeline = Pipeline(outputSettings: s, bundleID: nil) { _ in client }
+            let result = await pipeline.clean(transcript: source)
+            XCTAssertNil(result.failure)
+            XCTAssertEqual(client.calls, 1)
+            XCTAssertEqual(client.instruction, starter.instruction)
+            XCTAssertEqual(client.context?.selection, source)
+            let message = PromptBuilder.user(transcript: try XCTUnwrap(client.instruction), context: try XCTUnwrap(client.context))
+            XCTAssertEqual(message, starter.instruction + "\n\n<text>\n" + source)
+
+            client.error = CleanupError(description: "Unavailable")
+            let failed = await pipeline.clean(transcript: source)
+            XCTAssertNotNil(failed.failure)
+            XCTAssertEqual(failed.text, source)
+        }
+    }
+
+    func testAppleIntelligenceRequiresExplicitConfirmationForEachStarter() async {
+        for starter in TransformStarter.all {
+            var s = settings()
+            s.cleanup.provider = "apple-intelligence"
+            s.transformPresets = [starter.makeDraft()]
+            s.selectedPresetID = s.transformPresets[0].id
+            let client = Client()
+            let source = "Add a test for three retries."
+            let refused = await Pipeline(outputSettings: s, bundleID: nil) { _ in client }.clean(transcript: source)
+            XCTAssertEqual(client.calls, 0)
+            XCTAssertNotNil(refused.failure)
+            XCTAssertEqual(refused.text, source)
+
+            s.transformPresets[0].localPreserveSourceLanguage = true
+            let confirmed = await Pipeline(outputSettings: s, bundleID: nil) { _ in client }.clean(transcript: source)
+            XCTAssertNil(confirmed.failure)
+            XCTAssertEqual(client.calls, 1)
+            XCTAssertEqual(client.context?.localIntent, .savedSameLanguageRewrite)
+        }
+    }
+
     func testDictatedPresetConsumesOnlyFinalSourceAndRetainsSourceAndResult() async throws {
         let s = settings(), m = DictationSession(), client = Client()
         let (session, landed) = try pending(m, s, target: .init(focus: .editable, bundleID: "unknown", singleLine: true))

@@ -8,6 +8,12 @@ struct HubTransformsView: View {
 
     @State private var hovered: UUID?
 
+    private func newPreset(_ preset: TransformPreset) {
+        editing = false
+        draft = preset
+        model.presetError = nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
             HubSection("Highlighted text", footer: "Select text in any app and press the shortcut to rewrite it with the preset.") {
@@ -40,8 +46,22 @@ struct HubTransformsView: View {
                 }
             }
 
+            let starters = model.settings.availableTransformStarters
+            if !starters.isEmpty {
+                HubSection("Starter presets") {
+                    ForEach(starters, id: \.name) { starter in
+                        if starter.name != starters.first?.name { HubDivider() }
+                        HubRow(starter.name, detail: starter.detail) {
+                            Button("Customize…") { newPreset(starter.makeDraft()) }
+                                .buttonStyle(HubButtonStyle())
+                                .accessibilityLabel("Customize \(starter.name)")
+                        }
+                    }
+                }
+            }
+
             HubSection("Presets", footer: "Presets rewrite or translate text using your cleanup service. Click one to edit it.", accessory: {
-                HubAddButton("Add Preset") { editing = false; draft = TransformPreset(); model.presetError = nil }
+                HubAddButton("Add Preset") { newPreset(TransformPreset()) }
             }) {
                 if model.settings.transformPresets.isEmpty {
                     EmptyHint(text: "No presets yet", detail: "A preset rewrites text, like “Make it friendlier”, or translates it.")

@@ -1,6 +1,10 @@
 # Intentional transforms and dictation output
 
-In **Output & Presets**, choose Normal cleanup (default), Raw ASR, or Selected preset. Presets start empty and contain a stable ID, name, and either a rewrite instruction or explicit translation target. Select a preset separately. Deleting the selected preset leaves a visible missing selection; neither dictation nor the shortcut silently picks another one. Invalid or missing presets refuse with a visible error.
+In **Rewrite Presets**, choose **Add Preset** to start from scratch or **Customize…** beside a starter. **Coding prompt** turns a spoken request into instructions for an AI coding agent. **Roman Hinglish** keeps Hindi and English in the order spoken and writes Hindi in Roman letters.
+
+Edit the name and instruction, then choose **Save Preset**. Cancel discards the draft. A starter is hidden while a saved preset has the same name, ignoring capitalization and surrounding whitespace. Rename or delete that preset to see the starter again.
+
+Saving a preset leaves your output choice alone. Choose a saved preset under **Highlighted text** for the shortcut. For every dictation, choose **Cleaned up** (default), **Original text**, or a saved preset under **AI Cleanup → Dictation output**. Both uses share the selected preset. Deleting it selects the first valid remaining preset. If none remains, preset dictation returns to **Cleaned up**.
 
 Normal cleanup preserves the speaker's language. Cleanup off still applies the existing local snippets and literal replacements. Raw ASR bypasses AI, endpoint warming, snippets and replacements. All dictation modes retain audio/minimum-speech guards, secure-field exclusion, safe pending delivery, single-line/browser/terminal constraints and the capture-time history policy.
 
@@ -8,7 +12,7 @@ Selected preset transforms only the final ASR transcript. Its mode, selected ID 
 
 In **General → Shortcuts**, optionally bind **Run selected preset**. It starts unbound and supports Change/Clear with the existing physical key serialization, collisions, trigger/reserved-key rules, repeat suppression and shortcut-recorder suspension. Invoke it while selected text is in the destination app. It captures the source and native destination before queueing work and uses no recorder, ASR or loaded local model. There is no Run button in the Hub. **Shift + push to talk** continues to accept a spoken transform instruction and now uses the same result and destination protection.
 
-For all intentional requests, the explicit saved/spoken instruction precedes `<text>` in the user message. Everything after that delimiter through the end is source data, including embedded tags or instructions. Source data is never a system instruction. Results are trimmed only (quotes are preserved), must be nonempty and at most `max(2000, 6 × source characters)`, and never receive snippets or literal replacements. Provider errors have no automatic source/instruction fallback.
+For all intentional requests, the explicit saved/spoken instruction precedes `<text>` in the user message. Everything after that delimiter through the end is source data, including embedded tags or instructions. Source data is never a system instruction. Results are trimmed only (quotes are preserved), must be nonempty and at most `max(2000, 6 × source characters)`, and never receive snippets or literal replacements. If a preset fails, dictation delivers the original transcript and reports the failure. A failed highlighted-text rewrite leaves the selection unchanged.
 
 Selection replacement requires the same generation, safe focus, original process/window/field identity, unchanged selected text and released shortcut modifiers. Unverifiable/opaque field identity parks the result rather than replacing a selection. Ordinary pending dictation retains its existing destination guard and unknown-app fallback. A preset result uses the original destination's browser and single-line constraints at final insertion. After waiting up to one second for held shortcut modifiers, a still-held shortcut parks instead of emitting modified keystrokes.
 

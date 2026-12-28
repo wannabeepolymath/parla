@@ -40,7 +40,51 @@ public struct TransformPreset: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Suggestions have no saved identity. Each opening creates an independent draft.
+public struct TransformStarter: Sendable {
+    public let name: String
+    public let detail: String
+    public let instruction: String
+
+    public func makeDraft() -> TransformPreset {
+        TransformPreset(name: name, instruction: instruction)
+    }
+
+    public static let all = [
+        TransformStarter(
+            name: "Coding prompt",
+            detail: "Turns a spoken request into clear instructions for an AI coding agent.",
+            instruction: """
+            Rewrite the spoken request as a clear instruction for an AI coding agent. \
+            Preserve every requirement, exception, prohibition, dependency, identifier, number and acceptance criterion. \
+            Respect explicit self-corrections. Remove filler and repetition. \
+            Separate the goal, constraints and verification steps when useful. \
+            Preserve uncertainty and unresolved questions. \
+            Do not invent requirements, resolve ambiguities, answer the request or perform the task. \
+            Return only the rewritten instruction in the speaker's language.
+            """
+        ),
+        TransformStarter(
+            name: "Roman Hinglish",
+            detail: "Keeps your mix of Hindi and English, writing Hindi in Roman letters.",
+            instruction: """
+            Preserve every spoken word and every Hindi-English switch in its original order. \
+            Write Hindi words in natural everyday Roman Hindi. \
+            Preserve English words, technical terms, names, numbers and negations. \
+            Do not translate, summarize, correct grammar or remove words. \
+            Add only light punctuation. Return the transcript alone.
+            """
+        )
+    ]
+}
+
 extension Settings {
+    public var availableTransformStarters: [TransformStarter] {
+        // Match the duplicate-name check in HubModel.savePreset.
+        let names = Set(transformPresets.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        return TransformStarter.all.filter { !names.contains($0.name.lowercased()) }
+    }
+
     public func selectedTransformPreset() throws -> TransformPreset {
         guard let id = selectedPresetID else { throw TransformError(description: "Choose a preset in Rewrite Presets") }
         let matches = transformPresets.filter { $0.id == id }
