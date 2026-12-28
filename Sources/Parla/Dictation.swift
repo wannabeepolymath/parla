@@ -676,7 +676,9 @@ extension AppDelegate {
                     : outputSession.effectiveSettings.usesAppleIntelligence || outputSession.effectiveSettings.outputMode == .selectedPreset ? cleanupUsage.snapshot() : nil)
                 metrics?.model = model
                 self.send(.cleanReady(outputSession, landed, text: text, failure: failure, focus: focus, metrics: metrics))
-                finalization.delivered()
+                // With History off, text that couldn't be typed exists nowhere else: a failed paste, a quit, a newer dictation.
+                finalization.delivered(lost: s.delivery == .keyboard && !s.settings.historyEnabled
+                    && s.operation.textWasLost(superseded: s.gen != self.session.gen))
                 self.showFallback(fallback, engine, s, secure: focus == .secure)
             }
         }, drain: { await failoverRun.drain() }, secure: {

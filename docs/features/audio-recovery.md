@@ -8,9 +8,10 @@ policy. This control does not alter text history or its count limit. Deleting a
 text row, count eviction and Clear history remove text only; no recording links
 are inferred from timestamps.
 
-Ordinary successful recognition deletes its audio as soon as raw text exists,
-even if later delivery, cleanup or text persistence fails. Failed recognition
-retains recovery audio. Secure-field resolution outranks every retention/corpus
+A dictation's audio is deleted once its text has been delivered: typed, saved in
+History or offered as Copy. A quit during cleanup keeps it. With History off, so
+does text that was never typed because the paste failed or a newer dictation had
+started. Failed recognition retains recovery audio. Secure-field resolution outranks every retention/corpus
 rule and revokes active recovery use before attempting removal. Deletion is a
 logical filesystem operation, not a forensic-erasure guarantee. Failed writes,
 reads, expiration, removal and corpus-sidecar writes have visible, conservative

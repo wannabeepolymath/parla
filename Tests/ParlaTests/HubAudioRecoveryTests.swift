@@ -1138,6 +1138,30 @@ extension HubAudioRecoveryTests {
         XCTAssertTrue(RecordingStore(directory: store.directory, keepAll: false).recordings().isEmpty)
     }
 
+    /// History off: when the text was never put in a field, the recording is the only copy left.
+    @MainActor func testTextThatWasNeverTypedKeepsItsRecording() async throws {
+        for (name, posts, superseded, secure, kept) in [("typed", true, false, false, 0), ("typed before a newer dictation", true, true, false, 0),
+            ("paste failed", false, false, false, 1), ("newer dictation first", nil, true, false, 1),
+            ("offered as Copy", nil, false, false, 0), ("password field", false, false, true, 0)] as [(String, Bool?, Bool, Bool, Int)] {
+            let op = PendingOperation(name: "Dictation"), request = RecognitionRequest(settings: settings.load())
+            let store = RecordingStore(directory: root.appendingPathComponent(name), keepAll: false)
+            let finalizer = OrdinaryDictationFinalization(recordings: store, settings: settings)
+            let executor = DictationInsertionExecutor(originals: OriginalCopyController(configuration: { nil }, generation: { 0 }, now: { 0 },
+                schedule: { _, _ in {} }, security: { .safe }, copy: { _ in }), post: { _, _, willPost in willPost(); return posts == true }, didPost: { _ in })
+            await finalizer.run(operation: op, samples: [Float](repeating: 0.2, count: 8000), window: nil,
+                prepare: { _, _ in try! RecognitionHandle(request: request) { _ in AutomationRecognition() } },
+                recognized: { _, raw in finalizer.resolve(transcript: raw, secure: false); return raw },
+                clean: { ($0, nil) }, completed: { _, text, _ in
+                    await MainActor.run {
+                        if posts != nil { XCTAssertEqual(executor.insert(text, original: nil, operation: op), posts, name) }
+                        finalizer.observeSecurity(secure: secure)
+                        finalizer.delivered(lost: op.textWasLost(superseded: superseded))
+                    }
+                })
+            XCTAssertEqual(RecordingStore(directory: store.directory, keepAll: false).recordings().count, kept, name)
+        }
+    }
+
     @MainActor func testSecureTranscriptNeverBecomesACorpusRecording() async throws {
         for secure in [true, false] {
             var writes = 0

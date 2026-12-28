@@ -30,7 +30,11 @@ final class OrdinaryDictationFinalization {
         if let transcript, !secure { held = transcript } else { settle(transcript: nil, secure: secure) }
     }
     /// The WAV of a transcript stays until its text is delivered, so a quit during cleanup loses neither.
-    func delivered() { if let held { settle(transcript: held, secure: false) } }
+    /// Text that was lost instead keeps its WAV for recovery, like speech that gave no text.
+    func delivered(lost: Bool = false) {
+        guard let held else { return }
+        if lost { settle(transcript: nil, secure: secureSeen) } else { settle(transcript: held, secure: false) }
+    }
     private func settle(transcript: String?, secure: Bool) {
         guard !settled else { return }
         settled = true; held = nil

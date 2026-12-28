@@ -283,6 +283,7 @@ final class DictationInsertionExecutor {
         }
         edits?.completed(posted: posted)
         originals.completed(attempt, posted: posted)
+        if posted { operation?.recordPosted() }
         if posted && !suppressLearning { didPost(text) }
         return posted
     }

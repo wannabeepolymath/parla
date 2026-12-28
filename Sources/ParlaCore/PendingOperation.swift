@@ -12,6 +12,7 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     private var revoked = false
     private var withdrawn = false
     private var deliveryAttempted = false
+    private var posted = false
     private var finalResultClaimed = false
     private var stageValue: Stage = .queued
     private var abort: (() -> Void)?
@@ -87,6 +88,9 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     @discardableResult public func authorizeDispatch() -> Bool {
         lock.withLock { guard !revoked else { return false }; deliveryAttempted = true; return true }
     }
+    public func recordPosted() { lock.withLock { posted = true } }
+    /// The text was never put in a field: posting it failed, or a newer dictation had started first.
+    public func textWasLost(superseded: Bool) -> Bool { lock.withLock { !posted && (deliveryAttempted || superseded) } }
 }
 
 /// Cancel the request child, never the serial barrier. A subsequent native call
