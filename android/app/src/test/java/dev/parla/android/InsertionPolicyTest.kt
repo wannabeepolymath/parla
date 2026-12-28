@@ -184,12 +184,22 @@ class InsertionPolicyTest {
 
     @Test fun keyboardPasswordAtRecordingEndDiscardsSpeechEvenWhenNodeTypeIsUnchanged() {
         for (type in passwords) {
-            for (node in listOf(editor, unknown)) {
-                val field = resolve(type, node)
-                assertTrue("type=$type node=${node.inputType}",
-                    InsertionPolicy.turnedSensitive(field.inputType, field.password, field.dataSensitive))
+            for (captured in listOf(editor, inferred)) {
+                assertTrue("type=$type", sensitiveAtRecordingEnd(captured, { true }, { editor.packageName to type }) { false })
             }
         }
+    }
+
+    @Test fun ordinaryStartedKeyboardAtRecordingEndKeepsSpeechUnlessTheNodeIsSensitive() {
+        for (type in listOf(1, 0xa1, 0x21)) {
+            assertFalse(sensitiveAtRecordingEnd(editor, { true }, { editor.packageName to type }) { false })
+            assertTrue(sensitiveAtRecordingEnd(editor, { true }, { editor.packageName to type }) { true })
+        }
+    }
+
+    @Test fun inactiveOrUnrelatedPasswordKeyboardAtRecordingEndKeepsSpeech() {
+        assertFalse(sensitiveAtRecordingEnd(editor, { false }, { editor.packageName to 0x81 }) { false })
+        assertFalse(sensitiveAtRecordingEnd(editor, { true }, { "other.app" to 0x81 }) { false })
     }
 
     @Test fun ordinaryKeyboardMismatchKeepsTheNodeTypeAndPrivateDictation() {

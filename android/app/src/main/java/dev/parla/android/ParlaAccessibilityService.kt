@@ -39,6 +39,15 @@ class EditorAnchor internal constructor(
 /** What the control may offer right now. Selection comes from IME positions only; no text is read for it. */
 data class EditActions(val selection: Boolean = false)
 
+/** Either source can report a password even if the other is no longer available. */
+internal inline fun sensitiveAtRecordingEnd(
+    captured: EditorSnapshot, inputStarted: () -> Boolean, keyboard: () -> Pair<String?, Int>?,
+    nodeSensitive: () -> Boolean,
+): Boolean {
+    val info = runCatching { if (inputStarted()) keyboard() else null }.getOrNull()
+    return InsertionPolicy.resolveInputType(captured, info?.first, info?.second).password || nodeSensitive()
+}
+
 /** Only the node captured at recording start may be mutated. Never search for a replacement. */
 class ParlaAccessibilityService : AccessibilityService() {
     companion object {
@@ -187,17 +196,16 @@ class ParlaAccessibilityService : AccessibilityService() {
         }.onFailure { log.failure(it) }.getOrNull()
     }
 
-    private fun startedEditorInfo() = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
-
-    /** Either source can report a password during speech, even if the other is no longer available. */
     fun turnedSensitive(anchor: EditorAnchor): Boolean {
-        val info = runCatching { startedEditorInfo() }.getOrNull()
-        if (InsertionPolicy.resolveInputType(anchor.snapshot, info?.packageName, info?.inputType).password) return true
-        return runCatching {
-            val node = anchor.node
-            node.refresh() && InsertionPolicy.turnedSensitive(node.inputType, node.isPassword,
-                Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
-        }.getOrDefault(false)
+        val ime = runCatching { inputMethod }.getOrNull()
+        return sensitiveAtRecordingEnd(anchor.snapshot, inputStarted = { ime?.currentInputStarted == true },
+            keyboard = { ime?.currentInputEditorInfo?.let { it.packageName to it.inputType } }) {
+            runCatching {
+                val node = anchor.node
+                node.refresh() && InsertionPolicy.turnedSensitive(node.inputType, node.isPassword,
+                    Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
+            }.getOrDefault(false)
+        }
     }
 
     /** [learn]: the dictionary for a short correction watch (never for private editors or nearby-text results). */
@@ -391,7 +399,7 @@ class ParlaAccessibilityService : AccessibilityService() {
         log.consent = hasConsent()
         if (log.consent != true) { log.reject("consent"); return null }
         // Password/sensitive metadata is checked before reading the node's text.
-        val info = startedEditorInfo()
+        val info = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
         val metadata = InsertionPolicy.resolveInputType(EditorSnapshot(
             packageName = node.packageName?.toString().orEmpty(),
             windowId = node.windowId,
