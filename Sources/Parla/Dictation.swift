@@ -304,7 +304,7 @@ extension AppDelegate {
                 finished: {
                     self.recognitionHandles[s.gen] = nil; self.previewCaptures[s.gen] = nil; self.recognitionErrors[s.gen] = nil
                     if self.windowGeneration == s.gen { self.window = nil; self.windowGeneration = nil }
-                    await MainActor.run { self.captureSummaries[s.gen] = nil; self.localCleanupAdmission.exited(s.operation); self.operationAudio[s.operation.id] = nil; self.send(.operationFinished(s.operation)) }
+                    await MainActor.run { self.operationExited(s) }
                 })
 
         case let .transcribeCommand(s):
@@ -455,20 +455,25 @@ extension AppDelegate {
         return PendingOperationQueue.enqueue(previous: processTask, operation: s.operation, completes: true, work: work) {
             self.recognitionHandles[s.gen] = nil
             self.recognitionErrors[s.gen] = nil
-            await MainActor.run {
-                self.captureSummaries[s.gen] = nil
-                self.localCleanupAdmission.exited(s.operation)
-                self.operationAudio[s.operation.id] = nil
-                self.send(.operationFinished(s.operation))
-            }
+            await MainActor.run { self.operationExited(s) }
         }
+    }
+
+    @MainActor private func operationExited(_ s: DictationSession.Session) {
+        let ended = captureSummaries.removeValue(forKey: s.gen)?.ended
+        localCleanupAdmission.exited(s.operation)
+        operationAudio[s.operation.id] = nil
+        send(.operationFinished(s.operation))
+        // Only this dictation's own progress pill: a quit error or newer state stays.
+        if s.operation.shouldAbort, s.gen == session.gen,
+           [HUDState.transcribing, .polishing].contains(where: { $0.reportingCaptureEnd(ended) == hud.shown }) { hud.hide() }
     }
 
     private func admitLocalCleanup(_ s: DictationSession.Session) {
         guard s.settings.usesAppleIntelligence else { return }
         if s.mode == .dictation && s.settings.outputMode == .raw { return }
         MainActor.assumeIsolated {
-            if !localCleanupAdmission.admit(s.operation) { s.operation.revoke(); s.operation.requestAbort() }
+            if !localCleanupAdmission.admit(s.operation) { s.operation.revoke(withdrawing: true); s.operation.requestAbort() }
         }
     }
 
@@ -496,7 +501,7 @@ extension AppDelegate {
         let failoverRun = CleanupFailoverRun(admit: {
             await MainActor.run {
                 guard self.localCleanupAdmission.admitOrdinaryFailover(s.operation) else {
-                    s.operation.revoke(); s.operation.requestAbort(); return false
+                    s.operation.revoke(withdrawing: true); s.operation.requestAbort(); return false
                 }
                 return true
             }
@@ -509,16 +514,15 @@ extension AppDelegate {
         await finalization.run(operation: s.operation, samples: samples, window: previewCaptures[s.gen] == nil ? window : nil,
             shadow: s.activityShadowPermission, separatePreview: previewCaptures[s.gen] != nil,
             shadowCurrent: { s.gen == self.session.gen && self.session.activityShadowPermission == s.activityShadowPermission }, prepare: { recording, ownership in
-            guard !s.operation.shouldAbort else { return nil }
             let proceed = await MainActor.run { () -> Bool in
-                guard !s.operation.shouldAbort else {
+                guard !s.operation.shouldAbort || s.operation.isWithdrawn else {
                     if let ownership, !recordings.discard(ownership) {
                         self.send(.operationDisposalFailed(s.operation, message: recordings.lastError ?? "Couldn’t delete the recording"))
                     }
                     return false
                 }
-                self.operationAudio[s.operation.id] = ownership
-                return true
+                self.operationAudio[s.operation.id] = ownership // a discard after a withdrawal needs it too
+                return !s.operation.shouldAbort
             }
             guard proceed else { return nil }
             guard !s.operation.shouldAbort else { return nil }
@@ -617,6 +621,7 @@ extension AppDelegate {
                 // transcript that was dropped for it.
                 finalization.resolve(transcript: raw,
                                               secure: probe.focus == .secure || s.focus == .secure)
+                if self.pendingPolish == nil { finalization.delivered() }
                 if self.pendingPolish == nil, raw != nil {
                     self.showCloudFallback(fallback, s, secure: probe.focus == .secure)
                 }
@@ -658,9 +663,12 @@ extension AppDelegate {
                 self.send(.cleanReady(outputSession, landed, text: text, failure: failure, focus: focus,
                                       metrics: outputSession.surroundingTextRun.metrics ?? (failoverRun.participated ? failoverRun.metrics
                                         : outputSession.effectiveSettings.usesAppleIntelligence || outputSession.effectiveSettings.outputMode == .selectedPreset ? cleanupUsage.snapshot() : nil)))
+                finalization.delivered()
                 self.showCloudFallback(fallback, s, secure: focus == .secure)
             }
-        }, drain: { await failoverRun.drain() })
+        }, drain: { await failoverRun.drain() }, secure: {
+            s.focus == .secure || (s.delivery == .resultOnly ? Self.automationSecureEvidence() : Inserter.focusTarget() == .secure)
+        }, saved: { self.operationAudio[s.operation.id] = $0 })
     }
 
     /// After this generation's delivery HUD state; never for a canceled or superseded dictation.

@@ -143,4 +143,23 @@ final class NoteModelsTests: XCTestCase {
             XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: data).notesRoute, route)
         }
     }
+
+    func testStoredTemplatesStayOutOfAutoRequestsAndDiagnostics() async throws {
+        let unused = NoteKind(id: NoteKind.newTemplate().id, name: "PrivateTitle", guidance: "PrivateGuidance",
+                              sections: [.init(id: "PrivateTopic", heading: "PrivateTopic", type: "task", showsHeading: true)])
+        let prompt = NoteGenerator.prompt(lines: [], speakers: [], kinds: NoteKind.all, fixedKind: nil)
+        for ((base, credentials), reply) in [(anthropic(), Self.anthropicReply), (try compatible(), Self.compatibleReply)] {
+            var settings = base; settings.noteTemplates = [unused]
+            let http = MockHTTP(); http.body = reply
+            let client = try NoteModels.provider(settings: settings, env: [:], credentials: credentials, http: http)
+            _ = try await client.model(prompt.system, "L1 [0:00] hello")
+            let diagnostics = DiagnosticStore()
+            diagnostics.start(id: UUID(), origin: .dictation).providerSettings(settings)
+            let request = try XCTUnwrap(http.lastRequest?.httpBody)
+            XCTAssertTrue(String(decoding: request, as: UTF8.self).contains("hello"))
+            for bytes in [request, try diagnostics.snapshot().encoded()] {
+                XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("Private") || bytes.range(of: Data(unused.id.utf8)) != nil)
+            }
+        }
+    }
 }

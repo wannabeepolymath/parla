@@ -144,6 +144,65 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(store.lastError)
     }
 
+    func testNoteTemplatesRoundTripWithHeadingIds() throws {
+        let store = tempStore(), heading = "अगले कदम 🚀"
+        var settings = Settings()
+        settings.noteTemplates = [NoteKind(id: "custom-\(UUID().uuidString)", name: "योजना", guidance: "Keep dates.\nनाम लिखें।",
+                                            sections: [.init(id: heading, heading: heading, type: "task", showsHeading: true)])]
+        try store.save(settings)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as? [String: Any])
+        XCTAssertNotNil(json["noteTemplates"])
+        XCTAssertEqual(try store.savedRetrySnapshot().noteTemplates, settings.noteTemplates)
+    }
+
+    func testOldAndMalformedTemplateSettingsKeepOtherPreferences() throws {
+        let old: [String: Any] = ["dictionary": ["Panaji"], "notesRoute": "provider", "historyEnabled": false]
+        let expected = try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertTrue(expected.noteTemplates.isEmpty)
+        XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(expected)), expected)
+        XCTAssertEqual(expected.dictionary, ["Panaji"]); XCTAssertEqual(expected.notesRoute, "provider")
+        let builtIn = try JSONSerialization.jsonObject(with: JSONEncoder().encode(NoteKind.all[0]))
+        let malformed: [Any] = [NSNull(), "bad", [["name": "Incomplete"]], [builtIn]]
+        for bad in malformed {
+            var json = old; json["noteTemplates"] = bad
+            XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: json)), expected)
+        }
+    }
+
+    func testLoadedTemplatesKeepTheGoodOnesAndTheEditorsLimits() throws {
+        func template(_ name: String, id: String = NoteKind.newTemplate().id) throws -> Any {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+                NoteKind(id: id, name: name, guidance: "Keep dates.", sections: NoteKind.newTemplate().sections)))
+        }
+        func names(_ entries: [Any]) throws -> [String] {
+            try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: ["noteTemplates": entries])).noteTemplates.map(\.name)
+        }
+        let id = NoteKind.newTemplate().id
+        XCTAssertEqual(try names([template("Diary"), ["name": "Incomplete"], NSNull(), 7, template("Launch")]), ["Diary", "Launch"])
+        XCTAssertEqual(try names([template("Diary", id: id), template("Launch", id: id)]), ["Diary"]) // picking Launch would send Diary
+        XCTAssertEqual(try names([template("Team 1"), template("TEAM 1"), template("Team 2")]), ["Team 1", "Team 2"])
+        XCTAssertEqual(try names((1...21).map { try template("Team \($0)") }), (1...20).map { "Team \($0)" })
+    }
+
+    func testInvalidItemTypeDoesNotHideTheTemplatesAroundIt() throws {
+        let store = tempStore()
+        var settings = Settings()
+        let templates = ["Release", "Diary", "Retro"].map {
+            NoteKind(id: NoteKind.newTemplate().id, name: $0, guidance: "Keep dates.", sections: NoteKind.newTemplate().sections)
+        }
+        let future = NoteKind(id: templates[1].id, name: "Diary", guidance: "Use a table.",
+                              sections: [.init(id: "Days", heading: "Days", type: "table", showsHeading: true)])
+        settings.dictionary = ["Panaji"]
+        settings.noteTemplates = [templates[0], future, templates[2]]
+        try store.save(settings)
+        var read = try store.savedRetrySnapshot()
+        XCTAssertEqual(read.noteTemplates, [templates[0], templates[2]])
+        read.historyEnabled.toggle()
+        try store.save(read)
+        XCTAssertEqual(try store.savedRetrySnapshot().noteTemplates, [templates[0], templates[2]])
+        XCTAssertEqual(try store.savedRetrySnapshot().dictionary, ["Panaji"])
+    }
+
     func testCorruptFileFallsBackToDefaultsAndReportsError() throws {
         let store = tempStore()
         try FileManager.default.createDirectory(

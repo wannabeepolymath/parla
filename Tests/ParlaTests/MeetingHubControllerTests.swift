@@ -88,14 +88,15 @@ final class HubSavedSettings: @unchecked Sendable {
     let selectedEpoch = UUID()
     /// `automaticProcessing` (lane 04) is off by default: the older suites pin the explicit Transcribe path.
     init(capability: Bool = true,bottom: LifecycleMeetingBottom? = nil,notes shared: HubNoteFixture? = nil,
-         applicationCapability: MeetingHubController.ApplicationCapability = .unavailable,automaticProcessing: Bool = false,
+         applicationCapability: MeetingHubController.ApplicationCapability = .unavailable,automaticProcessing: Bool = false,diskSettings: Bool = false,
          application: @escaping (MeetingHubController.ApplicationAttempt) -> MeetingHubController.ApplicationFactoryResult = { _ in .unavailable }) throws {
         controller.automaticProcessing = automaticProcessing
         let notes = shared ?? HubNoteFixture(bottom:bottom)
         self.notes = notes; self.bottom = notes.first
         let bottom = notes.first
         let settings = settings
-        store = SettingsStore(url:URL(fileURLWithPath:"/virtual/meeting-settings.json"),credentials:CredentialStore(backend:HubRefusingCredentials()),
+        store = diskSettings ? SettingsStore(url:notes.root.appendingPathComponent("settings.json"),credentials:testCredentialStore()) :
+            SettingsStore(url:URL(fileURLWithPath:"/virtual/meeting-settings.json"),credentials:CredentialStore(backend:HubRefusingCredentials()),
             scratchpadIO:.init(read:{_ in XCTFail("No scratchpad reads");return nil},write:{_,_ in XCTFail("No scratchpad writes")}),
             documentIO:.init(read:{try JSONEncoder().encode(settings.current)}),atomicWrite:{_,_ in XCTFail("No settings writes")})
         let engine = engine, converter = converter
@@ -117,7 +118,8 @@ final class HubSavedSettings: @unchecked Sendable {
         },
         resolveInput:{[unowned self] uid in resolutions += 1; guard let uid,uid != "missing" else { throw MeetingSession.Failure.unavailable }; return try .init(uid:uid,label:"Literal microphone") },
         authorization:{[unowned self] in permissions += 1; return permission },requestAccess:{[unowned self] in pendingPermission = $0 },openPrivacy:{},
-        settings:{[unowned self] in settings.current},settingsObject:store,selectionEpoch:{[unowned self] in selectedEpoch},enqueue:{[unowned self] job in
+        settings:{[unowned self] in diskSettings ? try store.savedRetrySnapshot() : settings.current},
+        settingsObject:store,selectionEpoch:{[unowned self] in selectedEpoch},enqueue:{[unowned self] job in
             enqueues += 1; recognitionJobs.append(job); enqueued?.fulfill()
             let gate = consumerGate, entered = consumerEntered
             let text: String?
@@ -1318,11 +1320,17 @@ extension MeetingHubControllerTests {
 
 /// Lane 07: notes are written after the transcript.
 final class HubNoteModelFake: @unchecked Sendable {
-    private let lock = NSLock(); private var replies: [Result<String,Error>]; private(set) var calls = 0
+    private let lock = NSLock(); private var replies: [Result<String,Error>]
+    private var received: [(system: String,user: String)] = []
+    var prompts: [(system: String,user: String)] { lock.withLock { received } }
+    var calls: Int { lock.withLock { received.count } }
     static let reply = #"{"kind":"meeting","title":"Pricing call","sections":[{"id":"decisions","items":[{"type":"point","text":"Launch moves to Friday","lines":[1,2]}]}]}"#
     init(_ replies: [Result<String,Error>] = [.success(reply)]) { self.replies = replies }
     func model(_ system: String,_ user: String) async throws -> String {
-        let next = lock.withLock { () -> Result<String,Error> in calls += 1; return replies.count > 1 ? replies.removeFirst() : replies[0] }
+        let next = lock.withLock { () -> Result<String,Error> in
+            received.append((system,user))
+            return replies.count > 1 ? replies.removeFirst() : replies[0]
+        }
         return try next.get()
     }
 }

@@ -932,6 +932,26 @@ final class HubModel: ObservableObject {
         settings.hotkeys = next
     }
 
+    /// Adds the template, or replaces the saved one with its id. Returns what to tell the person, nil once saved.
+    func saveNoteTemplate(_ template: NoteKind) -> String? {
+        do {
+            var next = settings.noteTemplates
+            let template = try template.validatedTemplate(others: next)
+            if let index = next.firstIndex(where: { $0.id == template.id }) { next[index] = template } else { next.append(template) }
+            return writeNoteTemplates(next)
+        } catch { return error.localizedDescription }
+    }
+    func deleteNoteTemplate(_ id: String) -> String? { writeNoteTemplates(settings.noteTemplates.filter { $0.id != id }) }
+
+    /// On disk at once, so a template picked straight away is the new version. A failed write brings the old ones back.
+    private func writeNoteTemplates(_ next: [NoteKind]) -> String? {
+        let old = settings.noteTemplates
+        if loadError == nil { settings.noteTemplates = next; flushPendingSave() }
+        guard loadError != nil || saveError != nil else { return nil }
+        let wasLoading = loading; loading = true; settings.noteTemplates = old; loading = wasLoading
+        return "Couldn't save this change, so your templates are as they were. Check Parla's settings file, then try again."
+    }
+
     @discardableResult
     func savePreset(_ preset: TransformPreset, replacing id: UUID? = nil) -> Bool {
         guard loadError == nil else { return false }

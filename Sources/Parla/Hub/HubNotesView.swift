@@ -13,6 +13,7 @@ struct HubNotesView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var confirmDelete = false
+    @State private var editingTemplates = false
     @FocusState private var editing: String?
 
     init(hub: HubModel, controller: MeetingHubController, openSettings: @escaping () -> Void) {
@@ -50,6 +51,7 @@ struct HubNotesView: View {
             Button("Cancel",role:.cancel) { notes.confirmRewrite(false) }
             Button("Write again") { notes.confirmRewrite(true) }
         }
+        .sheet(isPresented:$editingTemplates) { HubNoteTemplatesView(model:hub) }
     }
 
     // MARK: Library
@@ -105,12 +107,25 @@ struct HubNotesView: View {
     // MARK: Toolbar
 
     private var toolbar: some View {
-        HStack(spacing:8) {
-            if let message = (notes.draft == nil ? nil : notes.message) ?? controller.model.message ?? notes.message { // a failed save outranks older status
-                Text(message).font(.system(size:12)).foregroundStyle(Theme.muted).lineLimit(2)
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:8) { status; Spacer(minLength:8); noteActions; sourceMenu; recordButton }
+            VStack(spacing:6) { // a small window, or a long message
+                HStack(spacing:8) { Spacer(minLength:0); sourceMenu; recordButton }
+                HStack(spacing:8) { status; Spacer(minLength:8); noteActions }
             }
-            Spacer(minLength:8)
-            if notes.note != nil {
+        }
+        .font(.system(size:12.5))
+    }
+
+    @ViewBuilder private var status: some View {
+        if let message = (notes.draft == nil ? nil : notes.message) ?? controller.model.message ?? notes.message { // a failed save outranks older status
+            Text(message).font(.system(size:12)).foregroundStyle(Theme.muted).lineLimit(2)
+        }
+    }
+
+    @ViewBuilder private var noteActions: some View {
+        if notes.note != nil {
+            HStack(spacing:8) {
                 if notes.draft != nil {
                     Button("Cancel",action:notes.cancelEdits).buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityHint("Discards your edits.")
                     Button("Done",action:notes.saveEdits).buttonStyle(HubButtonStyle()).accessibilityHint("Saves your edits.")
@@ -120,22 +135,24 @@ struct HubNotesView: View {
                 Button("Copy",action:notes.copy).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport).help(notes.editWait ?? "")
                 Button("Export",action:export).buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(!notes.canExport).help(notes.editWait ?? "")
             }
-            Menu {
-                ForEach(notes.sourceOptions) { option in
-                    Button { notes.chooseSource(option.id) } label: {
-                        if option.label == notes.sourceLabel { Label(option.label,systemImage:"checkmark") } else { Text(option.label) }
-                    }
-                }
-                Divider()
-                Button("Refresh apps",action:notes.refreshApplications)
-                Button("App audio access settings",action:controller.openApplicationPrivacy)
-                Button("Microphone access settings",action:controller.openMicrophoneSettings)
-            } label: { Text(notes.sourceLabel) }
-            .menuStyle(.borderlessButton).fixedSize()
-            .accessibilityLabel("Record from: \(notes.sourceLabel)")
-            recordButton
+            .fixedSize()
         }
-        .font(.system(size:12.5))
+    }
+
+    private var sourceMenu: some View {
+        Menu {
+            ForEach(notes.sourceOptions) { option in
+                Button { notes.chooseSource(option.id) } label: {
+                    if option.label == notes.sourceLabel { Label(option.label,systemImage:"checkmark") } else { Text(option.label) }
+                }
+            }
+            Divider()
+            Button("Refresh apps",action:notes.refreshApplications)
+            Button("App audio access settings",action:controller.openApplicationPrivacy)
+            Button("Microphone access settings",action:controller.openMicrophoneSettings)
+        } label: { Text(notes.sourceLabel) }
+        .menuStyle(.borderlessButton).fixedSize()
+        .accessibilityLabel("Record from: \(notes.sourceLabel)")
     }
 
     @ViewBuilder private var recordButton: some View {
@@ -181,15 +198,26 @@ struct HubNotesView: View {
     }
 
     private func facts(_ note: NoteRecord) -> some View {
-        HStack(spacing:14) {
-            ForEach(Array(notes.facts.enumerated()),id:\.offset) { Text($0.element) }
-            kindMenu(note)
-            if let processed = notes.processed {
-                Label(processed,systemImage:notes.document?.route == "provider" ? "network" : "lock.fill").foregroundStyle(Theme.text)
+        // One row where it fits, else two, else three: at the window's usual size one row is too wide.
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:14) { recorded; kindMenu(note); processed; details(note) }
+            VStack(alignment:.leading,spacing:4) {
+                HStack(spacing:14) { recorded; details(note) }
+                HStack(spacing:14) { kindMenu(note); processed }
             }
-            details(note)
+            VStack(alignment:.leading,spacing:4) {
+                HStack(spacing:14) { recorded; details(note) }
+                kindMenu(note)
+                processed
+            }
         }
-        .font(.system(size:12.5)).foregroundStyle(Theme.muted)
+        .font(.system(size:12.5)).foregroundStyle(Theme.muted).lineLimit(1)
+    }
+    private var recorded: some View { ForEach(Array(notes.facts.enumerated()),id:\.offset) { Text($0.element) } }
+    @ViewBuilder private var processed: some View {
+        if let processed = notes.processed {
+            Label(processed,systemImage:notes.document?.route == "provider" ? "network" : "lock.fill").foregroundStyle(Theme.text)
+        }
     }
 
     private func kindMenu(_ note: NoteRecord) -> some View {
@@ -198,11 +226,17 @@ struct HubNotesView: View {
                 Button("Auto") { notes.switchKind(nil) }
                 Divider()
                 ForEach(NoteKind.all,id:\.id) { kind in Button(kind.name) { notes.switchKind(kind.id) } }
+                Divider()
+                if !hub.settings.noteTemplates.isEmpty {
+                    ForEach(hub.settings.noteTemplates,id:\.id) { template in Button(template.name) { notes.switchKind(template.id) } }
+                    Divider()
+                }
+                Button("Edit templates…") { editingTemplates = true }
             } label: {
-                Text(notes.switchingKind ? "Writing notes…" : (NoteKind.named(note.kind)?.name ?? "Kind"))
+                Text(notes.switchingKind ? "Writing notes…" : notes.kindLabel.count > 30 ? notes.kindLabel.prefix(29) + "…" : notes.kindLabel)
             }
             .menuStyle(.borderlessButton).fixedSize().disabled(!notes.canSwitchKind).help(notes.editWait ?? "")
-            .accessibilityLabel("Kind of note: \(NoteKind.named(note.kind)?.name ?? "none")")
+            .accessibilityLabel("Kind of note: \(notes.kindName ?? "none")")
             if note.kindChosen == nil,notes.document != nil { Text("picked automatically").font(.system(size:12)) }
         }
     }
@@ -266,10 +300,9 @@ struct HubNotesView: View {
                             .hubField().labelsHidden().focused($editing,equals:line.id).accessibilityLabel("Line in \(section.heading)")
                         if line.type == "task" {
                             HStack(spacing:8) {
-                                TextField("Owner",text:Binding(get:{ line.owner },set:{ notes.editLine(line.id,text:notes.draftText(line.id) ?? line.text,owner:$0) }))
-                                TextField("Due",text:Binding(get:{ line.due },set:{ notes.editLine(line.id,text:notes.draftText(line.id) ?? line.text,due:$0) }))
+                                TextField("Owner",text:Binding(get:{ line.owner },set:{ notes.editLine(line.id,text:notes.draftText(line.id) ?? line.text,owner:$0) })).hubField()
+                                TextField("Due",text:Binding(get:{ line.due },set:{ notes.editLine(line.id,text:notes.draftText(line.id) ?? line.text,due:$0) })).hubField()
                             }
-                            .hubField()
                         }
                     }
                     HubIconButton("trash",label:"Delete line: \(line.text)") { notes.deleteLine(line.id) }

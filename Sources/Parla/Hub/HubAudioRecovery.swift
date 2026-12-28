@@ -49,11 +49,17 @@ enum RecoveryTranscription {
             // Complete and publish on the same main turn as Cancel. If Cancel
             // won, it has already released the lease, preserving the source.
             await MainActor.run { [text] in
-                guard !lease.operation.shouldAbort else { return }
+                guard lease.operation.claimFinalResult() else { return }
                 recordings.complete(lease, transcript: text)
                 done(result)
             }
-        }, finished: { recordings.release(lease) })
+        }, finished: {
+            recordings.release(lease)
+            await MainActor.run {
+                guard lease.operation.shouldAbort, !lease.operation.hasFinalResult else { return }
+                done(.failure(RecordingStore.Failure("Transcription stopped. The audio is still saved.")))
+            }
+        })
     }
 }
 

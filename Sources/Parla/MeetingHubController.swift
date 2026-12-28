@@ -1219,10 +1219,13 @@ extension MeetingHubController {
             updateNote(note) { $0.route = settings.notesRoute; $0.status = .ready; $0.failedStep = nil; $0.failure = nil; Self.dateTitle(&$0) }
             return
         }
-        guard let record = try? d.library.load(note),updateNote(note,{ $0.status = .writing; $0.route = settings.notesRoute }) else { return }
+        guard let record = try? d.library.load(note) else { return }
+        var kind = record.kindChosen, template: NoteKind?
+        do { template = try Self.template(kind,settings) } catch { kind = nil } // its template is gone: Auto
+        guard updateNote(note,{ $0.status = .writing; $0.route = settings.notesRoute; $0.kindChosen = kind }) else { return }
         guard authority.current else { throw CancellationError() }
         do {
-            let task = try generate(transcript,fixedKind:record.kindChosen,settings); notesTask = task
+            let task = try generate(transcript,fixedKind:kind,template:template,settings); notesTask = task
             defer { if notesTask == task { notesTask = nil } }
             let document = try await task.value
             guard authority.current else { throw CancellationError() }
@@ -1237,11 +1240,27 @@ extension MeetingHubController {
         if !record.titleEdited { record.title = document.title }
         dateTitle(&record)
     }
-    private func generate(_ transcript: NoteTranscript,fixedKind: String?,_ settings: Settings) throws -> Task<NoteDocument,Error> {
+    /// The person's template a note was given; nil for Auto and the built-in kinds. Throws when it is gone or unusable.
+    private static func template(_ kind: String?,_ settings: Settings) throws -> NoteKind? {
+        guard let kind,NoteKind.named(kind) == nil else { return nil }
+        guard let found = settings.noteTemplates.first(where:{ $0.id == kind }) else { throw MeetingSession.Failure.unavailable }
+        return try found.validatedTemplate()
+    }
+    /// `template` is the one `fixedKind` names, if any: only that template is ever sent, and the note is stored under its
+    /// headings, not the short section ids the model answers with.
+    private func generate(_ transcript: NoteTranscript,fixedKind: String?,template: NoteKind?,_ settings: Settings) throws -> Task<NoteDocument,Error> {
         let resolved = try (noteModel ?? productionNoteModel)(settings), now = (try? dependencies?.wall()) ?? 0
+        let sent = template?.prompted()
         return Task {
-            try await NoteGenerator.generate(transcript:transcript,kinds:NoteKind.all,fixedKind:fixedKind,windowBytes:resolved.windowBytes,
-                                             route:settings.notesRoute,modelName:resolved.name,now:now,model:resolved.model)
+            let written = try await NoteGenerator.generate(transcript:transcript,kinds:NoteKind.all + (sent.map { [$0] } ?? []),fixedKind:fixedKind,
+                                                           windowBytes:resolved.windowBytes,route:settings.notesRoute,modelName:resolved.name,now:now,
+                                                           model:resolved.model)
+            guard let sent,written.kind == sent.id else { return written }
+            let sections = written.sections.map { section in
+                NoteDocument.Section(id:sent.sections.first { $0.id == section.id }?.heading ?? section.id,items:section.items)
+            }
+            return NoteDocument(kind:written.kind,title:written.title,sections:sections,route:written.route,model:written.model,
+                                generatedAt:written.generatedAt,dropped:written.dropped,incompleteWindows:written.incompleteWindows)
         }
     }
     private func productionNoteModel(_ settings: Settings) throws -> (model: NoteModel,name: String,windowBytes: Int) {
@@ -1262,9 +1281,10 @@ extension MeetingHubController {
         let record = try d.library.load(id), settings = try d.settings()
         guard record.status == .ready || (record.status == .failed && record.failedStep == "notes"),
               settings.notesRoute != "off",let transcript = try readTranscript(id,d),!transcript.lines.isEmpty else { throw MeetingSession.Failure.held }
+        let template = try Self.template(kind,settings) // before anything is saved or sent
         regenerating.insert(id); defer { regenerating.remove(id) }
         try d.library.update(id) { $0.kindChosen = kind; $0.route = settings.notesRoute }; onNoteChanged?(id)
-        let document = try await generate(transcript,fixedKind:kind,settings).value
+        let document = try await generate(transcript,fixedKind:kind,template:template,settings).value
         let edits = try d.library.editedNotes(id)
         try d.library.writeNotes(id,JSONEncoder().encode(document),keepPrevious:edits.current || !edits.previous)
         updateNote(id) { Self.adopt(document,into:&$0) }
