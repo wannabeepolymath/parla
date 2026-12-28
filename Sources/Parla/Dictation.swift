@@ -634,7 +634,7 @@ extension AppDelegate {
                 // transcript that was dropped for it.
                 finalization.resolve(transcript: raw,
                                               secure: probe.focus == .secure || s.focus == .secure)
-                if self.pendingPolish == nil { finalization.delivered() }
+                if self.pendingPolish == nil { finalization.delivered(historyID: self.historySink.savedID(for: s.operation)) }
                 if self.pendingPolish == nil, raw != nil {
                     self.showFallback(fallback, engine, s, secure: probe.focus == .secure)
                 }
@@ -679,7 +679,8 @@ extension AppDelegate {
                 self.send(.cleanReady(outputSession, landed, text: text, failure: failure, focus: focus, metrics: metrics))
                 // With History off, text that couldn't be typed exists nowhere else: a failed paste, a quit, a newer dictation.
                 finalization.delivered(lost: s.delivery == .keyboard && !s.settings.historyEnabled
-                    && s.operation.textWasLost(superseded: s.gen != self.session.gen))
+                    && s.operation.textWasLost(superseded: s.gen != self.session.gen),
+                    historyID: self.historySink.savedID(for: s.operation))
                 self.showFallback(fallback, engine, s, secure: focus == .secure)
             }
         }, drain: { await failoverRun.drain() }, secure: {

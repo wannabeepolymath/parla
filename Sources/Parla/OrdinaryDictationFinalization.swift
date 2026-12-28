@@ -32,14 +32,14 @@ final class OrdinaryDictationFinalization {
     }
     /// The WAV of a transcript stays until its text is delivered, so a quit during cleanup loses neither.
     /// Text that was lost instead keeps its WAV for recovery, like speech that gave no text.
-    func delivered(lost: Bool = false) {
+    func delivered(lost: Bool = false, historyID: UUID? = nil) {
         guard let held else { return }
-        if lost { settle(transcript: nil, secure: secureSeen) } else { settle(transcript: held, secure: false) }
+        if lost { settle(transcript: nil, secure: secureSeen) } else { settle(transcript: held, secure: false, historyID: historyID) }
     }
-    private func settle(transcript: String?, secure: Bool) {
+    private func settle(transcript: String?, secure: Bool, historyID: UUID? = nil) {
         guard !settled else { return }
         settled = true; held = nil
-        recordings.resolve(recording, transcript: transcript, secure: secure)
+        recordings.resolve(recording, transcript: transcript, secure: secure, historyID: historyID)
     }
     /// This is used by AppDelegate.finish, including its ordinary storage-before-
     /// acquisition policy. All provider/history/field ports stay on this branch.

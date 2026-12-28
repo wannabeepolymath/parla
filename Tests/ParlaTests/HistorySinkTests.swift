@@ -45,6 +45,20 @@ final class HistorySinkTests: XCTestCase {
         return session
     }
 
+    func testOnlyTheSavingOperationGetsTheCommittedHistoryID() throws {
+        let machine = DictationSession(), session = try ordinary(machine, settings.load())
+        let event = DictationSession.Event.transcribed(session, raw: "repeat", probe: .init(focus: .none))
+        for fails in [false, false, true] {
+            failWrite = fails
+            sink.beginEvent(for: event, currentGeneration: machine.gen)
+            XCTAssertNil(sink.savedID(for: session.operation))
+            sink.record(.appendHistory(raw: "repeat", cleaned: "Repeat.", appName: nil), metrics: { nil })
+            XCTAssertEqual(sink.savedID(for: session.operation), fails ? nil : history.entries.first?.id)
+            XCTAssertNil(sink.savedID(for: PendingOperation(name: "other")))
+        }
+        XCTAssertEqual(Set(history.entries.map(\.id)).count, 2)
+    }
+
     func testOrdinaryProductionEffectKeepsMetricsAndSavedHUDWaitsForSuccessfulDiskWrite() throws {
         let machine = DictationSession(), session = try ordinary(machine, settings.load())
         let effects = machine.handle(.transcribed(session, raw: "original", probe: .init(focus: .none)))
