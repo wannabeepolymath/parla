@@ -555,6 +555,32 @@ Notes:
 
 ---
 
+## Automated VM run
+
+2026-12-29, Ubuntu 24.04 arm64 VM, headless sway 1.9, PipeWire 1.0.5,
+WirePlumber and a null sink monitor. Ran from `linux/` as a regular user with
+the debug binaries, whisper.cpp's `ggml-tiny.en.bin` and `samples/jfk.wav`.
+The lock and CPU limit below were for the shared VM.
+
+```sh
+flock "$HOME/vm-quiet.lock" bash -c '
+  d=$HOME/.cache/parla-e2e
+  cat /proc/loadavg
+  time taskset -c 0-5 scripts/e2e.sh "$d/bin/parlad" "$d/bin/parlactl" "$d/ggml-tiny.en.bin" "$d/jfk.wav"
+'
+```
+
+Three runs gave 7/8, 8/8 and 8/8. The first run logged both copies in order
+but missed “ask” in the second transcript. Two initial dictations exceeded
+the manual 60 s wait (the script allows 180 s per transcription).
+
+Covers immediate paste (1), delivery without a notifier (3b), the failure log
+(3c), virtual capture (7), a missing configured model (8a), ordered delivery
+(L9.1) and capture at both rates (L11.1, part of L11.3). Still check clipboard
+lifetime (1–2), visible notifications (3a, 3c), hotkeys (6) and physical mics
+(7, L11.2–3) on a real desktop. Checks 4, 5, 8b and the remaining baseline,
+language, cancellation and endurance checks are separate.
+
 ## Sign-off
 
 | Field | Value |
