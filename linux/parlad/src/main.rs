@@ -120,7 +120,7 @@ async fn work<F: Future<Output = ()>>(mut rx: UnboundedReceiver<Job>, mut run: i
 /// The ownership checks around the pipeline's two slow steps, which are
 /// injected so tests can run them without a model or a clipboard. `produce`
 /// is lazy: it does not start unless the job is still owned.
-async fn owned<D: Future<Output = anyhow::Result<()>>>(
+async fn owned<D: Future<Output = deliver::Delivery>>(
     stale: impl Fn() -> bool,
     commit: impl FnOnce() -> bool,
     produce: impl Future<Output = Result<Outcome, &'static str>>,
@@ -184,7 +184,8 @@ impl App {
         };
         let commit = || lock(&self.ledger).commit(mine);
         let produce = self.clone().produce(job.recording, stale.clone());
-        owned(stale, commit, produce, |text| async move { deliver::to_clipboard(&text).await }).await
+        let output = &self.cfg.output;
+        owned(stale, commit, produce, |text| async move { deliver::send(output, &text).await }).await
     }
 
     /// Whisper then cleanup. `stale` also aborts the whisper pass natively.
@@ -269,39 +270,35 @@ fn transcript(stale: bool, done: Result<anyhow::Result<String>, JoinError>) -> R
     }
 }
 
-/// What the user is told once the clipboard has been attempted. Takes the
-/// clipboard's own `Result` as an argument so both halves can be asserted here
-/// — including the half that only happens when there is no Wayland clipboard to
-/// write to, which is the one path where the user's words exist nowhere else.
-fn delivered(copied: anyhow::Result<()>, out: Outcome) -> Message {
-    match copied {
-        // `Outcome.failure` is surfaced rather than dropped: cleanup failing
-        // means what landed on the clipboard is the raw transcript, and a user
-        // who is not told will not know why their text reads like speech.
-        Ok(()) => match out.failure {
-            Some(why) => (
-                "Parla",
-                format!("Copied (raw — {why}): {}", preview(&out.text)),
-                TOAST,
-            ),
-            None => ("Parla", format!("Copied: {}", preview(&out.text)), TOAST),
-        },
-        Err(e) => {
+/// One notification, including both fallback and cleanup reasons if needed.
+fn delivered(result: deliver::Delivery, out: Outcome) -> Message {
+    use deliver::Delivery::*;
+    let fallback = |why: Option<&str>| {
+        why.map(|s| format!(" (could not type — {s})")).unwrap_or_default()
+    };
+    let mut action = match result {
+        Typed => "Typed".to_string(),
+        Copied(why) => format!("Copied{}", fallback(why)),
+        Failed(e, why) => {
             eprintln!("parlad: clipboard failed: {e}");
-            // Nothing landed anywhere, so this notification is the last copy of
+            // This notification may be the last complete copy of
             // the user's words: the whole text rather than a preview, and it
             // stays up until dismissed. Four seconds is not enough to read a
             // paragraph, let alone retype one — and the log line above is the
             // only other place it survives, so the body says where. "log", the
             // same word `TRANSCRIPTION_FAILED` uses: one place, one name, and
             // it is true whether that is journald or a terminal.
-            (
+            return (
                 "Parla — clipboard failed",
-                format!("{} (also in the log)", out.text),
+                format!("{} (also in the log){}", out.text, fallback(why)),
                 deliver::Timeout::Never,
-            )
+            );
         }
+    };
+    if let Some(why) = out.failure {
+        action.push_str(&format!(" (raw — {why})"));
     }
+    ("Parla", format!("{action}: {}", preview(&out.text)), TOAST)
 }
 
 /// One line, length-capped. Counted in `char`s, not bytes: a byte-indexed
@@ -324,6 +321,9 @@ fn preview(text: &str) -> String {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cfg = Config::load(&config_path());
+    if !matches!(cfg.output.as_str(), "type" | "clipboard") {
+        eprintln!("parlad: unknown output {:?}, using \"type\"", cfg.output);
+    }
     if cfg.watchdog_secs == 0 {
         // Session::new clamps it. Say so rather than silently rewriting the
         // user's config — that is the same silent degradation Config::load
@@ -549,7 +549,7 @@ mod tests {
             |_| async {
                 tokio::task::yield_now().await;
                 reply.set(cancel_idle(&ledger));
-                Ok(())
+                deliver::Delivery::Copied(None)
             },
         )
         .await;
@@ -593,7 +593,7 @@ mod tests {
                 };
                 let deliver = |t: String| async move {
                     copied.lock().unwrap().push(t);
-                    Ok(())
+                    deliver::Delivery::Copied(None)
                 };
                 let stale = || is_stale(mine, lock(&ledger).epoch);
                 owned(stale, || lock(&ledger).commit(mine), produce, deliver).await;
@@ -639,9 +639,38 @@ mod tests {
     }
 
     #[test]
+    fn typing_and_fallback_share_the_cleanup_notification() {
+        use deliver::Delivery::*;
+        let text = "Café at six?";
+        let message = |result, why| delivered(result, outcome(text, why)).1;
+        assert_eq!(message(Typed, None), "Typed: Café at six?");
+        assert_eq!(message(Typed, Some("offline")), "Typed (raw — offline): Café at six?");
+        assert_eq!(
+            message(Copied(Some("wtype is not installed")), None),
+            "Copied (could not type — wtype is not installed): Café at six?"
+        );
+        let why = "wtype failed, part may have been typed";
+        let body = message(Copied(Some(why)), Some("offline"));
+        assert!(body.contains(why) && body.contains("raw — offline"));
+        let body = message(Failed(anyhow::anyhow!("no display"), Some(why)), None);
+        assert!(body.contains(text) && body.contains(why));
+    }
+
+    #[tokio::test]
+    async fn revoked_after_transcription_never_types() {
+        let msg = owned(
+            || false,
+            || false,
+            async { Ok(outcome("Café at six?", None)) },
+            |_| async { panic!("typed a revoked dictation") },
+        ).await;
+        assert_eq!(msg, ("Parla", CANCELLED.to_string(), TOAST));
+    }
+
+    #[test]
     fn a_clean_result_is_announced_as_copied() {
         assert_eq!(
-            delivered(Ok(()), outcome("Ship it on Friday.", None)),
+            delivered(deliver::Delivery::Copied(None), outcome("Ship it on Friday.", None)),
             ("Parla", "Copied: Ship it on Friday.".to_string(), TOAST)
         );
     }
@@ -652,7 +681,7 @@ mod tests {
         // reason. Dropping the reason leaves the user with unpunctuated speech
         // on the clipboard and no idea that cleanup is misconfigured.
         assert_eq!(
-            delivered(Ok(()), outcome("ship it friday", Some("no API key"))),
+            delivered(deliver::Delivery::Copied(None), outcome("ship it friday", Some("no API key"))),
             (
                 "Parla",
                 "Copied (raw — no API key): ship it friday".to_string(),
@@ -669,7 +698,7 @@ mod tests {
         let long = "one two three four five six seven eight nine ten eleven twelve";
         assert!(long.chars().count() > PREVIEW_CHARS);
         let (summary, body, timeout) = delivered(
-            Err(anyhow::anyhow!("no wayland display")),
+            deliver::Delivery::Failed(anyhow::anyhow!("no wayland display"), None),
             outcome(long, None),
         );
         assert_eq!(summary, "Parla — clipboard failed");
