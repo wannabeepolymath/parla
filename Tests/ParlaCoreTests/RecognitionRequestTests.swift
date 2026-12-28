@@ -14,6 +14,61 @@ final class RecognitionRequestTests: XCTestCase {
 
     private let audio = [Float](repeating: 0.1, count: 16_000)
 
+    func testFallbackFreezesTheStartingProfileAndOnlyTargetsAnotherLocalEngine() throws {
+        var saved = Settings(), profile = DictationProfile()
+        saved.cloudTranscription.consentedHost = "api.groq.com"; saved.recognitionEngine = .cloud
+        profile.name = "Editor"; profile.target = "example.editor"; profile.dictionary = ["Córdoba"]
+        profile.whisperModelPath = "/owned/ggml-base.bin"; profile.language = "es"; profile.appleSpeechLocale = "es-MX"
+        for engine in [RecognitionEngine.appleSpeech, .parakeet, .whisper] {
+            profile.recognitionEngine = engine; saved.profiles = [profile]
+            let start = DictationSession.Session(gen: 1, mode: .dictation, settings: saved, cleanupConfigured: false,
+                recognitionDestination: .init(bundleID: profile.target), diagnostics: nil)
+            let landing = start.resolvingOutput(at: .init(bundleID: "example.other"))
+            XCTAssertEqual(start.recognition.selection.engine, engine)
+            let other = try XCTUnwrap(landing.recognitionFallback)
+            XCTAssertEqual(other.selection, engine == .whisper ? .appleSpeech(locale: "es-MX") : .whisper(localPath: "/owned/ggml-base.bin"))
+            XCTAssertEqual(other.dictionary, ["Córdoba"]); XCTAssertEqual(other.language, "es")
+            XCTAssertEqual(start.recognitionFallback, other)
+        }
+    }
+
+    func testNoExtraEngineForIneligibleOriginsChoicesOrLanguages() throws {
+        var saved = Settings()
+        func other(_ mode: DictationSession.Mode = .dictation, _ delivery: DictationSession.Delivery = .keyboard) -> RecognitionRequest? {
+            DictationSession.Session(gen: 1, mode: mode, settings: saved, cleanupConfigured: false,
+                diagnostics: nil, delivery: delivery).recognitionFallback
+        }
+        for engine in [RecognitionEngine.whisper, .appleSpeech, .parakeet] {
+            saved.recognitionEngine = engine
+            XCTAssertNil(other(.command(selection: "Shorten this"))); XCTAssertNil(other(.dictation, .resultOnly))
+        }
+        saved.recognitionEngine = .cloud; XCTAssertNil(other())
+        saved.cloudTranscription.consentedHost = "api.groq.com"; XCTAssertNil(other())
+        saved.recognitionEngine = .invalid; XCTAssertNil(other())
+        saved.whisperModelPath = "/owned/ggml-base.en.bin"; saved.language = "es"
+        saved.recognitionEngine = .appleSpeech; XCTAssertNil(other())
+        saved.recognitionEngine = .parakeet; XCTAssertNil(other())
+        saved.language = nil; XCTAssertNil(other())
+        saved.recognitionEngine = .whisper; saved.whisperModelPath = "/owned/ggml-base.bin"; XCTAssertNil(other())
+        saved = try JSONDecoder().decode(Settings.self, from: Data(#"{"recognitionEngine":"parakeet","whisperModelPath":"/owned/ggml-base.en.bin"}"#.utf8))
+        XCTAssertEqual(RecognitionRequest(settings: saved).selection, .parakeet(model: ParakeetWire.model, filter: nil))
+        XCTAssertNil(other(), "Legacy Cloud compatibility must not force an unfiltered Parakeet capture into English")
+    }
+
+    func testLocalFallbackNoticeNamesBothEnginesOnlyOverPlainNonsecureSuccess() {
+        for (chosen, used, message) in [(RecognitionEngine.appleSpeech, RecognitionEngine.whisper, "Apple Speech didn't work — used Whisper"),
+            (.parakeet, .whisper, "Parakeet didn't work — used Whisper"), (.whisper, .appleSpeech, "Whisper didn't work — used Apple Speech")] {
+            var saved = Settings(); saved.recognitionEngine = chosen
+            let s = DictationSession.Session(gen: 1, mode: .dictation, settings: saved, cleanupConfigured: false, diagnostics: nil)
+            XCTAssertEqual(s.fallbackNotice(using: used, over: .done, secure: false), .notice(message))
+            XCTAssertNil(s.fallbackNotice(using: used, over: .done, secure: true))
+            XCTAssertNil(s.fallbackNotice(using: chosen, over: .done, secure: false))
+            for hud in [HUDState?.none, .error("Paste failed"), .savedToHistory, .rawFallback("Cleanup failed"), .noTextField] {
+                XCTAssertNil(s.fallbackNotice(using: used, over: hud, secure: false))
+            }
+        }
+    }
+
     func testActualFinalCommandAndStreamSeamsUseFrozenRequest() async throws {
         var s = Settings(); s.whisperModelPath = "/old.bin"; s.language = "hi"; s.dictionary = ["OldName"]
         let client = Client()

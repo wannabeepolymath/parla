@@ -115,6 +115,277 @@ final class HubAudioRecoveryTests: XCTestCase {
         recordings.resolve(url, transcript: nil, secure: false)
         return url
     }
+
+    @MainActor private final class Attempts {
+        let rig = AutomationRig(), speech = AppleOwnerRig(), apple = AppleOriginSession(), whisper = FoundationNativeProbe()
+        let clock = B21Clock()
+        var installed = true, samples = [Float](repeating: 0.2, count: 16_000), confirmed: String?
+        var requests: [RecognitionRequest] = [], recognized: [RecognitionEngine] = []
+        var between: () -> Void = {}
+        var notice: HUDState?
+        var diagnostic: DiagnosticRecognition? { rig.diagnostic.snapshot().records.first?.recognition }
+        init(_ engine: RecognitionEngine) {
+            rig.settings.recognitionEngine = engine; rig.settings.appleSpeechLocale = "en-US"
+            rig.settings.whisperModelPath = "/owned/ggml-base.bin"
+            rig.settings.cloudTranscription.consentedHost = "api.groq.com"
+            clock.set(100)
+        }
+        func failApple(at elapsed: TimeInterval = 1) {
+            apple.onAnalyze = { [clock] in clock.set(100 + elapsed); throw AppleSpeechRefusal.native }
+        }
+    }
+
+    /// Use the real acquisition, finalizer, lease owners, reducer and History sink. Only the
+    /// native recognizers, user input, clock, and OS permissions are supplied by the rigs.
+    @MainActor private func finish(_ a: Attempts) async throws {
+        let rig = a.rig, clock = a.clock, audio = a.samples, files = try XCTUnwrap(recordings)
+        try settings.save(rig.settings)
+        if a.installed {
+            let locale = DictationLanguage.appleLocale(language: rig.settings.language, preferred: rig.settings.appleSpeechLocale)
+            a.speech.reserved = [locale]
+            a.speech.memory.data = try AppleSpeechReservationRecord(entries: [.init(locale: locale, state: .owned, prepared: true)]).encoded()
+        }
+        let apple = a.speech.factory(a.apple)
+        var factory = a.whisper.factory()
+        factory.appleBottom = apple.appleBottom; factory.appleInstalledUse = apple.appleInstalledUse
+        factory.cloudKey = { _ in nil }
+        factory.cloudHTTP = B21AppHTTP { _ in XCTFail("Unexpected upload"); throw CancellationError() }
+        rig.keyboard()
+        guard case .recording(let s) = rig.machine.state else { return XCTFail("Expected capture") }
+        let handle: RecognitionHandle?, errorMessage: String?
+        do {
+            handle = try await RecognitionAcquisition.acquire(request: s.recognition, resident: nil, factory: factory,
+                operation: s.operation, capture: s.operation.id)
+            errorMessage = nil
+        } catch {
+            handle = nil
+            errorMessage = (error as? AppleSpeechRefusal)?.message ?? "Speech model unavailable — check General"
+        }
+        let window = a.confirmed.flatMap { handle?.window(confirmedText: $0, cutSample: 8000) }
+        rig.send(.stopRequested)
+        let sink = HistoryPersistenceSink(history: history, settings: settings)
+        let finalizer = OrdinaryDictationFinalization(recordings: files, settings: settings)
+        let work = PendingOperationQueue.enqueue(previous: nil, operation: s.operation, completes: true, work: {
+            await finalizer.run(operation: s.operation, samples: audio, window: window, prepare: { _, disposal in
+                clock.set(101) // The first second is spent in finalization setup.
+                await MainActor.run {
+                    rig.beforeEffect = { effect in
+                        if case .abortOperation(s.operation) = effect, let disposal { XCTAssertTrue(files.discard(disposal)) }
+                    }
+                }
+                return handle
+            }, fallback: {
+                guard let request = s.recognitionFallback else { return nil }
+                await MainActor.run {
+                    XCTAssertEqual(rig.stops, 1); XCTAssertEqual(rig.machine.pendingOperation, s.operation)
+                    XCTAssertFalse(s.operation.hasExited); XCTAssertFalse(s.operation.shouldAbort)
+                    XCTAssertTrue(files.descriptors().isEmpty)
+                    let relaunched = RecordingStore(directory: files.directory, keepAll: false)
+                    XCTAssertNotNil(finalizer.recording)
+                    XCTAssertEqual(relaunched.descriptors().filter(\.available).map(\.url), [finalizer.recording].compactMap { $0 })
+                    a.requests.append(request); a.between()
+                }
+                return try? await RecognitionAcquisition.acquire(request: request, resident: nil, factory: factory,
+                    operation: s.operation, capture: s.operation.id)
+            }, unavailable: {
+                await MainActor.run {
+                    rig.send(.legUnavailable(s, message: errorMessage ?? "Unexpected missing handle"))
+                    finalizer.resolve(transcript: nil, secure: rig.secure)
+                }
+            }, now: { clock.now }, recognized: { winner, raw in
+                await MainActor.run {
+                    a.recognized.append(winner.request.selection.engine)
+                    rig.complete(s, raw: raw, text: raw ?? "")
+                    finalizer.resolve(transcript: raw, secure: rig.secure)
+                    var metrics = PipelineMetrics(); metrics.model = winner.dictationModel
+                    for effect in rig.effects { sink.record(effect, metrics: { metrics }) }
+                    let shown = rig.effects.compactMap { if case .hud(let state) = $0 { return state }; return nil }.last
+                    a.notice = s.fallbackNotice(using: winner.request.selection.engine, over: shown, secure: rig.secure)
+                }
+                return nil as String?
+            }, clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() }, secure: { rig.secure })
+        }, finished: { await MainActor.run { rig.send(.operationFinished(s.operation)) } })
+        await work.value
+        rig.beforeEffect = nil; a.apple.onAnalyze = {}; a.between = {}
+        XCTAssertEqual(rig.captures, 1); XCTAssertEqual(rig.stops, 1); XCTAssertEqual(rig.finalizations, 1)
+        XCTAssertTrue(s.operation.hasExited); XCTAssertNil(rig.machine.pendingOperation)
+        XCTAssertEqual(a.speech.reserves + a.speech.requests + a.speech.installation.downloads, 0)
+    }
+
+    @MainActor private func expectRecovery(_ a: Attempts, _ target: RecognitionEngine, file: StaticString = #filePath, line: UInt = #line) {
+        let text = target == .whisper ? "native original" : "spoken original"
+        XCTAssertEqual(a.requests.map(\.selection.engine), [target], file: file, line: line)
+        XCTAssertEqual(a.recognized, [target], file: file, line: line)
+        XCTAssertEqual(a.rig.insertions, [text], file: file, line: line)
+        XCTAssertEqual(history.entries.map(\.raw), [text], file: file, line: line)
+        XCTAssertEqual(history.entries.first?.metrics?.model, target == .whisper ? "base" : "apple-speech", file: file, line: line)
+        XCTAssertEqual(a.diagnostic?.engine, a.rig.settings.recognitionEngine, file: file, line: line)
+        XCTAssertEqual(a.diagnostic?.fallbackEngine, target, file: file, line: line)
+        XCTAssertNotNil(a.notice, file: file, line: line)
+        XCTAssertTrue(RecordingStore(directory: recordings.directory).recordings().isEmpty, file: file, line: line)
+    }
+
+    @MainActor func testAppleNotSetUpUsesWhisperWithoutTheFailedPassTimeLimit() async throws {
+        let a = Attempts(.appleSpeech); a.installed = false
+        a.whisper.decode = { [clock = a.clock] in clock.set(195) }
+        try await finish(a); expectRecovery(a, .whisper)
+        XCTAssertEqual(a.apple.calls, 0); XCTAssertTrue(a.whisper.calls.map(\.samples) == [a.samples])
+    }
+    @MainActor func testAppleAnalysisFailureUsesWhisperAt29Seconds() async throws {
+        let a = Attempts(.appleSpeech); a.failApple(at: 29)
+        try await finish(a); expectRecovery(a, .whisper)
+        XCTAssertEqual(a.apple.calls, 1); XCTAssertTrue(a.whisper.calls.map(\.samples) == [a.samples])
+    }
+    @MainActor func testAppleAutoUsesEnglishWithSavedEnglishOnlyWhisper() async throws {
+        let a = Attempts(.appleSpeech); a.rig.settings.language = nil; a.rig.settings.appleSpeechLocale = "fr-CA"
+        a.rig.settings.whisperModelPath = "/owned/ggml-base.en.bin"; a.whisper.multilingual = false; a.failApple()
+        try await finish(a)
+        XCTAssertEqual(a.requests.map(\.language), ["en"]); XCTAssertEqual(a.whisper.calls.map(\.language), ["en"])
+        XCTAssertEqual(a.rig.insertions, ["native original"]); XCTAssertEqual(history.entries.first?.metrics?.model, "base.en")
+    }
+    @MainActor func testWhisperFileMissingUsesInstalledAppleSpeech() async throws {
+        let a = Attempts(.whisper); a.whisper.admission = { _, _ in throw CocoaError(.fileNoSuchFile) }
+        try await finish(a); expectRecovery(a, .appleSpeech)
+        XCTAssertEqual(a.whisper.admissions, 1); XCTAssertTrue(a.whisper.calls.isEmpty); XCTAssertEqual(a.apple.calls, 1)
+    }
+    @MainActor func testWhisperDecodeFailureUsesInstalledAppleSpeech() async throws {
+        let a = Attempts(.whisper); a.whisper.outputs = [.init(status: -1)]
+        try await finish(a); expectRecovery(a, .appleSpeech)
+        XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertEqual(a.apple.calls, 1)
+    }
+    @MainActor func testCloudKeepsItsOwnFallbackAndNamesBothEnginesInDiagnostics() async throws {
+        let a = Attempts(.cloud)
+        try await finish(a)
+        XCTAssertEqual(a.rig.insertions, ["native original"]); XCTAssertEqual(a.whisper.calls.count, 1)
+        XCTAssertTrue(a.requests.isEmpty); XCTAssertEqual(a.apple.calls, 0); XCTAssertEqual(history.entries.first?.metrics?.model, "base")
+        XCTAssertEqual(a.diagnostic?.engine, .cloud); XCTAssertEqual(a.diagnostic?.fallbackEngine, .whisper)
+    }
+    @MainActor func testFailureAt30SecondsKeepsAudioWithoutAcquiringWhisper() async throws {
+        let a = Attempts(.appleSpeech); a.failApple(at: 30)
+        try await finish(a)
+        XCTAssertEqual(a.apple.calls, 1); XCTAssertEqual(a.whisper.admissions, 0); XCTAssertTrue(a.requests.isEmpty)
+        XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+    @MainActor func testFallbackAskedToStopAt90SecondsRejectsLateTextAndKeepsAudio() async throws {
+        let a = Attempts(.appleSpeech); a.failApple(at: 29)
+        var aborts: [Bool?] = []
+        a.whisper.observeAbort = { [clock = a.clock] abort in
+            clock.set(189); aborts.append(abort?()); clock.set(190); aborts.append(abort?())
+        }
+        try await finish(a)
+        XCTAssertEqual(aborts, [false, true]); XCTAssertEqual(a.recognized, [.appleSpeech])
+        XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertTrue(history.entries.isEmpty); XCTAssertNil(a.notice)
+        XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+
+    @MainActor func testSuccessfulLocalFinalsNeverAcquireAnotherEngineOrShowANotice() async throws {
+        for chosen in [RecognitionEngine.whisper, .appleSpeech] {
+            let a = Attempts(chosen)
+            try await finish(a)
+            XCTAssertEqual(a.whisper.calls.count + a.apple.calls, 1); XCTAssertEqual(a.recognized, [chosen])
+            XCTAssertEqual(a.rig.insertions, [chosen == .whisper ? "native original" : "spoken original"])
+            XCTAssertTrue(a.requests.isEmpty); XCTAssertNil(a.notice); XCTAssertNil(a.diagnostic?.fallbackEngine)
+        }
+    }
+    @MainActor func testSilenceShortAudioCompletedEmptyAndCanceledDecodeNeverRetry() async throws {
+        for (count, level, result) in [(6399, Float(0.2), WhisperNativeDecode(status: -1)),
+            (8000, 0, .init(status: -1)), (8000, 0.2, .init(status: 0)), (8000, 0.2, .init(status: -1, abortObserved: true))] {
+            let a = Attempts(.whisper); a.samples = Array(repeating: level, count: count); a.whisper.outputs = [result]
+            try await finish(a)
+            XCTAssertEqual(a.whisper.calls.count, level == 0 || count < 6400 ? 0 : 1)
+            XCTAssertTrue(a.requests.isEmpty); XCTAssertEqual(a.speech.observations, 0); XCTAssertTrue(a.rig.insertions.isEmpty)
+        }
+    }
+    @MainActor func testFailedWhisperTailStillDeliversConfirmedTextOnce() async throws {
+        let a = Attempts(.whisper); a.confirmed = "Confirmed words"; a.whisper.outputs = [.init(status: -1)]
+        try await finish(a)
+        XCTAssertEqual(a.whisper.sampleCounts, [8000]); XCTAssertTrue(a.requests.isEmpty)
+        XCTAssertEqual(a.rig.insertions, ["Confirmed words"]); XCTAssertEqual(history.entries.map(\.raw), ["Confirmed words"])
+    }
+    @MainActor func testUnsupportedWhisperLanguageAndWhisperAutoKeepOriginalFailureAndAudio() async throws {
+        for engine in [RecognitionEngine.whisper, .appleSpeech] {
+            let a = Attempts(engine)
+            if engine == .whisper { a.rig.settings.language = nil; a.whisper.outputs = [.init(status: -1)] }
+            else { a.rig.settings.language = "es"; a.rig.settings.whisperModelPath = "/owned/ggml-base.en.bin"; a.failApple() }
+            try await finish(a)
+            XCTAssertEqual(a.recognized, [engine]); XCTAssertTrue(a.requests.isEmpty); XCTAssertNil(a.notice)
+            XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertEqual(a.whisper.calls.count + a.apple.calls, 1)
+        }
+        XCTAssertEqual(recordings.descriptors().filter(\.available).count, 2)
+    }
+    @MainActor func testBothPassesFailKeepOriginalEngineAndRecordingWithoutNotice() async throws {
+        let a = Attempts(.appleSpeech); a.failApple(); a.whisper.outputs = [.init(status: -1)]
+        try await finish(a)
+        XCTAssertEqual(a.recognized, [.appleSpeech]); XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertNil(a.notice)
+        XCTAssertNil(a.diagnostic?.fallbackEngine); XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+    @MainActor func testWhisperFailureNeverInstallsAnUnpreparedAppleLanguage() async throws {
+        let a = Attempts(.whisper); a.installed = false; a.whisper.outputs = [.init(status: -1)]
+        try await finish(a)
+        XCTAssertEqual(a.apple.calls, 0); XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertEqual(a.recognized, [.whisper])
+        XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertNil(a.notice); XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+    @MainActor func testUnconfiguredAppleAndFailedWhisperKeepOriginalSetupErrorOnce() async throws {
+        let a = Attempts(.appleSpeech); a.installed = false; a.whisper.outputs = [.init(status: -1)]
+        try await finish(a)
+        XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertEqual(a.requests.count, 1)
+        XCTAssertEqual(a.rig.effects.filter { $0 == .hud(.error(AppleSpeechRefusal.needsPreparation.message)) }.count, 1)
+        XCTAssertNil(a.notice); XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+
+    @MainActor func testMissingPrimaryStillSkipsShortOrSilentAudio() async throws {
+        for samples in [Array(repeating: Float(0.2), count: 6399), Array(repeating: 0, count: 8000)] {
+            let a = Attempts(.appleSpeech); a.installed = false; a.samples = samples
+            try await finish(a)
+            XCTAssertTrue(a.requests.isEmpty); XCTAssertEqual(a.whisper.admissions, 0); XCTAssertTrue(a.rig.insertions.isEmpty)
+        }
+    }
+    @MainActor func testDiscardDuringFailedApplePassStopsBeforeWhisperAndDeletesAudio() async throws { try await discardDuringApple(.appleSpeech) }
+    @MainActor func testDiscardDuringAppleFallbackDeletesAudioAndWithholdsText() async throws { try await discardDuringApple(.whisper) }
+    @MainActor private func discardDuringApple(_ chosen: RecognitionEngine) async throws {
+        let a = Attempts(chosen); a.whisper.outputs = [.init(status: -1)]
+        a.apple.onAnalyze = { [rig = a.rig] in
+            await MainActor.run { rig.send(.discardPending(token: rig.accepted!.operation.id)) }
+            if chosen == .appleSpeech { throw AppleSpeechRefusal.native }
+        }
+        try await finish(a)
+        XCTAssertEqual(a.apple.calls, 1); XCTAssertEqual(a.requests.count, chosen == .appleSpeech ? 0 : 1)
+        XCTAssertEqual(a.rig.abortions.count, 1); XCTAssertTrue(a.recognized.isEmpty); XCTAssertTrue(a.rig.insertions.isEmpty)
+        XCTAssertTrue(RecordingStore(directory: recordings.directory).recordings().isEmpty)
+    }
+    @MainActor func testDiscardBetweenAttemptsNeverRunsSecondDecode() async throws {
+        let a = Attempts(.whisper); a.whisper.outputs = [.init(status: -1)]
+        a.between = { [rig = a.rig] in rig.send(.discardPending(token: rig.accepted!.operation.id)) }
+        try await finish(a)
+        XCTAssertEqual(a.rig.abortions.count, 1); XCTAssertEqual(a.apple.calls, 0); XCTAssertTrue(a.recognized.isEmpty)
+        XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertTrue(RecordingStore(directory: recordings.directory).recordings().isEmpty)
+    }
+    @MainActor func testRestartDuringFirstPassWithdrawsAndKeepsOneRecording() async throws { try await restartDuringApple(.appleSpeech) }
+    @MainActor func testRestartDuringSecondPassWithdrawsAndKeepsOneRecording() async throws { try await restartDuringApple(.whisper) }
+    @MainActor private func restartDuringApple(_ engine: RecognitionEngine) async throws {
+        let a = Attempts(engine); a.whisper.outputs = [.init(status: -1)]
+        a.apple.onAnalyze = { [owner = a.speech.owner] in await MainActor.run { XCTAssertTrue(owner.reserveRestart()) } }
+        try await finish(a)
+        XCTAssertTrue(a.rig.accepted?.operation.isWithdrawn == true); XCTAssertEqual(a.apple.calls, 1)
+        XCTAssertEqual(a.whisper.calls.count, engine == .whisper ? 1 : 0)
+        XCTAssertTrue(a.recognized.isEmpty); XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertTrue(history.entries.isEmpty)
+        XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+    @MainActor func testPasswordFocusBeforeFallbackPreventsAcquisitionAndDeletesAudio() async throws {
+        let a = Attempts(.appleSpeech)
+        a.apple.onAnalyze = { [rig = a.rig] in await MainActor.run { rig.secure = true }; throw AppleSpeechRefusal.native }
+        try await finish(a)
+        XCTAssertEqual(a.whisper.admissions, 0); XCTAssertTrue(a.requests.isEmpty); XCTAssertTrue(a.rig.insertions.isEmpty)
+        XCTAssertTrue(RecordingStore(directory: recordings.directory).recordings().isEmpty)
+    }
+    @MainActor func testPasswordFocusDuringFallbackDeletesAudioAndWithholdsTextAndNotice() async throws {
+        let a = Attempts(.whisper); a.whisper.outputs = [.init(status: -1)]
+        a.apple.onAnalyze = { [rig = a.rig] in await MainActor.run { rig.secure = true } }
+        try await finish(a)
+        XCTAssertEqual(a.apple.calls, 1); XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertTrue(history.entries.isEmpty)
+        XCTAssertNil(a.notice); XCTAssertTrue(RecordingStore(directory: recordings.directory).recordings().isEmpty)
+    }
+
     @MainActor func testRealDefaultFactoryRecoveryQueueAndFloorBeforeNativeAdmission() async throws {
         let probe = FoundationNativeProbe(), factory = probe.factory()
         bindQueue(load: { request in

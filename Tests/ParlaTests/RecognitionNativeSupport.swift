@@ -17,6 +17,7 @@ final class FoundationNativeProbe: @unchecked Sendable {
     var generation = RecognitionFileGeneration(bytes: 8, modified: 1)
     var runtime = RecognitionRuntime(nativeVersion: "fixture", buildScope: "fixture-build")
     var construct: (() -> Void)?, decode: (() -> Void)?
+    var observeAbort: (((() -> Bool)?) -> Void)?
     var admission: ((String, RecognitionAdmission) throws -> Void)?
     func factory() -> RecognitionFactory {
         RecognitionFactory(native: { path, compute in
@@ -42,6 +43,7 @@ final class FoundationNativeProbe: @unchecked Sendable {
             state.sampleCounts.append(samples.count)
             state.calls.append(.init(samples: state.retainSamples ? samples : [], prompt: initialPrompt, language: language, instance: instance))
             state.decode?()
+            state.observeAbort?(shouldAbort)
             return state.outputs.count > 1 ? state.outputs.removeFirst() : state.outputs[0]
         }
     }

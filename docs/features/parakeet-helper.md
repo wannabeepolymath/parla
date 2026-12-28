@@ -13,8 +13,12 @@ The real factory branch constructs ParakeetRecognition, the bounded parent drive
 and a fixed app-owned arm64/macOS14 executable helper. The helper independently
 compiles FluidAudio revision 503b4bd1bbf7220882de39fe8ae6716aae4132da with traits:[],
 without a root dependency/import. One acquired session admits one batch worker;
-there is no resident model or cross-acquisition/window reuse. Failed explicit
-selection never falls back to Apple/Whisper or rewrites saved settings.
+there is no resident model or cross-acquisition/window reuse. When Parakeet fails
+during an ordinary dictation, Parla makes one attempt with the saved Whisper model,
+after the helper has exited. It never tries Apple Speech or Cloud, never rewrites
+saved settings, and no other engine ever falls back to Parakeet. With Auto-detect
+or a language other than English, the saved Whisper model must be multilingual.
+See "When the chosen engine fails" in apple-speech-batch.md.
 
 The local native chain sets ModelHub.offlineMode and logger console-off/.fault
 before load/manager, then AsrModels.loadLocal(.v3,.int4,cpuAndNeuralEngine,

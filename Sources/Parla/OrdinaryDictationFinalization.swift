@@ -43,6 +43,9 @@ final class OrdinaryDictationFinalization {
         shadowCurrent: @MainActor () -> Bool = { false },
         analyze: ActivityShadow.Analyzer = { ActivityShadow.analyze($0, shouldAbort: $1) },
         prepare: (URL?, RecordingStore.CaptureDisposal?) async -> RecognitionHandle?,
+        fallback: () async -> RecognitionHandle? = { nil },
+        unavailable: () async -> Void = {},
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         recognized: (RecognitionHandle, String?) async -> Context?,
         clean: (Context) async -> (text: String, failure: String?),
         completed: (Context, String, String?) async -> Void,
@@ -76,7 +79,9 @@ final class OrdinaryDictationFinalization {
                 pendingShadow?.actual.separatePreview = separatePreview
             }
             return handle
-        }, observed: { handle, result in
+        }, fallback: {
+            await secure() ? nil : await fallback() // nothing more is recognized once a password field has focus
+        }, unavailable: unavailable, now: now, observed: { handle, result in
             guard eligible, !self.secureSeen, shadow?.isCurrent == true, self.pendingShadow != nil, self.pendingShadow?.reason != .invalidResult else { return }
             if let actual = DiagnosticActivityShadow.project(result, handle: handle,
                 originalCount: sampleCount, separatePreview: separatePreview) {

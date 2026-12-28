@@ -99,7 +99,12 @@ final class AppleOriginSession: AppleSpeechSession {
         await latch.wait()
         try emit(.init(text: text, start: .init(0, 16_000), end: .init(4_000, 16_000), finalization: .init(4_000, 16_000)))
     }
-    func analyze(_ input: AppleSpeechInput) async throws -> AppleSpeechTime? { while try input.next() != nil { }; return .init(input.frames, 16_000) }
+    var onAnalyze: () async throws -> Void = {}
+    func analyze(_ input: AppleSpeechInput) async throws -> AppleSpeechTime? {
+        try await onAnalyze()
+        while try input.next() != nil { }
+        return .init(input.frames, 16_000)
+    }
     func finalize(through: AppleSpeechTime) async throws {
         finalizing.signal(); await beforeFinalize(); latch.signal()
     }

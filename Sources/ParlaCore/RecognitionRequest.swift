@@ -68,6 +68,25 @@ public struct RecognitionRequest: Equatable, Sendable {
     public var whisperFallback: RecognitionRequest { RecognitionRequest(whisperFallbackFor: self) }
     /// Only ordinary dictation may upload; every other origin keeps the local engine in place of Cloud.
     public var onDevice: RecognitionRequest { selection.engine == .cloud ? whisperFallback : self }
+
+    /// The one other on-device engine an ordinary dictation may try. `settings` are the ones this request was built from.
+    /// Only Whisper or Apple Speech, and never `whisperFallback`: that keeps migrated settings on English.
+    func localFallback(settings: Settings) -> RecognitionRequest? {
+        var other = settings
+        other.language = language // clears the migrated-language exception, so the normal check applies
+        switch selection {
+        case .whisper:
+            guard language != nil else { return nil } // Apple Speech can't detect the language
+            other.recognitionEngine = .appleSpeech
+        case .appleSpeech(let locale):
+            other.recognitionEngine = .whisper
+            if language == nil { other.language = DictationLanguage.code(forLocale: locale) } // Auto really used this locale
+        case .parakeet: other.recognitionEngine = .whisper
+        case .cloud, .invalid: return nil
+        }
+        let request = RecognitionRequest(settings: other)
+        return request.selection.engine == .invalid ? nil : request
+    }
 }
 public protocol RecognitionClient: AnyObject {
     var capabilities: RecognitionCapabilities { get }

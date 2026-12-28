@@ -181,6 +181,15 @@ import XCTest
         XCTAssertNotNil(handle); handle = nil; XCTAssertEqual(fresh.ownership.count, 0)
     }
 
+    func testPhysicalCloudWithoutConsentStillRefusesBeforeCapture() throws {
+        let r = try G2aRig(); defer { r.cleanup() }
+        var saved = Settings(); saved.recognitionEngine = .cloud
+        XCTAssertEqual(ParakeetAudioEntry.physical(saved, destination: .init(), owner: r.owner), ParakeetInstallationRefusal.configuration.message)
+        saved.cloudTranscription.consentedHost = "api.groq.com"
+        XCTAssertNil(ParakeetAudioEntry.physical(saved, destination: .init(), owner: r.owner))
+        XCTAssertEqual(r.bottoms.count, 0)
+    }
+
     func testClosedHostAuthorityAndInvalidRequestAreFiniteAndNeverEnterOtherEngine() async throws {
         for host in [ParakeetHostEligibility.unknown, .unsupported, .supported] {
             let r = try G2aRig(); defer { r.cleanup() }; r.hostEligibility = host
