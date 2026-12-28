@@ -39,6 +39,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: linux
+          # whisper-rs-sys doesn't track changes to GGML_NATIVE for rebuilds.
+          key: ggml-native-off
 
       # Use the runner's stable Rust. Locked notify-rust 4.18 needs at least 1.89.
       - run: cargo fmt --check
@@ -47,7 +49,13 @@ jobs:
 
       # Build both binaries together. parlad owns the metadata for the one .deb.
       - run: cargo install cargo-deb --locked --version 3.8.0
-      - run: cargo build --workspace --release --locked
+      - run: |
+          cargo build --workspace --release --locked
+          shopt -s globstar
+          grep -Fx 'GGML_NATIVE:BOOL=OFF' target/release/build/whisper-rs-sys*/**/out/build/CMakeCache.txt
+        env:
+          # Avoid -march=native. On x86-64 ggml still requires SSE4.2, AVX, AVX2, BMI2, FMA and F16C.
+          GGML_NATIVE: "OFF"
       - run: cargo deb -p parlad --locked --no-build
       - uses: actions/upload-artifact@v4
         with:

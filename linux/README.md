@@ -29,6 +29,8 @@ anyone has run here, so expect to translate it into your distro's package names.
 
     cd linux && cargo build --release
 
+By default, a source build tunes whisper.cpp for the CPU of the machine that builds it.
+
 Binaries land in `linux/target/release/{parlad,parlactl}`. Put both somewhere on
 your PATH — your compositor spawns `parlactl` by name, and it inherits the PATH
 the compositor itself was started with (a display manager's PATH is often
