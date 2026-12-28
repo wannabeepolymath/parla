@@ -969,8 +969,8 @@ public final class DictationSession {
     private func cleanReady(_ s: Session, _ landed: Landed, text: String, failure: String?,
                             focus: Inserter.FocusTarget, metrics: PipelineMetrics?) -> [Effect] {
         let contextRevoked = s.surroundingTextRun.insertionOnly && (try? s.surroundingTextRun.check()) == nil
-        let text = contextRevoked ? LocalVocabulary.finalize(landed.raw, settings: s.effectiveSettings) : text
-        let failure = contextRevoked ? "cleanup failed" : failure
+        var text = contextRevoked ? LocalVocabulary.finalize(landed.raw, settings: s.effectiveSettings) : text
+        var failure = contextRevoked ? "cleanup failed" : failure
         if contextRevoked { s.surroundingTextRun.discardAcceptedOutput() } // Only the proven raw fallback remains.
         if s.gen != gen { s.operation.diagnostics?.update { $0.staleCompletion = true } }
         if s.delivery == .resultOnly {
@@ -997,6 +997,21 @@ public final class DictationSession {
         }
         if s.effectiveSettings.outputMode == .selectedPreset {
             return dictatedPresetReady(s, landed, text: text, failure: failure, focus: focus, metrics: metrics)
+        }
+        if failure == nil, s.mode == .dictation, s.willPolish, text != landed.raw {
+            // Pipeline has already applied user rules. Compare against the same
+            // local output we would deliver on failure, including locked snippets.
+            let settings = s.effectiveSettings
+            let local = settings.replacements.isEmpty && settings.snippets.isEmpty
+                ? landed.raw : LocalVocabulary.finalize(landed.raw, settings: settings)
+            let localOutputs = Array(settings.snippets.values) + settings.replacements.map(\.replacement)
+            if let reason = cleanupMeaningFailure(source: local, cleaned: text, language: s.recognition.language,
+                                                  localOutputs: localOutputs) {
+                text = local
+                failure = reason
+                s.surroundingTextRun.discardAcceptedOutput()
+                s.operation.diagnostics?.update { $0.providerOutcome = .invalidResult }
+            }
         }
         let historyEnabled = s.settings.historyEnabled
         // On provider failure Pipeline returns raw plus any explicitly configured
@@ -1060,7 +1075,7 @@ public final class DictationSession {
         } else if landed.landing == .field {
             if let plan {
                 fx.append(.replaceTailIfOurs(expect: landed.insertText, erase: plan.eraseTail.count,
-                                             append: plan.replacement, verifiedHUD: .done,
+                                             append: plan.replacement, verifiedHUD: failureHUD ?? .done,
                                              unverifiedHUD: unverifiedHUD))
             } else {
                 // Polish was a no-op: cleanup failed, or the LLM agreed raw was fine.

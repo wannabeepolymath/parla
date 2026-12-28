@@ -418,9 +418,7 @@ extension AppDelegate {
             guard generation == session.gen else { return }
             showDictationHUD(historySink.undeliveredFeedback, copyText: text)
         case let .hud(state):
-            if case .rawFallback(let reason) = state {
-                cleanupFailures = (reason, cleanupFailures?.reason == reason ? cleanupFailures!.count + 1 : 1)
-            } else if state == .done { cleanupFailures = nil }
+            state.updateCleanupFailures(&cleanupFailures)
             if let failure = insertionFailure, state == .done || {
                 if case .rawFallback = state { return true }; return false
             }() {
