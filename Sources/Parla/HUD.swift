@@ -553,21 +553,20 @@ final class HUD: @unchecked Sendable {
             label.stringValue = "✓ Cleaned up in history"
             panel.orderFrontRegardless()
             scheduleHide()
-        case .rawFallback(let reason):
-            showSphere(false)
-            label.stringValue = "⚠️ Pasted raw text: \(reason)"
-            panel.orderFrontRegardless()
-            scheduleHide()
         case .cancelled:
             showSphere(false)
             label.stringValue = "✕ Cancelled"
             panel.orderFrontRegardless()
             scheduleHide()
-        case .error(let msg):
+        case .rawFallback(let msg), .error(let msg):
             showSphere(false)
-            label.stringValue = "⚠️ \(msg)"
+            if case .rawFallback = state {
+                label.stringValue = "⚠️ Pasted raw text: \(msg)"
+            } else {
+                label.stringValue = "⚠️ \(msg)"
+            }
             if state == .discardedNoField || label.intrinsicContentSize.width > label.frame.width {
-                // Keep “text discarded”, or the end of any error too long for the pill, visible.
+                // Keep the reason visible even when the regular pill would truncate it.
                 showActionPanel(width: min(ceil(label.intrinsicContentSize.width) + 32, 420), height: Self.activePillFrame.height)
             } else { panel.orderFrontRegardless() }
             scheduleHide()

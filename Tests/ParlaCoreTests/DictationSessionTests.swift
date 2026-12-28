@@ -76,11 +76,12 @@ final class DictationSessionTests: XCTestCase {
 
     // MARK: - Happy path
 
-    func pending(_ s: Session, focus: Inserter.FocusTarget = .unknown, singleLine: Bool = false) -> Landed {
+    func pending(_ s: Session, focus: Inserter.FocusTarget = .unknown, singleLine: Bool = false,
+                 raw: String = "hi Sam thanks best Alex") -> Landed {
         let probe = LandingProbe(focus: focus, bundleID: "com.google.Chrome", appName: "Chrome",
                                  deferInsertionUntilClean: true,
                                  browserURL: "https://mail.google.com/mail/u/0/", singleLine: singleLine)
-        let fx = m.handle(.transcribed(s, raw: "hi Sam thanks best Alex", probe: probe))
+        let fx = m.handle(.transcribed(s, raw: raw, probe: probe))
         XCTAssertFalse(fx.contains { if case .insertText = $0 { return true }; return false })
         guard case .polish(_, let landed)? = fx.first(where: {
             if case .polish = $0 { return true }; return false
@@ -108,6 +109,88 @@ final class DictationSessionTests: XCTestCase {
         let fx = m.handle(.cleanReady(s, landed, text: landed.raw, failure: "cleanup timed out", focus: .editable))
         XCTAssertTrue(fx.contains(.insertText(landed.raw, original: original(s, landed.raw))))
         XCTAssertTrue(fx.contains(.hud(.rawFallback("cleanup timed out"))))
+    }
+
+    func testChangedNumberKeepsTranscriptOnceAndRecordsFailedCleanup() {
+        let s = startDictation()
+        let landed = pending(s, raw: "send fifteen")
+        let fx = m.handle(.cleanReady(s, landed, text: "Send 50.", failure: nil, focus: .editable))
+        XCTAssertEqual(fx.filter { if case .insertText = $0 { return true }; return false },
+                       [.insertText(landed.raw, original: original(s, landed.raw))])
+        XCTAssertEqual(fx.filter { if case .hud = $0 { return true }; return false },
+                       [.hud(.rawFallback("cleanup changed a number"))])
+        XCTAssertTrue(fx.contains(.appendHistory(raw: landed.raw, cleaned: nil, appName: "Chrome")))
+        XCTAssertTrue(fx.contains(.finalResult(s, .text(landed.raw, .localFallback))))
+    }
+
+    func testLostNegationDoesNotReplaceAlreadyTypedText() throws {
+        let s = startDictation()
+        let fx = m.handle(.transcribed(s, raw: "don't push", probe: probe()))
+        let landed = try XCTUnwrap(fx.compactMap { if case .polish(_, let l) = $0 { return l }; return nil }.first)
+        XCTAssertEqual(landed.landing, .field)
+        let swap = m.handle(.cleanReady(s, landed, text: "Push.", failure: nil, focus: .editable))
+        XCTAssertFalse(swap.contains { if case .replaceTailIfOurs = $0 { return true }; return false })
+        XCTAssertTrue(swap.contains(.hud(.rawFallback("cleanup changed a negation"))))
+        XCTAssertTrue(swap.contains(.appendHistory(raw: landed.raw, cleaned: nil, appName: "TextEdit")))
+    }
+
+    func testSpokenCorrectionStillDeliversCleanup() {
+        let s = startDictation()
+        let landed = pending(s, raw: "send five no wait ten")
+        let fx = m.handle(.cleanReady(s, landed, text: "Send 10.", failure: nil, focus: .editable))
+        XCTAssertTrue(fx.contains(.insertText("Send 10.", original: original(s, landed.raw))))
+        XCTAssertTrue(fx.contains(.hud(.done)))
+        XCTAssertTrue(fx.contains(.appendHistory(raw: landed.raw, cleaned: "Send 10.", appName: "Chrome")))
+    }
+
+    func testNonEnglishCleanupSkipsEnglishWordsButStillChecksDigits() {
+        var config = settings()
+        config.language = "de"
+        let s = startDictation(config)
+        let landed = pending(s, raw: "das ist nicht der Fall 15")
+        let fx = m.handle(.cleanReady(s, landed, text: "Das ist nicht der Fall 50.", failure: nil, focus: .editable))
+        XCTAssertTrue(fx.contains(.insertText(landed.raw, original: original(s, landed.raw))))
+        XCTAssertTrue(fx.contains(.hud(.rawFallback("cleanup changed a number"))))
+
+        let next = startDictation(config)
+        let quote = pending(next, raw: "das heißt don't push")
+        let translated = m.handle(.cleanReady(next, quote, text: "Das heißt nicht drücken.", failure: nil, focus: .editable))
+        XCTAssertTrue(translated.contains(.insertText("Das heißt nicht drücken.", original: original(next, quote.raw))))
+        XCTAssertTrue(translated.contains(.hud(.done)))
+    }
+
+    func testMeaningFallbackPreservesLocalRulesAndHistory() {
+        var config = settings()
+        config.replacements = [.init(source: "team", replacement: "Team 7")]
+        let s = startDictation(config)
+        let landed = pending(s, raw: "call team")
+        let fx = m.handle(.cleanReady(s, landed, text: "Don't call Team 7.", failure: nil, focus: .editable))
+        XCTAssertTrue(fx.contains(.insertText("call Team 7", original: original(s, landed.raw))))
+        XCTAssertTrue(fx.contains(.hud(.rawFallback("cleanup changed a negation"))))
+        XCTAssertTrue(fx.contains(.appendHistory(raw: landed.raw, cleaned: "call Team 7", appName: "Chrome")))
+    }
+
+    func testLockedSnippetCanAddNumbersAndNegation() {
+        var config = settings()
+        config.snippets = ["warning": "Don't enter after 5."]
+        let s = startDictation(config)
+        let landed = pending(s, raw: "warning")
+        let fx = m.handle(.cleanReady(s, landed, text: "Don't enter after 5.", failure: nil, focus: .editable))
+        XCTAssertTrue(fx.contains(.insertText("Don't enter after 5.", original: original(s, landed.raw))))
+        XCTAssertTrue(fx.contains(.hud(.done)))
+    }
+
+    func testDictatedPresetCanChangeNumbersAndNegation() {
+        var config = settings()
+        let preset = TransformPreset(name: "Rewrite", instruction: "Give a counterexample")
+        config.outputMode = .selectedPreset
+        config.transformPresets = [preset]
+        config.selectedPresetID = preset.id
+        let s = startDictation(config)
+        let landed = pending(s, raw: "send five")
+        let fx = m.handle(.cleanReady(s, landed, text: "Don't send 10.", failure: nil, focus: .editable))
+        XCTAssertTrue(fx.contains(.insertText("Don't send 10.", historyEnabled: true)))
+        XCTAssertTrue(fx.contains(.hud(.done)))
     }
 
     func testDeferredTargetChangeParksInHistoryWithoutTyping() {
