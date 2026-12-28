@@ -1,11 +1,11 @@
 # Parla for Linux (wlroots)
 
 Push-to-talk dictation for sway, Hyprland and river. Hold a key, speak, release —
-your speech is transcribed on-device with whisper.cpp, cleaned up by an LLM, and
-placed on your clipboard.
+Parla transcribes your speech on-device with whisper.cpp, optionally cleans it
+up with an LLM, and copies the result for you to paste.
 
-**Milestone 1**: the result lands on the clipboard, and you paste it. Typing
-straight into the focused window arrives in M2.
+**Milestone 1** also supports optional typing into the focused window with
+`wtype` and clipboard fallback.
 
 ## Install
 
@@ -116,6 +116,33 @@ Known limit of `"auto"`: whisper.cpp 1.8.3's own detection scans its global
 language list, so on an older 51865-vocabulary multilingual model it also
 considers one token that is not a language.
 
+## Output
+
+Set `output` at the top of `~/.config/parla/config.toml`, before any section
+headers. Restart `parlad` after making changes.
+
+- `output = "clipboard"` (default) preserves paragraph breaks. Paste the text
+  yourself. Copying replaces the previous clipboard contents.
+- `output = "type"` uses `wtype` on the daemon's PATH and your
+  compositor's Wayland virtual keyboard protocol. Keep the target field
+  focused until typing finishes. Parla replaces line breaks with spaces so
+  Enter won't send a message or submit a form mid-dictation.
+  Speed depends on the compositor and tops out around 250 characters per
+  second with `wtype` 0.4. A long dictation can take several seconds to appear.
+
+Typing is opt-in because text can arrive late, incomplete or with repeated
+characters even when `wtype` reports success. In a headless sway VM, the
+unmodified `wtype -` command dropped the first character in 3 of 50 terminal
+runs. Parla waits 20 ms before typing. Under heavy load, one of 100 runs with
+that delay delivered the end of a sentence late and another added 16 spaces.
+Even with a 100 ms delay, one sentence hadn't appeared 150 ms after `wtype`
+exited. Copying avoids these keystroke errors.
+
+If `wtype` is missing, fails or times out, Parla copies the entire dictation
+with its original line breaks and tells you why. Check for any text already
+typed before pasting. GNOME and KDE lack the required typing protocol and
+fall back to the clipboard today.
+
 ## Hotkey
 
     parlactl setup
@@ -146,18 +173,18 @@ of printing a snippet that would silently do nothing.
     parlad
 
 It logs to stderr and must run inside your Wayland session — it needs
-`WAYLAND_DISPLAY` to reach the clipboard. A notification daemon (mako, dunst, …)
-is optional: without one you lose the "copied" and "nothing heard" toasts, but
-dictation still works and the failure is logged rather than fatal. Then hold
-your hotkey, speak, release, and paste.
+`WAYLAND_DISPLAY` for typing and clipboard access. A notification daemon
+(mako, dunst, …) shows whether Parla typed or copied your words. Without one,
+dictation still works, but you won't see the fallback warning. Focus a text
+field, hold your hotkey, speak and release. Paste if Parla copied the result.
 
 Dictations are transcribed one at a time, in the order you released the key,
-so the clipboard always ends with the newest one. `parlactl cancel` while
+so one finishes typing or copying before the next starts. `parlactl cancel` while
 recording discards only that recording. `parlactl cancel` with nothing
-recording revokes every dictation still being transcribed: none of them
-reaches the clipboard, each shows "Cancelled — nothing copied", and the reply
+recording revokes every dictation still being transcribed. None of them
+is typed or copied, each shows "Cancelled — nothing copied", and the reply
 is `cancelled` (or `ignored` when nothing was pending, or the only one is
-already being copied). So a dictation still
+already being typed or copied). So a dictation still
 in progress after a cancelled recording needs a second cancel.
 
 `parlactl status` reports what the daemon is doing; `parlactl start` and
@@ -204,10 +231,10 @@ with the default 30 s, about 58 MB at 300 s. Each recording is resampled to
 
 ## Known limitations in M1
 
-- Output goes to the clipboard, not the focused window. You paste it yourself,
-  and it overwrites whatever was on the clipboard before.
-- No password-field protection. Parla cannot tell what is focused, so nothing
-  stops you dictating into a password prompt — don't dictate secrets.
+- Holding a modifier while Parla types can trigger shortcuts. With the default
+  hold-to-talk binding, Right Ctrl is already up when typing starts.
+- No password-field protection. Parla cannot tell if the focused field is a
+  password prompt and can type into it. Don't dictate secrets.
 - The microphone is opened once, at startup, with its default format. A device
   that changes rate or is unplugged afterwards is not followed; restart
   `parlad`.
