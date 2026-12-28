@@ -7,6 +7,8 @@ import ParlaCore
 //   parla-eval --asr-only       whisper leg only (no API key needed)
 //   parla-eval --cleanup-only   cleanup leg only (no whisper model needed)
 //   parla-eval --apple-intelligence   require on-device cleanup for this run
+//   parla-eval collect --from YYYY-MM-DD --to YYYY-MM-DD [--out DIR]
+//                               export private drafts for human review, offline
 //   parla-eval --model <id>     use <id> as the cleanup model for THIS run;
 //                               settings.json is never written
 //   parla-eval --out <path>     read/write fixtures at <path> instead of
@@ -135,6 +137,19 @@ func takeOption(_ name: String) -> String? {
     let value = args[i + 1]
     args.removeSubrange(i...(i + 1))
     return value
+}
+
+if args.first == "collect" {
+    args.removeFirst()
+    let from = takeOption("--from"), to = takeOption("--to"), out = takeOption("--out")
+    guard args.isEmpty, let from, let to else {
+        die("usage: parla-eval collect --from YYYY-MM-DD --to YYYY-MM-DD [--out DIR]", 2)
+    }
+    do {
+        print(try EvalCollection.collect(from: from, to: to, out: out.map { URL(fileURLWithPath: $0, isDirectory: true) }))
+        exit(0)
+    } catch let error as EvalCollection.Failure { die(error.rawValue, 2) }
+    catch { die("Could not export drafts. Check History, recordings and the output folder.", 3) }
 }
 
 let modelOverride = takeOption("--model")

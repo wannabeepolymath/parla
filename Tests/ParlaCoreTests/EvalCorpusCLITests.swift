@@ -41,6 +41,17 @@ final class EvalCorpusCLITests: XCTestCase {
         }
     }
 
+    func testCollectRejectsMissingAndMixedArgumentsOffline() throws {
+        let fixture = try EvalCorpusFixture()
+        for args in [["collect", "--from", "PRIVATE-CANARY"],
+                     ["collect", "--from", "2026-02-28", "--to", "2026-02-28", "--model", "PRIVATE-CANARY"]] {
+            let (status, message) = try probe(args, fixture: fixture)
+            XCTAssertEqual(status, 2)
+            XCTAssertTrue(message.contains("usage: parla-eval collect"))
+            XCTAssertFalse(message.contains("PRIVATE-CANARY"))
+        }
+    }
+
     func testProductionManifestSavedRunAndFailureExitZero() throws {
         let f = try EvalCorpusFixture()
         // Actual clock is used by CLI, so the test snapshot must already be effective.
