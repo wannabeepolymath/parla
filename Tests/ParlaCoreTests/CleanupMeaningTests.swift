@@ -35,7 +35,8 @@ final class CleanupMeaningTests: XCTestCase {
             ("Don't forget, actually scratch that, remember to call Sam", "Remember to call Sam.", "en"),
             ("5 people", "5.00 people", "en"), ("१२", "12", "hi"), ("١٢", "12", "ar"),
             ("cinco personas", "5 personas", "es"), ("twenty five people", "25 people", nil),
-            ("1.000,50", "1.000,5", "de")
+            ("1.000,50", "1.000,5", "de"),
+            ("We raised 5k", "We raised $5,000.", "en"), ("Nah I'm good", "No, I'm good.", "en")
         ]
         for (raw, cleaned, language) in rows {
             XCTAssertNil(cleanupMeaningFailure(source: raw, cleaned: cleaned, language: language), raw)

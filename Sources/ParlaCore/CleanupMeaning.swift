@@ -41,12 +41,14 @@ func cleanupMeaningFailure(source: String, cleaned: String, language: String?, l
         let body = cleaned.replacingOccurrences(of: #"(?m)^\p{Nd}+(?:[.,]\p{Nd}+)*[.)] "#, with: "", options: .regularExpression)
         let allowed = Set(localOutputs.flatMap(values))
         let after = values(body).filter { !allowed.contains($0) }
+        // "5k" may become "5,000": a scale suffix makes the comparison ambiguous too.
         if before.count == after.count, before.sorted() != after.sorted(),
+           source.range(of: #"\p{Nd}[kKmMbB]\b"#, options: .regularExpression) == nil,
            language != "en" || !contains(source, numberWords) { return changedNumber }
     }
     guard language == "en" else { return nil }
     let strong = #"not|\p{L}*n['’‘]t|dont|cant|wont|isnt|arent|wasnt|werent|doesnt|didnt|wouldnt|shouldnt|couldnt|havent|hasnt|hadnt|never|cannot"#
-    let broad = strong + "|no|none|nothing|nobody|nowhere|neither|nor|without"
+    let broad = strong + "|no|nah|nope|none|nothing|nobody|nowhere|neither|nor|without"
     if contains(cleaned, broad) { return contains(source, broad) ? nil : changedNegation }
     let correction = #"actually|sorry|scratch\W+that|i\W+mean|wait|rather|instead|correction"#
     return contains(source, strong) && !contains(source, correction) ? changedNegation : nil
