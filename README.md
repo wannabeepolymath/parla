@@ -35,10 +35,10 @@ scripts/make-app.sh                # swift build -c release + bundle Parla.app
 open Parla.app
 ```
 
-That's the whole install. The first launch opens a three-step setup — grant
-Microphone and Accessibility, pick and download a speech model, then take one
-test dictation that types into Parla's own window and nowhere else — so neither
-a model nor an API key has to be in place before you start.
+Setup has four steps. Grant Microphone and Accessibility permissions, download
+a speech model, choose whether to use Apple Intelligence for cleanup on supported
+Macs, then try the shortcut. Practice shows your words only in Parla’s window
+and skips online cleanup. You don’t need an API key to get started.
 
 Transcription runs on a vendored whisper.cpp v1.9.1 xcframework with Metal GPU
 active by default; `make-app.sh` bundles `whisper.framework` into
@@ -50,8 +50,8 @@ not a signature, so macOS keeps separate grants for each: switching between them
 means granting again, and only one can run at a time.
 
 Cleanup is optional and off until you configure it — until then Parla inserts
-the raw transcript. Set it up in the Hub's **AI Cleanup** page, or from the
-terminal:
+the raw transcript. You can set up online cleanup in the Hub’s **AI Cleanup**
+page or from the terminal.
 
 ```sh
 export ANTHROPIC_API_KEY=sk-ant-…    # or any OpenAI-compatible provider

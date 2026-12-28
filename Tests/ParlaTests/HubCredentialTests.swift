@@ -39,6 +39,80 @@ final class HubCredentialTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
         try recordWave4BFixture(root, "removed")
     }
+    @MainActor func testSetupOffersLocalCleanupOnlyWithConsentAndAvailability() throws {
+        let before = hub.settings
+        var reason: LocalCleanupReason? = .ineligible
+        hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in reason })
+        hub.recheckLocalCleanup()
+        XCTAssertEqual(hub.setupCleanup, .unavailable)
+        hub.finishCleanupStep(useAppleIntelligence: true)
+        XCTAssertEqual(hub.settings, before)
+
+        reason = nil
+        hub.recheckLocalCleanup()
+        XCTAssertEqual(hub.setupCleanup, .offer)
+        hub.finishCleanupStep(useAppleIntelligence: false)
+        XCTAssertEqual(hub.settings, before)
+        XCTAssertNil(hub.tryoutCleanup())
+        reason = .disabled // availability changed before the click
+        hub.finishCleanupStep(useAppleIntelligence: true)
+        XCTAssertEqual(hub.settings, before)
+
+        reason = nil
+        hub.recheckLocalCleanup()
+        hub.finishCleanupStep(useAppleIntelligence: true)
+        var expected = before
+        expected.cleanup.provider = "apple-intelligence"
+        XCTAssertEqual(store.load(), expected)
+        XCTAssertEqual(hub.setupCleanup, .on)
+        hub.finishCleanupStep(useAppleIntelligence: false)
+        XCTAssertEqual(hub.settings, expected)
+        reason = .notReady
+        hub.recheckLocalCleanup()
+        XCTAssertEqual(hub.setupCleanup, .unavailable)
+    }
+
+    func testSetupKeepsConfiguredCleanupAndPracticeSkipsOnlineProviders() {
+        backend.values[.anthropic] = "stored"
+        hub.refreshCredentialStatus()
+        hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in nil })
+        hub.recheckLocalCleanup()
+        let before = hub.settings
+        XCTAssertEqual(hub.setupCleanup, .on)
+        hub.finishCleanupStep(useAppleIntelligence: true)
+        XCTAssertEqual(hub.settings, before)
+        XCTAssertNil(hub.tryoutCleanup())
+        backend.readState = .denied
+        hub.refreshCredentialStatus()
+        XCTAssertNotEqual(hub.setupCleanup, .on)
+        hub.settings.outputMode = .raw
+        XCTAssertEqual(hub.setupCleanup, .customOutput)
+        XCTAssertNil(hub.tryoutCleanup())
+    }
+
+    @MainActor func testPracticeReplaysLastStepAndOnlyShowsChangesTwice() async throws {
+        XCTAssertEqual(OnboardingView.initialStep(replay: false), 0)
+        XCTAssertEqual(OnboardingView.initialStep(replay: true), 3)
+        let raw = "Please um send the proposal before the meeting tomorrow."
+        let written = "Please send the proposal before the meeting tomorrow."
+        hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in nil }, language: { _ in ["en": 1] },
+            generate: { _, attempted in try attempted(); return written })
+        hub.settings.cleanup.provider = "apple-intelligence"
+        let pipeline = try XCTUnwrap(hub.tryoutCleanup())
+        let output = await pipeline.clean(transcript: raw)
+        XCTAssertNil(output.failure)
+        var texts: [String] = []
+        let done = TryoutCompletion { raw, cleaned in texts = [raw, cleaned].compactMap { $0 } }
+        done(raw, cleaned: output.text)
+        XCTAssertEqual(texts, [raw, written])
+        done(written, cleaned: written)
+        XCTAssertEqual(texts, [written])
+        done(raw)
+        XCTAssertEqual(texts, [raw])
+        XCTAssertTrue(hub.history.entries.isEmpty)
+        XCTAssertTrue(http.requests.isEmpty)
+    }
+
     func testRefreshNeverHydratesAndBlankSaveDoesNotMutate() {
         backend.values[.anthropic] = "stored-secret"
         hub.refresh(); XCTAssertEqual(hub.credentialDraft, ""); XCTAssertTrue(hub.credentialStatus.contains("stored"))
