@@ -270,9 +270,7 @@ final class HubModel: ObservableObject {
     var onShortcutEnd: (CaptureAdmission.Lease) -> Void = { _ in }
     var onTryoutCancel: () -> Void = {}
     var onTryoutStart: () -> String? = { "Not available" }
-    // @escaping: the completion outlives the call — transcription finishes well
-    // after tryoutStop returns.
-    var onTryoutStop: (@escaping (String) -> Void) -> Void = { $0("") }
+    var onTryoutStop: (TryoutCompletion) -> Void = { $0("") }
     /// Shortcuts › Practise Shortcut reopens onboarding's try-out step.
     @Published var practiceRequested = false
     /// Set by the try-out step while it is shown; AppDelegate also needs the
@@ -508,6 +506,37 @@ final class HubModel: ObservableObject {
     func recheckLocalCleanup() {
         localCleanupStatus = localCleanupRuntime.recheck(LocalCleanupConfiguration(settings: settings))
     }
+    enum SetupCleanup { case offer, on, unavailable, customOutput }
+
+    var setupCleanup: SetupCleanup {
+        guard settings.outputMode == .cleanup, settings.cleanupEnabled else { return .customOutput }
+        if settings.usesAppleIntelligence { return localCleanupStatus == nil && saveError == nil ? .on : .unavailable }
+        // The Hub's noninteractive read can fail even when Keychain lists a saved key.
+        if credentialIssue == nil, !credentialStatus.isEmpty,
+           ![CredentialStatus.denied, .canceled, .error].contains(where: { $0.message == credentialStatus }) {
+            return .on
+        }
+        return localCleanupStatus == nil ? .offer : .unavailable
+    }
+
+    func finishCleanupStep(useAppleIntelligence: Bool) {
+        guard useAppleIntelligence, setupCleanup == .offer else { return }
+        recheckLocalCleanup()
+        guard localCleanupStatus == nil else { return }
+        settings.cleanup.provider = "apple-intelligence"
+        flushPendingSave()
+    }
+
+    /// Practice never sends the transcript to a service or records usage.
+    func tryoutCleanup() -> Pipeline? {
+        guard settings.usesAppleIntelligence, settings.outputMode == .cleanup, settings.cleanupEnabled,
+              loadError == nil, saveError == nil else { return nil }
+        return Pipeline(outputSettings: settings, bundleID: nil, failureLogging: .contentFree) { [localCleanupRuntime] saved in
+            try makeCleanupClient(settings: saved, env: [:], credentials: CredentialStore.shared,
+                                  localRuntime: localCleanupRuntime, usage: { _, _, _ in })
+        }
+    }
+
     @Published var credentialDraft = ""
     @Published var credentialStatus = ""
     @Published var credentialIssue: String?

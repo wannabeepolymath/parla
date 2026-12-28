@@ -2,7 +2,7 @@ import AppKit
 import ParlaCore
 import SwiftUI
 
-/// First run: permissions, a model, and one dictation that goes nowhere but
+/// First run: permissions, a model, cleanup, and one dictation that goes nowhere but
 /// Parla's own window. Shown in place of the Hub's normal UI while
 /// `Settings.onboardingCompleted` is false — before this, a fresh user got a ⚠️
 /// in the menu bar and had to go find the menu to learn why.
@@ -14,18 +14,22 @@ struct OnboardingView: View {
     @State private var recording = false
     @State private var transcribing = false
     @State private var transcript: String?
+    @State private var cleaned: String?
     @State private var tryoutError: String?
     // Same 2 s poll the General page uses: permissions are granted in another
     // process and there is no notification for it.
     private let tick = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
-    private static let titles = ["Give Parla permission", "Download a speech model", "Try it out"]
+    private static let titles = ["Give Parla permission", "Download a speech model", "Clean up what you say", "Try it out"]
+    static let tryoutStep = titles.count - 1
+    static func initialStep(replay: Bool) -> Int { replay ? tryoutStep : 0 }
     private static let subtitles = [
         // The mic is opened per dictation by default (warm mic is opt-in).
         "Parla listens while you dictate and types what you say into the app you’re using.",
         // Local is the default here; the Cloud engine can be chosen later in General.
         "Speech recognition runs on this Mac, and your audio stays here unless you later choose the Cloud engine. Online cleanup, if you use it, gets text only.",
-        "" // step 3 names the configured key, see subtitle
+        "Cleanup removes filler words and false starts and fixes punctuation.",
+        "Try the shortcut here. What you say shows up only in this window."
     ]
     /// One centered column for header, steps and footer controls.
     private static let column: CGFloat = 600
@@ -33,14 +37,12 @@ struct OnboardingView: View {
     init(model: HubModel) {
         self.model = model
         // Practise Shortcut in the Hub replays the try-out step on its own.
-        _step = State(initialValue: model.practiceRequested ? 2 : 0)
+        _step = State(initialValue: Self.initialStep(replay: model.practiceRequested))
     }
     private var replay: Bool { model.practiceRequested }
 
     private var key: String { keycapText(model.shortcutDisplay(model.settings.hotkeys.pushToTalk)) }
-    private var subtitle: String {
-        step == 2 ? "Try the shortcut here. What you say shows up only in this window." : Self.subtitles[step]
-    }
+    private var offersCleanup: Bool { step == 2 && model.setupCleanup == .offer }
 
     /// The primary button's gate. Skip is always there, so nobody is trapped.
     private var ready: Bool {
@@ -48,6 +50,7 @@ struct OnboardingView: View {
         case 0: return model.micGranted && model.axGranted
         // A running download keeps going after this step, so it doesn't block Continue.
         case 1: return model.modelInstalled || model.downloadProgress != nil
+        case 2: return true
         default: return transcript != nil || replay
         }
     }
@@ -72,8 +75,8 @@ struct OnboardingView: View {
         .background(Theme.bg)
         .tint(Theme.accent)
         .onReceive(tick) { _ in model.refreshPermissions(); model.refreshWitty() }
-        .onAppear { model.practiceArmed = step == 2 }
-        .onChange(of: step) { model.practiceArmed = $0 == 2 }
+        .onAppear { model.practiceArmed = step == Self.tryoutStep }
+        .onChange(of: step) { model.practiceArmed = $0 == Self.tryoutStep }
         .onDisappear { model.practiceArmed = false; endTryout() }
         .onReceive(model.practiceEdges, perform: practice)
         // onDisappear cannot cover a window close: HubWindowController keeps the
@@ -120,11 +123,18 @@ struct OnboardingView: View {
             Text(step == 0 && ready ? "Permissions granted" : Self.titles[step])
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(Theme.text)
-            Text(subtitle)
+            Text(Self.subtitles[step])
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var primaryTitle: String {
+        if replay { return "Done" }
+        if step == Self.tryoutStep { return "Start Using Parla" }
+        if step == 1 && !model.modelInstalled && model.downloadProgress != nil { return "Continue While Downloading" }
+        return "Continue"
     }
 
     private var footer: some View {
@@ -144,18 +154,22 @@ struct OnboardingView: View {
             .foregroundStyle(Theme.muted)
             .padding(.leading, step == 0 ? -3 : 0) // the menu's own inset; align its text to the column
             Spacer()
-            if !ready {
-                Button("Skip") { advance() }
+            if !ready || offersCleanup {
+                Button(offersCleanup ? "Not now" : "Skip") { advance() }
                     .buttonStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.muted)
                     .padding(.trailing, 8)
             }
-            Button(replay ? "Done" : step == Self.titles.count - 1 ? "Start Using Parla"
-                   : step == 1 && !model.modelInstalled && model.downloadProgress != nil ? "Continue While Downloading" : "Continue") { advance() }
-                .buttonStyle(HubButtonStyle(kind: .primary))
-                .keyboardShortcut(.defaultAction)
-                .disabled(!ready)
+            if offersCleanup {
+                Button("Use Apple Intelligence") { advance(useAppleIntelligence: true) }
+                    .buttonStyle(HubButtonStyle(kind: .primary))
+            } else {
+                Button(primaryTitle) { advance() }
+                    .buttonStyle(HubButtonStyle(kind: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!ready)
+            }
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: Self.column + 64)
@@ -169,6 +183,7 @@ struct OnboardingView: View {
         switch step {
         case 0: permissions
         case 1: modelStep
+        case 2: cleanupStep
         default: tryout
         }
     }
@@ -276,7 +291,28 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: - 3. Sandboxed tryout
+    // MARK: - 3. Cleanup
+
+    private var cleanupStep: some View {
+        HubSection(nil) {
+            switch model.setupCleanup {
+            case .offer:
+                HubRow("Apple Intelligence", detail: "Runs on this Mac. No API key needed.")
+                HubDivider()
+                HubNote("Apple Intelligence uses Dictation language from General or the active profile.").hubInset()
+            case .on:
+                HubRow("Cleanup is on", detail: model.settings.usesAppleIntelligence
+                       ? "Apple Intelligence runs on this Mac." : "The practice step skips online cleanup so your words stay here.")
+            case .unavailable:
+                HubRow("Parla will type your words as you said them.", detail: "You can add online cleanup later in AI Cleanup.")
+            case .customOutput:
+                HubRow("Parla will keep your current dictation output.", detail: "You can change it later in AI Cleanup.")
+            }
+        }
+        .onAppear { model.recheckLocalCleanup() }
+    }
+
+    // MARK: - 4. Sandboxed tryout
 
     /// What has to be fixed before a test dictation can work, if anything.
     private var missingPrerequisite: (text: String, action: String?, fix: () -> Void)? {
@@ -336,12 +372,19 @@ struct OnboardingView: View {
                 }
                 if let transcript, !transcript.isEmpty {
                     HubDivider()
-                    Text(transcript)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .hubInset()
+                    VStack(alignment: .leading, spacing: 5) {
+                        if cleaned != nil { Text("You said").font(.caption).foregroundStyle(Theme.muted) }
+                        Text(transcript)
+                        if let cleaned {
+                            Text("Parla wrote").font(.caption).foregroundStyle(Theme.muted).padding(.top, 6)
+                            Text(cleaned)
+                        }
+                    }
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .hubInset()
                 }
             }
             // The everyday gesture, kept apart from the test: the test can't type
@@ -373,7 +416,7 @@ struct OnboardingView: View {
 
     /// Push-to-talk while this step is shown and focused (see ShortcutPractice).
     private func practice(_ action: ShortcutPractice.Action) {
-        guard step == 2 else { return }
+        guard step == Self.tryoutStep else { return }
         switch action {
         case .start:
             // A recording started with Test keeps its Stop button.
@@ -385,7 +428,7 @@ struct OnboardingView: View {
     }
 
     private func startTryout() {
-        transcript = nil
+        transcript = nil; cleaned = nil
         tryoutError = model.onTryoutStart()
         recording = tryoutError == nil
     }
@@ -395,10 +438,11 @@ struct OnboardingView: View {
         model.onPracticeEnd()
         recording = false; shortcutHeld = false
         transcribing = true
-        model.onTryoutStop { text in
+        model.onTryoutStop(TryoutCompletion { raw, result in
             transcribing = false
-            transcript = text
-        }
+            transcript = raw
+            cleaned = result
+        })
     }
 
     /// The window can close mid-recording; the mic must not stay open for it.
@@ -410,14 +454,24 @@ struct OnboardingView: View {
         model.onTryoutCancel()
     }
 
-    private func advance() {
+    private func advance(useAppleIntelligence: Bool = false) {
         endTryout()
         if replay { model.practiceRequested = false; return }
-        if step < Self.titles.count - 1 {
+        if step == 2 { model.finishCleanupStep(useAppleIntelligence: useAppleIntelligence) }
+        if step < Self.tryoutStep {
             step += 1
         } else {
             model.settings.onboardingCompleted = true // debounced save, then the Hub proper
         }
+    }
+}
+
+/// One completion per recording. Keep both texts local to the try-out window.
+struct TryoutCompletion {
+    let display: (String, String?) -> Void
+
+    func callAsFunction(_ raw: String, cleaned: String? = nil) {
+        display(raw, cleaned == raw || cleaned?.isEmpty == true ? nil : cleaned)
     }
 }
 
@@ -454,13 +508,16 @@ extension AppDelegate {
         return nil
     }
 
-    func tryoutStop(_ done: @escaping (String) -> Void) {
+    func tryoutStop(_ done: TryoutCompletion) {
         guard let request = tryoutRecognition, let operation = tryoutOperation else { done(""); return }
         let samples = recorder.stop()
         tryoutRecognition = nil
         hud.show(.transcribing)
         let preparationEpoch: UUID? = request.selection.engine == .whisper ? nativePreparation.core.admissionEpoch : nil
         let selectionEpoch = preparationSelectionEpoch, factory = recognitionFactory(for: request)
+        let cleanup = hubModel.tryoutCleanup()
+        let admitted = MainActor.assumeIsolated { cleanup != nil && localCleanupAdmission.admit(operation) }
+        var cleaned: String?
         processTask = RecognitionAcquisition.enqueueTryout(previous: processTask, operation: operation, work: {
             let resident = await MainActor.run { self.residentRecognition }
             var refusal: PreparationRefusal?
@@ -473,8 +530,13 @@ extension AppDelegate {
                 if let safeStartRefusal { self.nativePreparation.notice(safeStartRefusal) }
                 else { self.nativePreparation.refresh() }
             }
+            if admitted, let cleanup, !operation.shouldAbort, !text.isEmpty {
+                let output = await cleanup.clean(transcript: text)
+                if output.failure == nil { cleaned = output.text }
+            }
             return text
-        }, current: { self.tryoutOperation == operation }, done: { done($0) }, finished: {
+        }, current: { self.tryoutOperation == operation }, done: { done($0, cleaned: cleaned) }, finished: {
+            if admitted { self.localCleanupAdmission.exited(operation) }
             guard self.tryoutOperation == operation else { return }
             self.tryoutOperation = nil
             self.invocation.endTryout(); self.hud.hide()
@@ -482,7 +544,7 @@ extension AppDelegate {
     }
     func cancelTryout() {
         tryoutOperation?.revoke(); tryoutOperation?.requestAbort()
-        if tryoutRecognition != nil { tryoutStop { _ in } }
+        if tryoutRecognition != nil { tryoutStop(TryoutCompletion { _, _ in }) }
     }
 }
 

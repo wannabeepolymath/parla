@@ -365,12 +365,13 @@ final class UISnapshotTests: XCTestCase {
     // MARK: - Onboarding
 
     @MainActor func testOnboarding() throws {
-        var pendingStop: ((String) -> Void)?
+        var pendingStop: TryoutCompletion?
         func rig(_ name: String, model installed: Bool = true) throws -> HubModel {
             let r = try makeRig(name, history: []) { s in
                 s.onboardingCompleted = false
                 if !installed { s.whisperModelPath = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString).bin").path }
             }
+            r.hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in nil })
             r.hub.onTryoutStart = { nil }
             r.hub.onTryoutStop = { pendingStop = $0 }
             r.hub.onTryoutCancel = {}
@@ -388,15 +389,18 @@ final class UISnapshotTests: XCTestCase {
             // Step 2: model downloaded.
             click(Footer.continueX, Footer.y, in: v1)
             settle(0.4); try write(v1, "onboarding-2-model-downloaded-\(suffix)")
-            // Step 3: tryout idle → listening → transcribing → result.
+            // Step 3: existing online setup. The next step skips online cleanup.
+            click(Footer.continueX, Footer.y, in: v1); settle(0.2)
+            try write(v1, "onboarding-3-cleanup-online-\(suffix)")
+            // Step 4: tryout idle → listening → transcribing → result.
             click(Footer.continueX, Footer.y, in: v1); settle(0.4)
-            try write(v1, "onboarding-3-tryout-idle-\(suffix)")
+            try write(v1, "onboarding-4-tryout-idle-\(suffix)")
             click(Footer.startX, Footer.startY, in: v1); settle(0.4)
-            try write(v1, "onboarding-3-tryout-listening-\(suffix)")
+            try write(v1, "onboarding-4-tryout-listening-\(suffix)")
             click(Footer.startX, Footer.startY, in: v1); settle(0.4)
-            try write(v1, "onboarding-3-tryout-transcribing-\(suffix)")
+            try write(v1, "onboarding-4-tryout-transcribing-\(suffix)")
             pendingStop?("Testing one two three. This is my first dictation with Parla."); pendingStop = nil
-            settle(0.4); try write(v1, "onboarding-3-tryout-result-\(suffix)")
+            settle(0.4); try write(v1, "onboarding-4-tryout-result-\(suffix)")
             w1.close()
 
             // Step 2: model not downloaded, then downloading.
@@ -407,14 +411,58 @@ final class UISnapshotTests: XCTestCase {
             none.downloadProgress = 0.37
             none.catalogDownloads[ModelCatalog.default.id] = CatalogDownloadRow(phase: .downloading, percent: 37); settle(0.3)
             try write(v2, "onboarding-2-model-downloading-\(suffix)")
-            // Step 3 with a refusal banner.
+            // Step 4 with a refusal banner.
             none.onTryoutStart = { "Download a speech model first." }
-            // A running download satisfies the step; clear it so Skip shows and step 3 sees no model.
+            // A running download satisfies the step; clear it so Skip shows and step 4 sees no model.
             none.downloadProgress = nil; none.catalogDownloads = [:]; settle(0.3)
-            click(Footer.skipX, Footer.y, in: v2); settle(0.4)
+            click(Footer.skipX, Footer.y, in: v2); settle(0.2)
+            click(Footer.continueX, Footer.y, in: v2); settle(0.4)
             click(Footer.startX, Footer.startY, in: v2); settle(0.4)
-            try write(v2, "onboarding-3-tryout-error-\(suffix)")
+            try write(v2, "onboarding-4-tryout-error-\(suffix)")
             w2.close()
+        }
+    }
+
+    @MainActor func testOnboardingCleanup() throws {
+        for (suffix, appearance) in Self.appearances {
+            let replay = try makeRig("practice", history: []).hub
+            replay.practiceRequested = true
+            let host = host(HubRootView(model: replay), size: NSSize(width: 920, height: 640), appearance: appearance)
+            settle(0.2)
+            XCTAssertTrue(replay.practiceArmed)
+            host.window.close()
+
+            for state in ["available", "unavailable", "on"] {
+                let hub = try makeRig("cleanup-\(state)", history: [], key: nil) {
+                    $0.onboardingCompleted = false
+                    if state == "on" { $0.cleanup.provider = "apple-intelligence" }
+                }.hub
+                hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in state == "unavailable" ? .ineligible : nil })
+                hub.onTryoutStart = { nil }
+                hub.onTryoutStop = { $0("Meet at two, um, three.", cleaned: "Meet at three.") }
+                let before = hub.settings
+                let (window, view) = onboardingHost(hub, appearance) { hub.micGranted = true; hub.axGranted = true }
+                defer { window.close() }
+                for _ in 0..<2 { click(Footer.continueX, Footer.y, in: view); settle(0.15) }
+                XCTAssertFalse(hub.practiceArmed)
+                try write(view, "onboarding-3-cleanup-\(state)-\(suffix)")
+                if state == "available" {
+                    click(550, Footer.y, in: view); settle(0.15) // Not now
+                    XCTAssertTrue(hub.practiceArmed)
+                    XCTAssertEqual(hub.settings, before)
+                    click(184, Footer.y, in: view); settle(0.15) // Back
+                    XCTAssertFalse(hub.practiceArmed)
+                }
+                click(Footer.continueX, Footer.y, in: view); settle(0.15)
+                XCTAssertTrue(hub.practiceArmed)
+                if state == "available" {
+                    XCTAssertTrue(hub.store.load().usesAppleIntelligence)
+                    hub.micGranted = true // override the two-second permissions poll
+                    hub.practiceEdges.send(.start); settle(0.15)
+                    hub.practiceEdges.send(.stop); settle(0.15)
+                    try write(view, "onboarding-4-tryout-cleaned-\(suffix)")
+                } else { XCTAssertEqual(hub.settings, before) }
+            }
         }
     }
 
