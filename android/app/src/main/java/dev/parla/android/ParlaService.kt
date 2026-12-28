@@ -427,7 +427,7 @@ class ParlaService : Service() {
         capturedAnchor?.let { anchorOwner?.release(it) }
         capturedAnchor = null; anchorOwner = null
         recorder?.stop(); session?.cancel()
-        val message = DictationFlow.cancellationMessage(attempted)
+        val message = DictationFlow.cancellationMessage(attempted, ready = op?.prepared != null)
         if(op != null) RecoveryVault.outcome(op.id,message)
         if(attempted) entryID?.let { id -> store.update { local -> local.copy(history = local.history.map { if(it.id == id) it.copy(note = message) else it }) } }
         mutableStatus.value = DictationStatus(Phase.IDLE,message)

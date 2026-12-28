@@ -21,6 +21,12 @@ class DictationFlowTest {
         assertEquals("Inserted", RecoveryVault.current()?.outcome)
         RecoveryVault.clear()
     }
+    @Test fun cancelPromisesARecoverableResultOnlyWhenThereIsOne() {
+        assertEquals("Canceled before inserting text.", DictationFlow.cancellationMessage(attempted = false, ready = false))
+        assertEquals("Canceled before inserting text. Any ready result is available in recovery.", DictationFlow.cancellationMessage(attempted = false, ready = true))
+        assertTrue(DictationFlow.cancellationMessage(attempted = true, ready = true).contains("Text may have been inserted"))
+    }
+
     @Test fun productionFlowSavesBeforeDeliveryAndShapesAfterLockedSnippet() = runBlocking {
         val op = PendingOperation(); val events = mutableListOf<String>(); var persisted: HistoryEntry? = null
         val data = LocalData(snippets = listOf(Snippet(trigger = "signature",expansion = "Hello\nWorld")),replacements = listOf(LiteralReplacement("Hello","bad")))

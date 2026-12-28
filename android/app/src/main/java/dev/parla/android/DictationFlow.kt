@@ -107,7 +107,7 @@ internal class DictationFlow(private val pipeline: Pipeline = Pipeline(), privat
         /** The only outcome ParlaAccessibilityService.insert returns after a verified write. */
         const val INSERTED = "Text inserted."
         const val FIELD_LOST = "Not inserted: the text field changed. Text kept in parla."
-        fun cancellationMessage(attempted: Boolean) = if(attempted) "Canceled. Text may have been inserted; check the field before pasting. Result kept."
-            else "Canceled before inserting text. Any ready result is available in recovery."
+        fun cancellationMessage(attempted: Boolean, ready: Boolean = true) = if(attempted) "Canceled. Text may have been inserted; check the field before pasting. Result kept."
+            else if(ready) "Canceled before inserting text. Any ready result is available in recovery." else "Canceled before inserting text."
     }
 }
