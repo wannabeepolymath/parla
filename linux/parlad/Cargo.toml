@@ -3,6 +3,21 @@ name = "parlad"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Push-to-talk dictation for Wayland with on-device speech recognition"
+authors = ["Daksh <dakshjainn2004@gmail.com>"]
+license = "AGPL-3.0-or-later"
+
+[package.metadata.deb]
+name = "parla"
+section = "sound"
+license-file = ["../../LICENSE", "0"]
+depends = "$auto"
+recommends = "wtype"
+assets = [
+    ["target/release/parlad", "usr/bin/parlad", "755"],
+    ["target/release/parlactl", "usr/bin/parlactl", "755"],
+    ["../dist/parlad.service", "usr/lib/systemd/user/parlad.service", "644"],
+]
 
 [dependencies]
 parla-core = { path = "../parla-core" }

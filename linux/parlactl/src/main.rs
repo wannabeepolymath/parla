@@ -12,6 +12,10 @@ use std::time::Duration;
 /// it starts transcribing, so nothing on this path is ever slow by design.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Match parlad::socket::MAX_COMMAND_BYTES. Leaving even the newline unread
+// when parlad closes the socket resets the connection on Linux.
+const MAX_COMMAND_BYTES: usize = 256;
+
 /// Deliberately duplicated from `parlad::socket::socket_path_from` rather than
 /// shared: this crate takes no dependencies at all, because the compositor
 /// spawns it twice per dictation and startup cost is on the critical path. The
@@ -123,6 +127,12 @@ fn setup_snippet_from(xdg_current_desktop: Option<&OsStr>) -> String {
 ///
 /// Blocking std sockets on purpose: no async runtime to start up.
 fn ask(path: &Path, cmd: &str) -> std::io::Result<String> {
+    if cmd.len() >= MAX_COMMAND_BYTES {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "command too long (maximum 255 bytes)",
+        ));
+    }
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
@@ -191,6 +201,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_limit_includes_the_newline() {
+        // A valid command reaches connect. An oversized one must never get
+        // that far, even if the daemon isn't running.
+        let path = std::env::temp_dir().join(format!("pctl-{}-missing.sock", std::process::id()));
+        for cmd in ["status", &"x".repeat(255)] {
+            assert_eq!(ask(&path, cmd).unwrap_err().kind(), ErrorKind::NotFound);
+        }
+        for cmd in ["x".repeat(256), "x".repeat(4096)] {
+            assert_eq!(ask(&path, &cmd).unwrap_err().kind(), ErrorKind::InvalidInput);
+        }
+    }
 
     #[test]
     fn an_unset_or_empty_runtime_dir_falls_back_to_tmp() {

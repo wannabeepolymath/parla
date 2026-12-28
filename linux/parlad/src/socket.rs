@@ -263,16 +263,19 @@ mod tests {
 
     #[tokio::test]
     async fn an_oversized_line_is_truncated_rather_than_buffered_forever() {
-        let path = scratch("bounded");
-        let listener = bind(&path).unwrap();
-        tokio::spawn(accept_loop(listener, |line: String| async move {
-            line.len().to_string()
-        }));
-
-        // No newline anywhere: an unbounded reader would sit here until the
-        // client hung up, having buffered the whole lot. Sized to fit the
-        // socket's send buffer so the client never blocks on the undrained tail.
-        let flood = "x".repeat(4096);
-        assert_eq!(ask(&path, &flood).await, format!("{MAX_COMMAND_BYTES}\n"));
+        // Leave the writer open without a newline. Check what the handler got:
+        // reading to EOF on the client would see ECONNRESET on Linux because
+        // the daemon deliberately closes with the rest of the flood unread.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&[b'x'; 4096]).await.unwrap();
+        let received = std::cell::Cell::new(String::new());
+        let handler = |line| {
+            received.set(line);
+            async { "ok".to_string() }
+        };
+        handle_conn(server, handler, COMMAND_READ_TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(received.into_inner(), "x".repeat(MAX_COMMAND_BYTES as usize));
     }
 }
