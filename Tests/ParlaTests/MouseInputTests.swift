@@ -416,8 +416,8 @@ private final class MouseProvider: CleanupProviding, @unchecked Sendable {
         XCTAssertFalse(rig.machine.isCapturing); XCTAssertEqual(rig.finalizations, 0)
         XCTAssertEqual(rig.monitor.tapStatus, .disabled); XCTAssertTrue(rig.up())
     }
-    func testStalledMicrophoneOrTenMinuteLimitFinalizesMouseHoldOnceEvenAfterLateRelease() throws {
-        for reason in [AudioRecorder.EndReason.stalled, .sampleLimit] {
+    func testCaptureThatEndsByItselfFinalizesMouseHoldOnceEvenAfterLateRelease() throws {
+        for reason in [AudioRecorder.EndReason.stalled, .sampleLimit, .deviceLost] {
             let rig = try MouseRig(); defer { try! rig.close() }
             XCTAssertTrue(rig.down()); rig.drain()
             let mouse = try XCTUnwrap(rig.accepted.first)
@@ -434,19 +434,19 @@ private final class MouseProvider: CleanupProviding, @unchecked Sendable {
         }
     }
 
-    func testRecorderUnplugCancelsOnlyOwnedMouseWhileKeyboardLostReleaseStillFinalizes() throws {
+    func testRecorderUnplugFinalizesMouseHoldAndItsStaleEndCannotStopALaterKeyboardCapture() throws {
         let rig = try MouseRig(); defer { try! rig.close() }
         XCTAssertTrue(rig.down()); rig.drain(); let mouse = rig.accepted[0]
         rig.router.captureEnded(generation: mouse.gen, reason: .deviceLost)
-        XCTAssertTrue(mouse.operation.shouldAbort); XCTAssertEqual(rig.finalizations, 0)
+        XCTAssertFalse(mouse.operation.shouldAbort); XCTAssertEqual(rig.finalizations, 1)
         rig.keyboard(); let keyboard = try XCTUnwrap(rig.accepted.last)
         rig.router.captureEnded(generation: mouse.gen, reason: .deviceLost)
         XCTAssertTrue(rig.up()); rig.drain(); XCTAssertTrue(rig.machine.isCapturing)
         rig.router.captureEnded(generation: keyboard.gen, reason: .deviceLost)
-        XCTAssertEqual(rig.finalizations, 1)
+        XCTAssertEqual(rig.finalizations, 2)
         rig.monitor.handle(keyCode: 63, modifiers: [.fn], at: 200); rig.drain()
         rig.monitor.reconcile(triggerDown: false, at: .greatestFiniteMagnitude); rig.drain()
-        XCTAssertEqual(rig.finalizations, 2)
+        XCTAssertEqual(rig.finalizations, 3)
     }
     func testKeyboardPreemptsOwnedMouseBeforeNewCaptureAndLateEdgesCannotStopIt() throws {
         let rig = try MouseRig(); defer { try! rig.close() }

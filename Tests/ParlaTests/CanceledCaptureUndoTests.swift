@@ -695,8 +695,9 @@ extension CanceledCaptureUndoTests {
         }
     }
 
+    // A lost microphone is not here: it finalizes a mouse hold like a keyboard one (MouseInputTests).
     func testActualMouseShortReleaseInternalLossAndPreemptionBeforeNewCapture() async throws {
-        for mode in 0..<4 {
+        for mode in 0..<3 {
             let r = try UndoRig(); defer { try! r.close() }; try r.armZero()
             let press = MousePress(button: 2, at: r.clock.time, tracksPhysicalState: true, inputEpoch: r.input.snapshot.epoch,
                 admissionRevision: r.admission.revision, suspensionRevision: HotkeyMonitor.suspensionRevision)
@@ -705,8 +706,7 @@ extension CanceledCaptureUndoTests {
             switch mode {
             case 0: router.mouse(.up(press, short: true))
             case 1: router.mouse(.cancel(press))
-            case 2: r.start() // invalidates before cancelOwnedMouse's internal preemption
-            default: router.captureEnded(generation: r.machine.gen, reason: .deviceLost)
+            default: r.start() // invalidates before cancelOwnedMouse's internal preemption
             }
             XCTAssertEqual(r.controller.view.token != nil, mode == 0)
             if mode == 2 { XCTAssertTrue(r.machine.isCapturing); XCTAssertFalse(r.frames.contains(where: { if case .offer = $0 { return true }; return false })) }

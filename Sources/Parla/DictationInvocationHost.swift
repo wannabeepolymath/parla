@@ -184,9 +184,8 @@ import ParlaCore
         }
     }
     func captureEnded(generation: Int, reason: AudioRecorder.EndReason) {
-        // Exhausted retries and the 10-minute cap still have speech to finalize,
-        // including on a mouse hold. synchronizeInput retires the press before its late up.
-        if reason == .deviceLost, let owner = mouseOwner, owner.session.gen == generation { mouseEnd(owner.press); return }
+        // A capture that ends by itself still has speech to finalize, including on a
+        // mouse hold. synchronizeInput retires the press before its late up.
         send(.captureEnded(gen: generation, reason: reason))
         synchronizeInput()
     }
