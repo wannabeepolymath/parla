@@ -44,6 +44,60 @@ final class HubVocabularyTests: XCTestCase {
         XCTAssertEqual(requests, 1); XCTAssertEqual(passive, 2); XCTAssertEqual(general, 0)
     }
 
+    func testAddSeveralUsesEditorRulesAndKeepsRefusedLinesForCorrection() throws {
+        hub.words = [.init(text: "New York")]
+        hub.snippets = [.init(trigger: "home", expansion: "Main Street")]
+        hub.replacements = [.init(source: "k8s", replacement: "Kubernetes")]
+        hub.flushPendingSave()
+        let tooLong = String(repeating: "界", count: 86)
+        let list = "  new  york \r\n\t\n Parla \nPARLA\n\(long)\n San   José \n\(tooLong)\n"
+        let result = hub.addDictionaryWords(list)
+        XCTAssertEqual(result.message, "Added 2. Skipped 2 already in your Dictionary. 2 lines couldn't be added.")
+        XCTAssertEqual(result.remaining, long + "\n" + tooLong)
+        XCTAssertEqual(store.load().dictionary, ["New York", "Parla", "San José"])
+        XCTAssertEqual(store.load().snippets, ["home": "Main Street"])
+        XCTAssertEqual(store.load().replacements, [.init(source: "k8s", replacement: "Kubernetes")])
+        XCTAssertTrue(hub.vocabularyDraft.problems.isEmpty)
+    }
+
+    func testAddSeveralAtWordLimitAndRetryAfterCorrection() {
+        let fits = String(repeating: "é", count: VocabularyHints.maxHintBytes / 2)
+        let refused = fits + "A"
+        let result = hub.addDictionaryWords(" \(fits) \n\(refused)")
+        XCTAssertEqual(result.remaining, refused)
+        XCTAssertEqual(result.message, "Added 1. 1 line couldn't be added.")
+        XCTAssertEqual(hub.addDictionaryWords("Corrected").message, "Added 1.")
+        XCTAssertEqual(store.load().dictionary, [fits, "Corrected"])
+    }
+
+    func testAddFiftyFromFileInOrderAndSkipRepeats() throws {
+        let words = (1...50).map { "Team \($0)" }
+        let url = directory.appendingPathComponent("teams.txt")
+        try Data(words.joined(separator: "\n").utf8).write(to: url)
+        let list = try VocabularyDocument.wordListText(from: url)
+        let result = hub.addDictionaryWords(list)
+        XCTAssertEqual(result.message, "Added 50.")
+        XCTAssertTrue(result.remaining.isEmpty)
+        hub.refresh()
+        XCTAssertEqual(hub.addDictionaryWords(list).message, "Added 0. Skipped 50 already in your Dictionary.")
+        XCTAssertEqual(store.load().dictionary, words)
+    }
+
+    func testAddSeveralKeepsTextAndExistingDraftOnSaveFailure() {
+        hub.words = [.init(text: "Original")]
+        hub.flushPendingSave()
+        hub.words[0].text = long
+        hub.onPreparationBeforeSave = { _ in throw PreparationRefusal.busy }
+        let result = hub.addDictionaryWords("original\nNew")
+        XCTAssertEqual(result.remaining, "original\nNew")
+        XCTAssertFalse(result.message.contains("Added"))
+        XCTAssertEqual(hub.words.map(\.text), [long])
+        XCTAssertEqual(store.load().dictionary, ["Original"])
+        hub.onPreparationBeforeSave = { _ in }
+        XCTAssertEqual(hub.addDictionaryWords(result.remaining).message, "Added 1. Skipped 1 already in your Dictionary.")
+        XCTAssertEqual(store.load().dictionary, ["Original", "New"])
+    }
+
     func testManualPriorityReplacementSaveAndStalePreview() throws {
         hub.words = [.init(text: "first"), .init(text: "second")]
         hub.moveWord(hub.words[1].id, by: -1)
@@ -168,6 +222,9 @@ final class HubVocabularyTests: XCTestCase {
         try Data("bad settings".utf8).write(to: store.url)
         hub.refresh()
         XCTAssertNotNil(hub.loadError)
+        let result = hub.addDictionaryWords("Parla\nTokyo")
+        XCTAssertEqual(result.remaining, "Parla\nTokyo")
+        XCTAssertTrue(hub.words.isEmpty)
         hub.previewVocabulary(data)
         XCTAssertNil(hub.importPreview)
         hub.applyVocabulary(.merge)

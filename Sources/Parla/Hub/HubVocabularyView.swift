@@ -1,11 +1,14 @@
+import AppKit
 import SwiftUI
 import ParlaCore
+import UniformTypeIdentifiers
 
 /// Reachable from Hub → Dictionary; shares its load-error and debounced-save gate.
 struct HubVocabularyView: View {
     @ObservedObject var model: HubModel
     @State private var sample = ""
     @State private var confirmReplace = false
+    @State private var addingWords = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
@@ -32,6 +35,10 @@ struct HubVocabularyView: View {
             }
 
             HubSection("Import and export", footer: model.transferMessage) {
+                HubRow("Dictionary words", detail: "Paste a list or choose a text file") {
+                    Button("Add several…") { addingWords = true }.buttonStyle(HubButtonStyle())
+                }
+                HubDivider()
                 HubRow("Words, snippets and replacements", detail: "Share them as a file or bring in someone else’s") {
                     HStack(spacing: 8) {
                         Button("Import…") { model.chooseVocabularyImport() }
@@ -65,11 +72,59 @@ struct HubVocabularyView: View {
                 }
             }
         }
+        .sheet(isPresented: $addingWords) { AddDictionaryWordsSheet(model: model) }
         .alert("Replace your words, snippets and replacements?", isPresented: $confirmReplace) {
             Button("Cancel", role: .cancel) {}
             Button("Replace", role: .destructive) { model.applyVocabulary(.replace) }
         } message: {
             Text("Parla saves a backup first. Other settings aren’t changed.")
+        }
+    }
+}
+
+struct AddDictionaryWordsSheet: View {
+    @ObservedObject var model: HubModel
+    @Environment(\.dismiss) private var dismiss
+    @State var text = ""
+    @State private var message: String?
+
+    var body: some View {
+        HubSheet(title: "Add words to your Dictionary") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("One word or phrase per line").font(.system(size: 13)).foregroundStyle(Theme.text)
+                TextEditor(text: $text).hubEditor().frame(height: 160)
+                    .accessibilityLabel("One word or phrase per line")
+                if let message {
+                    Text(message).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } actions: {
+            Button("Choose File…", action: chooseFile).buttonStyle(HubButtonStyle())
+            Spacer()
+            Button("Close") { dismiss() }.buttonStyle(HubButtonStyle()).keyboardShortcut(.cancelAction)
+            Button("Add") {
+                let result = model.addDictionaryWords(text)
+                text = result.remaining
+                message = result.message
+            }
+            .buttonStyle(HubButtonStyle(kind: .primary))
+            .disabled(text.allSatisfy(\.isWhitespace))
+        }
+    }
+
+    private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let list = try VocabularyDocument.wordListText(from: url)
+            text = text.isEmpty ? list : text + "\n" + list
+            message = nil
+        } catch let error as VocabularyTransferError {
+            message = error.localizedDescription
+        } catch {
+            message = "Couldn’t open the file. Choose another text file."
         }
     }
 }
