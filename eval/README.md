@@ -30,6 +30,7 @@ which is why both metrics are reported.
 swift run parla-eval [dir]            # full pipeline: wav → whisper → cleanup
 swift run parla-eval --asr-only       # whisper leg only  (no API key needed)
 swift run parla-eval --cleanup-only   # cleanup leg only  (no model needed)
+swift run parla-eval --cleanup-only --apple-intelligence  # on this Mac only
 swift run parla-eval verify           # scorer drift over committed hypotheses, offline
 .build/debug/parla-eval quality-check  # explicit reviewed text-output policy, offline
 swift run parla-eval compare a b      # diff two results files (see A/B below)
@@ -38,7 +39,11 @@ swift run parla-eval compare a b      # diff two results files (see A/B below)
 `dir` defaults to `eval/cases`. The two partial modes exist so an ASR
 regression and a cleanup regression are never conflated.
 
-Two flags modify a run: `--model <id>` swaps the cleanup model for that run
+`--apple-intelligence` requires on-device cleanup in full or cleanup-only runs.
+It skips saved settings and refuses to run if the system model is unavailable.
+It cannot be combined with `--model` or `--cleanup-cmd`.
+
+`--model <id>` swaps the cleanup model for that run
 only, and `--out <path>` writes the fixtures somewhere other than
 `eval/results.json`. Together they are the A/B recipe below.
 

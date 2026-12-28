@@ -32,6 +32,15 @@ final class EvalCorpusCLITests: XCTestCase {
         print("CORPUS-CLI parent=\(getpid()) child=\(pid) raw-exit=\(p.terminationStatus) reason=\(p.terminationReason.rawValue) absent=\(kill(pid, 0) == -1 && errno == ESRCH)")
         return (p.terminationStatus, String(decoding: out + err, as: UTF8.self))
     }
+    func testOnDeviceFlagRejectsConflictsBeforeDiscovery() throws {
+        let fixture = try EvalCorpusFixture()
+        for args in [["--asr-only"], ["--model", "other"], ["verify"], ["notes", "--score"]] {
+            let (status, message) = try probe(args + ["--apple-intelligence"], fixture: fixture)
+            XCTAssertEqual(status, 2)
+            XCTAssertTrue(message.contains("--apple-intelligence requires"))
+        }
+    }
+
     func testProductionManifestSavedRunAndFailureExitZero() throws {
         let f = try EvalCorpusFixture()
         // Actual clock is used by CLI, so the test snapshot must already be effective.

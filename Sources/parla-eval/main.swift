@@ -6,6 +6,7 @@ import ParlaCore
 //   parla-eval [dir]            full pipeline: wav → whisper → cleanup
 //   parla-eval --asr-only       whisper leg only (no API key needed)
 //   parla-eval --cleanup-only   cleanup leg only (no whisper model needed)
+//   parla-eval --apple-intelligence   require on-device cleanup for this run
 //   parla-eval --model <id>     use <id> as the cleanup model for THIS run;
 //                               settings.json is never written
 //   parla-eval --out <path>     read/write fixtures at <path> instead of
@@ -117,7 +118,10 @@ if args.contains("corpus-run") {
     exit(run.code)
 }
 // Lane 15 note review sheets (NotesCommand.swift); never touches the dictation corpus or Keychain.
-if args.first == "notes" { exit(await runNotes(args)) }
+if args.first == "notes" {
+    guard !args.contains("--apple-intelligence") else { die("--apple-intelligence requires dictation cleanup", 2) }
+    exit(await runNotes(args))
+}
 
 
 /// Removes `--flag value` from `args` and returns the value. Value-taking flags
@@ -157,6 +161,15 @@ let mode: Mode = args.contains("compare") ? .compare
     : args.contains("--asr-only") ? .asrOnly
     : args.contains("--cleanup-only") ? .cleanupOnly
     : .full
+let local: (settings: Settings, client: CleanupProviding)?
+if args.contains("--apple-intelligence") {
+    guard mode == .full || mode == .cleanupOnly, !args.contains("--self-check"),
+          modelOverride == nil, cleanupCmd == nil else {
+        die("--apple-intelligence requires cleanup without --model or --cleanup-cmd", 2)
+    }
+    do { local = try EvalCleanupSelection.appleIntelligence() }
+    catch { die((error as? LocalCleanupReason)?.message ?? LocalCleanupReason.unavailable.message, 2) }
+} else { local = nil }
 let positional = args.filter { !$0.hasPrefix("-") && $0 != "verify" && $0 != "compare" && $0 != "quality-check" }
 let dir = positional.first ?? (mode == .qualityCheck ? "eval/quality/cases" : "eval/cases")
 let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
@@ -603,9 +616,9 @@ let asrEngine = (modelPath as NSString).lastPathComponent + (experiment.label.is
 // Cleanup context is PINNED to a committed fixture. Reading the developer's
 // dictionary, snippets and replacements would make every run unreproducible; only the
 // provider credentials still come from local Settings.
-let settingsStore = SettingsStore()
-_ = settingsStore.migrateSelectedCredentials()
-var settings = settingsStore.load()
+let settingsStore = local == nil ? SettingsStore() : nil
+_ = settingsStore?.migrateSelectedCredentials()
+var settings = local?.settings ?? settingsStore?.load() ?? Settings()
 // Live destination profiles and output controls never affect reproducible fixtures.
 settings.profiles = []
 settings.outputMode = .cleanup
@@ -694,8 +707,8 @@ struct CommandCleanupClient: CleanupProviding {
     }
 }
 
-var client: CleanupProviding?
-if needsCleanup {
+var client = local?.client
+if needsCleanup, let settingsStore {
     if let cleanupCmd {
         guard FileManager.default.isExecutableFile(atPath: cleanupCmd) else {
             die("--cleanup-cmd \(cleanupCmd) is not an executable file", 2)

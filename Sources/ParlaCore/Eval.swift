@@ -382,6 +382,16 @@ public enum Eval {
 }
 
 public enum EvalCleanupSelection {
+    /// Check before discovery or ASR. No access to saved settings, credentials or usage logs.
+    public static func appleIntelligence(runtime: LocalCleanupRuntime = .init()) throws
+        -> (settings: Settings, client: CleanupProviding) {
+        var settings = Settings()
+        settings.cleanup.provider = "apple-intelligence"
+        let configuration = LocalCleanupConfiguration(settings: settings)
+        if let reason = runtime.recheck(configuration) { throw reason }
+        return (settings, AppleIntelligenceCleanup(configuration: configuration, runtime: runtime, usage: { _, _, _ in }))
+    }
+
     public static func validate(settings: Settings, modelOverride: String?, command: String?) throws {
         if settings.usesAppleIntelligence, modelOverride != nil, command == nil {
             throw LocalCleanupReason.unsupportedAction.error
