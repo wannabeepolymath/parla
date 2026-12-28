@@ -36,6 +36,77 @@ final class HubTransformTests: XCTestCase {
         try recordWave4BFixture(directory, "removed")
     }
 
+    func testCancelStarterLeavesSavedPresetsAndOutputAlone() throws {
+        let existing = TransformPreset(name: "Shorten", instruction: "Make concise")
+        XCTAssertTrue(hub.savePreset(existing))
+        hub.selectPreset(existing.id)
+        hub.settings.outputMode = .selectedPreset
+        hub.flushPendingSave()
+        let before = hub.settings
+        let saved = try Data(contentsOf: store.url)
+
+        for starter in before.availableTransformStarters {
+            // Cancel dismisses the editor, discarding its local value without saving.
+            var draft = starter.makeDraft()
+            draft.name = "Temporary"
+            draft.instruction = "Keep only the first sentence."
+            draft.localPreserveSourceLanguage = true
+            let reopened = starter.makeDraft()
+            XCTAssertNotEqual(reopened.id, draft.id)
+            XCTAssertEqual(reopened.name, starter.name)
+            XCTAssertEqual(reopened.instruction, starter.instruction)
+            XCTAssertNil(reopened.localPreserveSourceLanguage)
+            XCTAssertEqual(hub.settings, before)
+            hub.flushPendingSave()
+            XCTAssertEqual(try Data(contentsOf: store.url), saved)
+        }
+    }
+
+    func testEditSaveReloadAndSelectEachStarter() throws {
+        let starters = hub.settings.availableTransformStarters
+        XCTAssertEqual(starters.map(\.name), ["Coding prompt", "Roman Hinglish"])
+        XCTAssertTrue(hub.settings.transformPresets.isEmpty)
+        for starter in starters {
+            let previous = hub.settings.selectedPresetID
+            let output = hub.settings.outputMode
+            var preset = starter.makeDraft()
+            XCTAssertEqual(preset.kind, .rewrite)
+            preset.instruction += " Keep paragraph breaks."
+            XCTAssertTrue(hub.savePreset(preset))
+            hub.flushPendingSave()
+            hub.refresh()
+            XCTAssertEqual(hub.settings.transformPresets.last, preset)
+            XCTAssertEqual(hub.settings.selectedPresetID, previous)
+            XCTAssertEqual(hub.settings.outputMode, output)
+            XCTAssertFalse(hub.settings.availableTransformStarters.contains { $0.name == starter.name })
+
+            hub.selectPreset(preset.id)
+            hub.settings.outputMode = .selectedPreset
+            hub.flushPendingSave()
+            XCTAssertEqual(try store.load().selectedTransformPreset(), preset)
+            XCTAssertEqual(store.load().outputMode, .selectedPreset)
+        }
+        XCTAssertTrue(hub.settings.availableTransformStarters.isEmpty)
+    }
+
+    func testStarterVisibilityFollowsSavedNamesAndRenamedCopyCanSave() throws {
+        for starter in TransformStarter.all {
+            let existing = TransformPreset(name: "  \(starter.name.uppercased())\n", instruction: "Use bullets.")
+            XCTAssertTrue(hub.savePreset(existing))
+            XCTAssertFalse(hub.settings.availableTransformStarters.contains { $0.name == starter.name })
+            var copy = starter.makeDraft()
+            XCTAssertFalse(hub.savePreset(copy))
+            XCTAssertEqual(hub.presetError, "Another preset has this name.")
+            copy.name += " for work"
+            XCTAssertTrue(hub.savePreset(copy))
+            hub.deletePreset(existing.id)
+            hub.flushPendingSave()
+            hub.refresh()
+            XCTAssertTrue(hub.settings.transformPresets.contains(copy))
+            XCTAssertTrue(hub.settings.availableTransformStarters.contains { $0.name == starter.name })
+        }
+    }
+
     func testReachablePresetCRUDSelectionRoundtripAndDeletedSelectionMovesOn() throws {
         XCTAssertTrue(HubPage.allCases.contains(.transforms)); XCTAssertTrue(hub.settings.transformPresets.isEmpty)
         let first = TransformPreset(name: "Shorten", instruction: "Make concise")
