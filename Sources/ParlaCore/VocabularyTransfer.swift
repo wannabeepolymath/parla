@@ -29,6 +29,25 @@ public struct VocabularyDocument: Codable, Equatable, Sendable {
 
     public var isEmpty: Bool { words.isEmpty && snippets.isEmpty && replacements.isEmpty }
 
+    /// Read one extra byte so both import formats can detect an oversized file.
+    public static func readImportData(from url: URL) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        return try file.read(upToCount: maxFileBytes + 1) ?? Data()
+    }
+
+    public static func wordListText(from url: URL) throws -> String {
+        guard url.pathExtension.lowercased() == "txt" else {
+            throw VocabularyTransferError.invalid("Choose a plain text file ending in .txt.")
+        }
+        let data = try readImportData(from: url)
+        guard data.count <= maxFileBytes else { throw VocabularyTransferError.invalid("Choose a text file no larger than 1 MB.") }
+        guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else {
+            throw VocabularyTransferError.invalid("Save the file as UTF-8 plain text and try again.")
+        }
+        return text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+    }
+
     public func encoded() throws -> Data {
         try validate()
         let encoder = JSONEncoder()
@@ -129,11 +148,15 @@ public struct VocabularyImportPreview {
         incoming = document
     }
 
+    public static func newWords(_ incoming: [String], excluding existing: [String]) -> [String] {
+        var seen = Set(existing.map(VocabularyHints.key))
+        return incoming.filter { seen.insert(VocabularyHints.key($0)).inserted }
+    }
+
     public func result(mode: VocabularyImportMode) -> VocabularyDocument {
         guard mode == .merge else { return incoming }
         var result = original
-        var seen = Set(result.words.map(VocabularyHints.key))
-        result.words += incoming.words.filter { seen.insert(VocabularyHints.key($0)).inserted }
+        result.words += Self.newWords(incoming.words, excluding: original.words)
         var spoken = Set(result.snippets.keys.map(Eval.normalizeForWER))
         for trigger in incoming.snippets.keys.sorted() where spoken.insert(Eval.normalizeForWER(trigger)).inserted {
             result.snippets[trigger] = incoming.snippets[trigger]

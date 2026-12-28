@@ -1178,6 +1178,36 @@ final class HubModel: ObservableObject {
         words.swapAt(index, index + offset)
     }
 
+    func addDictionaryWords(_ text: String) -> (remaining: String, message: String) {
+        guard loadError == nil else { return (text, "Fix the settings error before adding words.") }
+        var valid: [String] = [], refused: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let word = VocabularyHints.normalized(String(line))
+            guard !word.isEmpty else { continue }
+            if VocabularyDocument.wordFits(word) { valid.append(word) }
+            else { refused.append(word) }
+        }
+        let additions = VocabularyImportPreview.newWords(valid, excluding: vocabularyDraft.dictionary)
+        let skipped = valid.count - additions.count
+        if !additions.isEmpty {
+            let previous = words
+            words += additions.map { WordRow(text: $0) }
+            flushPendingSave()
+            if loadError != nil || saveError != nil {
+                loading = true
+                words = previous
+                loading = false
+                return (text, "Couldn’t save your words. Try again.")
+            }
+        }
+        var message = "Added \(additions.count)."
+        if skipped > 0 { message += " Skipped \(skipped) already in your Dictionary." }
+        if !refused.isEmpty {
+            message += " \(refused.count) \(refused.count == 1 ? "line" : "lines") couldn't be added."
+        }
+        return (refused.joined(separator: "\n"), message)
+    }
+
     func previewVocabulary(_ data: Data) {
         flushPendingSave()
         importPreview = nil
@@ -1217,12 +1247,8 @@ final class HubModel: ObservableObject {
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let file = try FileHandle(forReadingFrom: url)
-            defer { try? file.close() }
-            let data = try file.read(upToCount: VocabularyDocument.maxFileBytes + 1) ?? Data()
-            previewVocabulary(data)
-        } catch { transferMessage = "Couldn't open the file: \(error.localizedDescription)" }
+        do { previewVocabulary(try VocabularyDocument.readImportData(from: url)) }
+        catch { transferMessage = "Couldn't open the file: \(error.localizedDescription)" }
     }
 
     struct VocabularyDraft {

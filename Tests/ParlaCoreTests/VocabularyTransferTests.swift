@@ -47,6 +47,34 @@ final class VocabularyTransferTests: XCTestCase {
         return try VocabularyDocument(settings: s).encoded()
     }
 
+    func testPlainWordListAcceptsUTF8IncludingBOMAndRefusesOtherFormats() throws {
+        let url = directory.appendingPathComponent("words.txt")
+        let list = "Café\r\nNew York\n東京"
+        try Data(("\u{FEFF}" + list).utf8).write(to: url)
+        XCTAssertEqual(try VocabularyDocument.wordListText(from: url), list)
+        for data in [Data([0xff, 0xfe, 0x41, 0]), Data([65, 0, 66, 0])] {
+            try data.write(to: url)
+            XCTAssertThrowsError(try VocabularyDocument.wordListText(from: url)) {
+                XCTAssertTrue($0.localizedDescription.contains("UTF-8"))
+            }
+        }
+        let csv = directory.appendingPathComponent("words.csv")
+        try Data(list.utf8).write(to: csv)
+        XCTAssertThrowsError(try VocabularyDocument.wordListText(from: csv))
+    }
+
+    func testPlainWordListFileSizeBoundary() throws {
+        let url = directory.appendingPathComponent("words.txt")
+        var data = Data(repeating: 65, count: VocabularyDocument.maxFileBytes)
+        try data.write(to: url)
+        XCTAssertEqual(try VocabularyDocument.wordListText(from: url).utf8.count, data.count)
+        data.append(65)
+        try data.write(to: url)
+        XCTAssertThrowsError(try VocabularyDocument.wordListText(from: url)) {
+            XCTAssertTrue($0.localizedDescription.contains("1 MB"))
+        }
+    }
+
     func testCredentialFreeTypedExportAndConflictPreviewMerge() throws {
         let old = original()
         try store.saveTestSettings(old)

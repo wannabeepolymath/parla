@@ -171,6 +171,16 @@ final class UISnapshotTests: XCTestCase {
 
     // MARK: - Hub
 
+    @MainActor func testDictionaryAddSeveral() throws {
+        let rig = try makeRig("dictionary-add-several")
+        try snapshotHub(rig.hub, page: .dictionary, name: "hub-dictionary-add-several", full: true)
+        let sheet = host(AddDictionaryWordsSheet(model: rig.hub, text: "Aarav Mehta\nBengaluru\nOpenTelemetry\nPostgreSQL"),
+                         size: NSSize(width: 520, height: 320), appearance: .aqua)
+        defer { sheet.window.close() }
+        settle(0.4)
+        try write(sheet.view, "hub-dictionary-add-several-sheet")
+    }
+
     @MainActor func testHubPages() throws {
         let meetings = try MeetingHubRig(); defer { meetings.release() }
         let rig = try makeRig("hub", meetingHub: meetings.controller)
