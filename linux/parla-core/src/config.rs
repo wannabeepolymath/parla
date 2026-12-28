@@ -179,6 +179,19 @@ mod tests {
     }
 
     #[test]
+    fn microphone_is_warm_by_default_and_device_selection_is_optional() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!((c.microphone.as_str(), c.input_device), ("always", None));
+        let c: Config = toml::from_str("microphone = 'on-demand'\ninput_device = 'Jabra'").unwrap();
+        assert_eq!(c.input_device.as_deref(), Some("Jabra"));
+        assert!(c.on_demand());
+        for mode in ["always", "sometimes"] {
+            let c: Config = toml::from_str(&format!("microphone = '{mode}'")).unwrap();
+            assert!(!c.on_demand());
+        }
+    }
+
+    #[test]
     fn language_is_optional_and_parses_when_present() {
         let c: Config = toml::from_str(r#"language = "hi""#).unwrap();
         assert_eq!(c.language.as_deref(), Some("hi"));

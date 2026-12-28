@@ -112,6 +112,9 @@ audio() {
     wireplumber >"$dir/wireplumber.log" 2>&1 & audio_jobs+=($!)
     pipewire-pulse >"$dir/pulse.log" 2>&1 & audio_jobs+=($!)
     until_ready 10 sink_ready
+    microphone
+}
+microphone() {
     # cpal uses native PipeWire. Expose the monitor as its default Audio/Source.
     pw-loopback -C speech --capture-props='stream.capture.sink=true' \
         --playback-props='media.class=Audio/Source node.name=parla_mic' \
@@ -119,9 +122,14 @@ audio() {
     until_ready 10 mic_ready
 }
 
+linked() { timeout 2 pw-link -l | grep -F '<- parla_mic:capture_FL' >/dev/null; }
+unlinked() {
+    local links
+    links=$(timeout 2 pw-link -l) && [[ $links != *'<- parla_mic:capture_FL'* ]]
+}
 ready() {
-    [[ $("$ctl" status) == Idle ]] &&
-        timeout 2 pw-link -l | grep -F '<- parla_mic:capture_FL' >/dev/null
+    [[ $("$ctl" status) == Idle ]] || return 1
+    [[ $name == on-demand ]] || { linked && grep -qF 'parlad: capturing' "$log"; }
 }
 boot() {
     env "$@" "$daemon" >"$log" 2>&1 & daemon_pid=$!
@@ -130,7 +138,7 @@ boot() {
         cat "$log" >&2
         exit 1
     fi
-    grep -F 'parlad: capturing' "$log"
+    [[ $name == on-demand ]] || grep -F 'parlad: capturing' "$log"
 }
 expect() {
     local actual
@@ -139,7 +147,7 @@ expect() {
     [[ $actual == "$2" ]]
 }
 play() {
-    expect start recording && timeout 25 pw-play --target speech "$1" && sleep .25
+    expect start recording && until_ready 5 linked && timeout 25 pw-play --target speech "$1" && sleep .25
 }
 paste() { timeout 2 wl-paste --no-newline; }
 has_marker() { [[ $(paste) == unchanged ]]; }
@@ -255,4 +263,19 @@ for rate in 44100 48000; do
     finish
 done
 report "$verdict"
+mic_replug() {
+    dictate || return 1
+    stop_jobs "${audio_jobs[-1]}"
+    unset 'audio_jobs[-1]'
+    until_ready 10 grep -F 'parlad: microphone disconnected' "$log" || return 1
+    microphone || return 1
+    until_ready 20 ready && kill -0 "$daemon_pid" &&
+        [[ $(grep -c 'parlad: capturing' "$log") == 2 ]] && dictate
+}
+on_demand() {
+    unlinked && dictate && until_ready 5 unlinked
+}
+run mic-replug
+sed -i '1i microphone = "on-demand"' "$XDG_CONFIG_HOME/parla/config.toml"
+run on-demand
 exit "$failed"

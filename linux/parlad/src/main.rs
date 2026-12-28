@@ -555,6 +555,60 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn missing_microphone_refuses_start_then_retries_and_records() {
+        let mut r = Recorder::new(Duration::from_secs(30), false);
+        let now = Instant::now();
+        for cmd in [Command::Start, Command::Toggle] {
+            assert!(r.edge(cmd, now).unwrap_err().starts_with("error:"));
+            assert_eq!(r.session.state(), session::State::Idle);
+            assert!(r.should_open(None));
+        }
+        r.capture = Some(audio::Capture::fake());
+        assert!(!r.should_open(None));
+        assert_eq!(r.edge(Command::Start, now), Ok(Edge::Began));
+        assert_eq!(r.edge(Command::Stop, now + Duration::from_secs(1)), Ok(Edge::Finished));
+        assert!(r.release().is_none());
+        assert!(r.capture.is_some());
+    }
+
+    #[test]
+    fn a_disconnect_discards_only_an_active_recording_and_only_once() {
+        for active in [false, true] {
+            let mut r = Recorder::new(Duration::from_secs(30), false);
+            r.capture = Some(audio::Capture::fake());
+            if active {
+                r.edge(Command::Start, Instant::now()).unwrap();
+            }
+            assert!(r.disconnect().is_none());
+            r.capture.as_ref().unwrap().fail();
+            assert_eq!(r.disconnect().unwrap().1, active);
+            assert!(r.disconnect().is_none());
+            assert_eq!(r.session.state(), session::State::Idle);
+            assert!(r.should_open(None));
+            assert_eq!(r.edge(Command::Stop, Instant::now()), Ok(Edge::Ignored));
+        }
+    }
+
+    #[test]
+    fn on_demand_opens_only_to_begin_and_releases_on_every_end() {
+        for end in [Command::Cancel, Command::Stop, Command::Toggle] {
+            let mut r = Recorder::new(Duration::from_secs(30), true);
+            assert!(!r.should_open(None));
+            assert!(!r.should_open(Some(Command::Stop)));
+            assert!(r.should_open(Some(Command::Start)));
+            assert!(r.should_open(Some(Command::Toggle)));
+            r.capture = Some(audio::Capture::fake());
+            let now = Instant::now();
+            assert_eq!(r.edge(Command::Start, now), Ok(Edge::Began));
+            assert!(!r.should_open(Some(Command::Start)));
+            assert!(r.release().is_none());
+            r.edge(end, now + Duration::from_secs(1)).unwrap();
+            assert!(r.release().is_some());
+            assert!(!r.should_open(None));
+        }
+    }
+
     fn outcome(text: &str, failure: Option<&str>) -> Outcome {
         Outcome {
             text: text.to_string(),

@@ -365,6 +365,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selection_is_the_first_case_insensitive_substring_or_no_device() {
+        let inputs = [("Laptop", 1), ("Jabra Evolve2 65 Mono", 2), ("Jabra Speak", 3)];
+        assert_eq!(select(&inputs, "jabra"), Some(1));
+        assert_eq!(select(&inputs, "EVOLVE2"), Some(1));
+        assert_eq!(select(&inputs, "Yeti"), None);
+    }
+
+    #[test]
+    fn silence_is_live_but_a_stalled_or_failed_stream_is_lost() {
+        let mic = Capture::fake();
+        mic.ring.received();
+        assert!(!mic.lost());
+        assert!(mic.ring.stalled(mic.ring.opened.elapsed() + Duration::from_secs(3)));
+        mic.ring.fail();
+        assert!(mic.lost());
+    }
+
+    #[test]
     fn downmix_averages_interleaved_channels() {
         // Stereo: L=1.0 R=0.0 => 0.5, then L=0.0 R=1.0 => 0.5
         assert_eq!(downmix_to_mono(&[1.0, 0.0, 0.0, 1.0], 2), vec![0.5, 0.5]);
