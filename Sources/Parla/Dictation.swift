@@ -783,9 +783,8 @@ extension AppDelegate {
         NSEvent.modifierFlags.intersection([.command, .control, .option, .shift, .function]).isEmpty
     }
 
-    /// Global shortcut only: capture while the destination app is frontmost,
-    /// before queueing work. No Hub button and no ASR/model path.
-    func runSelectedPreset() {
+    /// Capture the front app's selection before queueing the shortcut or pill action.
+    func runSelectedPreset(polish: Bool = false) {
         guard axGranted else { hud.show(.error("Allow Accessibility for Parla to use presets")); return }
         guard !updater.committing else { hud.show(.error("Parla is updating — try again in a moment")); return }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
@@ -805,7 +804,8 @@ extension AppDelegate {
         let configured = cleanupIsConfigured(settings: providerSettings, env: ProcessInfo.processInfo.environment, credentials: self.store.credentials)
         let nextGen = session.gen + 1
         selectionDestinations[nextGen] = token
-        _ = MainActor.assumeIsolated { invocation.keyboard(.startSavedPreset(settings: settings, cleanupConfigured: configured, selection: source, target: target)) }
+        _ = MainActor.assumeIsolated { invocation.keyboard(DictationCleanupOutput.selectionRequest(
+            settings: settings, configured: configured, selection: source, target: target, polish: polish)) }
         if session.gen != nextGen { selectionDestinations[nextGen] = nil }
     }
 
@@ -1099,6 +1099,17 @@ final class CorrectionWatcher {
 /// The production ordinary output seam, also exercised with explicit fake bottoms.
 /// All other origins keep the single-provider primitive and Pipeline semantics.
 enum DictationCleanupOutput {
+    static func selectionRequest(settings: Settings, configured: Bool, selection: String?, target: LandingProbe,
+                                 polish: Bool) -> DictationSession.Event {
+        var snapshot = settings
+        if polish {
+            snapshot.transformPresets = [.polish]
+            snapshot.selectedPresetID = TransformPreset.polish.id
+        }
+        let empty = polish && selection?.allSatisfy(\.isWhitespace) == true
+        return .startSavedPreset(settings: snapshot, cleanupConfigured: configured, selection: empty ? nil : selection, target: target)
+    }
+
     private static let withheld = CleanupError(description: "online cleanup withheld: secure input", userMessage: "cleanup skipped for secure input")
 
     static func selectionTransform(session: DictationSession.Session, instruction: String,

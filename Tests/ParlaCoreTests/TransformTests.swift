@@ -59,6 +59,32 @@ final class TransformTests: XCTestCase {
         XCTAssertFalse(fx.contains { if case .insertText = $0 { return true }; return false }, file: file, line: line)
     }
 
+    private let matching = TransformProbe(focus: .editable, selectionStillMatches: true, destinationStillMatches: true)
+
+    func testSavedPresetStillTrimsAndReplacesIdenticalText() throws {
+        let m = DictationSession()
+        var s = settings()
+        s.transformPresets[0].name = "Polish"
+        let session = try saved(m, s)
+        let fx = m.handle(.transformReady(session, text: " cat\n", probe: matching))
+        XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: true)))
+    }
+
+    func testSpokenCommandStillTrimsAndReplacesIdenticalText() throws {
+        let m = DictationSession()
+        _ = m.handle(.startCommand(settings: settings(), cleanupConfigured: true, focus: .editable, selection: "cat"))
+        _ = m.handle(.recorderStarted(gen: m.gen))
+        guard case .recording(let session) = m.state else { return XCTFail("no command") }
+        let fx = m.handle(.transformReady(session, text: " cat\n", probe: matching))
+        XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: true)))
+    }
+
+    func testDictatedPresetStillTrimsAndInsertsIdenticalText() throws {
+        let m = DictationSession(), (session, landed) = try pending(m, settings())
+        let fx = m.handle(.cleanReady(session, landed, text: " cat\n", failure: nil, focus: .editable))
+        XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: true)))
+    }
+
     func testLegacyDefaultsAndPresetSettingsRoundtrip() throws {
         let legacy = try JSONDecoder().decode(Settings.self, from: Data("{}".utf8))
         XCTAssertEqual(legacy.outputMode, .cleanup); XCTAssertTrue(legacy.transformPresets.isEmpty)

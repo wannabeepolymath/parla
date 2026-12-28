@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import ParlaCore
 @testable import Parla
@@ -34,6 +35,114 @@ final class HubTransformTests: XCTestCase {
         HotkeyMonitor.suspended = false
         try FileManager.default.removeItem(at: directory)
         try recordWave4BFixture(directory, "removed")
+    }
+
+    func testPolishUsesOnlyItsInstructionAndRechecksSecurityBeforeSending() async throws {
+        let preset = TransformPreset(name: "My preset", instruction: "Translate into French")
+        XCTAssertTrue(hub.savePreset(preset))
+        hub.selectPreset(preset.id)
+        let source = " \tPlease proofread teh text.\r\n "
+        let m = DictationSession(), client = Client()
+        let start = m.handle(DictationCleanupOutput.selectionRequest(settings: hub.settings, configured: true,
+            selection: source, target: .init(focus: .editable), polish: true))
+        let s = try XCTUnwrap(start.compactMap { if case .runSavedPreset(let s) = $0 { return s }; return nil }.first)
+        XCTAssertEqual(try hub.settings.selectedTransformPreset(), preset)
+        let instruction = try XCTUnwrap(s.preset?.intent)
+        let blocked = await DictationCleanupOutput.selectionTransform(session: s, instruction: instruction, secure: { true }) { _ in client }
+        XCTAssertNotNil(blocked?.failure)
+        XCTAssertNil(client.source)
+        let result = await DictationCleanupOutput.selectionTransform(session: s, instruction: instruction) { _ in client }
+        XCTAssertNil(result?.failure)
+        XCTAssertEqual(client.source, source)
+        XCTAssertEqual(client.instruction, TransformPreset.polish.instruction)
+        XCTAssertTrue(instruction.contains("Proofread"))
+    }
+
+    func testPolishRefusalsUseShortcutMessages() {
+        let m = DictationSession()
+        func request(_ text: String, _ focus: Inserter.FocusTarget, configured: Bool = true) -> [DictationSession.Effect] {
+            m.handle(DictationCleanupOutput.selectionRequest(settings: hub.settings, configured: configured,
+                selection: text, target: .init(focus: focus), polish: true))
+        }
+        for text in ["", " \t\n "] { XCTAssertEqual(request(text, .editable), [.hud(.error("Select text first"))]) }
+        XCTAssertEqual(request("secret", .secure), [.secureRefusal("Not available in password fields")])
+        XCTAssertEqual(request("text", .editable, configured: false), [.hud(.error("Turn on and set up cleanup to use presets"))])
+        XCTAssertEqual(m.gen, 0)
+    }
+
+    func testPolishPreservesBoundariesAndOnlyReplacesChangedVerifiedText() throws {
+        let source = " \tHello\r\n "
+        for (result, matches) in [("Hello!", true), ("Hello", true), ("Hello!", false), ("Hello", false)] {
+            let m = DictationSession()
+            let start = m.handle(DictationCleanupOutput.selectionRequest(settings: hub.settings, configured: true,
+                selection: source, target: .init(focus: .editable), polish: true))
+            let s = try XCTUnwrap(start.compactMap { if case .runSavedPreset(let s) = $0 { return s }; return nil }.first)
+            let probe = TransformProbe(focus: .editable, selectionStillMatches: matches, destinationStillMatches: matches)
+            let fx = m.handle(.transformReady(s, text: "\n" + result + "  ", probe: probe))
+            let expected = " \t" + result + "\r\n "
+            let inserts = fx.compactMap { if case .insertText(let t, _, _) = $0 { return t }; return nil }
+            XCTAssertEqual(inserts, matches && result != "Hello" ? [expected] : [])
+            XCTAssertEqual(fx.contains(.hud(.notice("Already clean"))), matches && result == "Hello")
+            let records: [(String?, TransformProvenance.Outcome)] = fx.compactMap {
+                if case .appendTransformHistory(_, let text, _, let provenance, _) = $0 { return (text, provenance.outcome) }
+                return nil
+            }
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(records.first?.0, expected)
+            XCTAssertEqual(records.first?.1, matches ? .completed : .parked)
+        }
+    }
+
+    func testPolishKeepsHistoryOffAndRefusesOverlongResultsIncludingRestoredSpaces() throws {
+        var settings = hub.settings
+        settings.historyEnabled = false
+        for text in ["same", String(repeating: "x", count: 2000)] {
+            let m = DictationSession()
+            let start = m.handle(DictationCleanupOutput.selectionRequest(settings: settings, configured: true,
+                selection: " same ", target: .init(focus: .editable), polish: true))
+            let s = try XCTUnwrap(start.compactMap { if case .runSavedPreset(let s) = $0 { return s }; return nil }.first)
+            let probe = TransformProbe(focus: .editable, selectionStillMatches: true, destinationStillMatches: true)
+            let fx = m.handle(.transformReady(s, text: text, probe: probe))
+            XCTAssertTrue(fx.contains(.hud(text == "same" ? .notice("Already clean") : .error("Transform failed"))))
+            XCTAssertFalse(fx.contains { switch $0 { case .insertText, .appendTransformHistory: return true; default: return false } })
+        }
+    }
+
+    @MainActor func testIdlePillClickRequiresSameControlAndDragNeverPolishes() throws {
+        let hud = HUD()
+        hud.wittyDraws = { false }
+        let panel = try XCTUnwrap(Mirror(reflecting: hud).children.first { $0.label == "panel" }?.value as? NSPanel)
+        panel.alphaValue = 0
+        defer { hud.showAlways = false; hud.hide() }
+        let pill = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? DraggablePill }.first)
+        var polishes = 0, opens = 0, drops = 0
+        hud.onPolish = { polishes += 1 }; hud.onScratchpad = { opens += 1 }
+        hud.showAlways = true
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertEqual(pill.accessibilityCustomActions()?.first?.name, "Polish selected text")
+        pill.onHover?(true)
+        XCTAssertEqual(pill.tools.compactMap { $0.accessibilityLabel() }, ["Polish selected text", "Open Scratchpad", "Move"])
+        XCTAssertTrue(pill.tools.allSatisfy { $0.image != nil })
+        pill.onHover?(false)
+        XCTAssertTrue(pill.tools.allSatisfy(\.isHidden))
+        pill.onHover?(true)
+        let points = pill.tools.map { pill.convert(NSPoint(x: $0.frame.midX, y: $0.frame.midY), to: nil) }
+        func mouse(_ type: NSEvent.EventType, _ index: Int) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: points[index], modifierFlags: [], timestamp: 0,
+                               windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        pill.mouseDown(with: mouse(.leftMouseDown, 1)); pill.mouseUp(with: mouse(.leftMouseUp, 0))
+        XCTAssertEqual(polishes + opens, 0)
+        for i in 0...1 {
+            pill.mouseDown(with: mouse(.leftMouseDown, i)); pill.mouseUp(with: mouse(.leftMouseUp, i))
+        }
+        XCTAssertEqual(polishes, 1); XCTAssertEqual(opens, 1)
+        let origin = panel.frame.origin
+        pill.onDragEnd = { drops += 1 }
+        pill.mouseDown(with: mouse(.leftMouseDown, 2)); pill.mouseDragged(with: mouse(.leftMouseDragged, 0))
+        pill.mouseUp(with: mouse(.leftMouseUp, 0))
+        XCTAssertNotEqual(panel.frame.origin, origin)
+        XCTAssertEqual(drops, 1); XCTAssertEqual(polishes, 1)
     }
 
     func testCancelStarterLeavesSavedPresetsAndOutputAlone() throws {

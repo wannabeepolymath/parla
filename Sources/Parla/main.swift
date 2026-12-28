@@ -510,6 +510,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let self else { return }
         let settings = self.store.load()
         self.recordings.configure(settings: settings, error: self.store.lastError)
+        self.hud.onPolish = { [weak self] in self?.runSelectedPreset(polish: true) }
+        self.hud.onScratchpad = { [weak self] in self?.openScratchpad() }
         self.hud.idleBarSize = HUD.idleSize(settings.hudIdleSize)
         self.hud.showAlways = settings.showHudAlways
         self.recorder.inputDeviceUID = settings.inputDeviceUID

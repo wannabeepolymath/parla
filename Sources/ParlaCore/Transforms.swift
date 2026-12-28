@@ -14,6 +14,13 @@ public struct TransformPreset: Codable, Equatable, Identifiable, Sendable {
     public var localPreserveSourceLanguage: Bool?
     public var targetLanguage: String
 
+    /// Process-local identity, never added to the user's presets.
+    public static let polish = TransformPreset(name: "Polish", instruction: """
+        Proofread the selected text. Fix only spelling, grammar, capitalization and punctuation. \
+        Preserve the writer's wording, voice, meaning, language, line breaks and formatting. \
+        If no correction is needed, return the text unchanged. Return only the text.
+        """, localPreserveSourceLanguage: true)
+
     public init(id: UUID = UUID(), name: String = "", kind: Kind = .rewrite,
                 instruction: String = "", targetLanguage: String = "", localPreserveSourceLanguage: Bool? = nil) {
         self.id = id; self.name = name; self.kind = kind

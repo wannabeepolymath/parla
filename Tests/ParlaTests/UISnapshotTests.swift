@@ -526,6 +526,32 @@ final class UISnapshotTests: XCTestCase {
 
     // MARK: - HUD
 
+    @MainActor func testIdlePillTools() throws {
+        let defaults = UserDefaults.standard, edge = "hudDockEdge"
+        let previous = defaults.object(forKey: edge)
+        defer { defaults.set(previous, forKey: edge) }
+        for side in ["bottom", "left", "right"] {
+            defaults.set(side, forKey: edge)
+            let hud = HUD()
+            hud.wittyDraws = { false }
+            let panel = try XCTUnwrap(Mirror(reflecting: hud).children.first { $0.label == "panel" }?.value as? NSPanel)
+            let contents = try XCTUnwrap(panel.contentView)
+            let pill = try XCTUnwrap(contents.subviews.compactMap { $0 as? DraggablePill }.first)
+            panel.alphaValue = 0
+            defer { hud.showAlways = false; hud.hide(); panel.orderOut(nil) }
+            hud.showAlways = true
+            for (suffix, appearance) in Self.appearances {
+                panel.appearance = NSAppearance(named: appearance)
+                for hovering in [false, true] {
+                    pill.onHover?(hovering)
+                    settle(0.1)
+                    XCTAssertEqual(pill.tools.filter { !$0.isHidden }.count, hovering ? 3 : 0)
+                    try write(contents, "pill-\(side)-\(hovering ? "hover" : "idle")-\(suffix)")
+                }
+            }
+        }
+    }
+
     @MainActor func testHUD() throws {
         let hud = HUD()
         let panel = try XCTUnwrap(Mirror(reflecting: hud).children.first { $0.label == "panel" }?.value as? NSPanel)

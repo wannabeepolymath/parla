@@ -1098,14 +1098,23 @@ public final class DictationSession {
     private func transformReady(_ s: Session, text: String, probe: TransformProbe,
                                 failure: String?, metrics: PipelineMetrics?) -> [Effect] {
         if s.gen != gen { s.operation.diagnostics?.update { $0.staleCompletion = true } }
-        let transformed = failure == nil ? try? IntentionalTransform.result(text, source: s.selection) : nil
+        var transformed = failure == nil ? try? IntentionalTransform.result(text, source: s.selection) : nil
+        let polish = s.preset == .polish
+        if polish, let body = transformed {
+            let leading = s.selection.prefix(while: \.isWhitespace)
+            let trailing = s.selection.reversed().prefix(while: \.isWhitespace).reversed()
+            let restored = String(leading) + body + String(trailing)
+            transformed = restored.count <= max(2000, 6 * s.selection.count) ? restored : nil
+        }
         let safe = s.gen == gen && probe.focus != .secure
             && (probe.focus == .editable || probe.focus == .unknown)
             && probe.destinationStillMatches && probe.selectionStillMatches
         if !safe { s.operation.diagnostics?.disposition(s.gen != gen ? .staleGeneration : probe.focus == .secure ? .secure : !probe.destinationStillMatches ? .destinationChanged : .selectionChanged) }
         if transformed == nil { s.operation.diagnostics?.disposition(.resultUnavailable) }
         var fx: [Effect] = []
-        if let transformed, safe {
+        if polish, safe, transformed == s.selection {
+            fx.append(.hud(.notice("Already clean")))
+        } else if let transformed, safe {
             let target = s.transformTarget
             let category = TextRules.category(bundleID: target?.bundleID ?? probe.bundleID,
                                               browserURL: target?.browserURL ?? probe.browserURL)

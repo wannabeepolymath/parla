@@ -44,6 +44,11 @@ final class HUD: @unchecked Sendable {
     /// The note pill's one control: Stop while recording, Open once saved.
     var onNoteStop: () -> Void = {}
     var onNoteOpen: () -> Void = {}
+    var onPolish: () -> Void = {}
+    var onScratchpad: () -> Void = {}
+    private let polish = HUDActionButton(frame: .zero)
+    private let scratchpad = HUDActionButton(frame: .zero)
+    private let grip = HUDActionButton(frame: .zero)
     private let noteButton = HUDActionButton(frame: .zero)
     private var canceledCaptureView: CanceledCaptureView = .empty
     private var undoButton = CanceledCaptureButton(title: "Undo", target: nil, action: nil)
@@ -61,6 +66,9 @@ final class HUD: @unchecked Sendable {
         discardButton.setAccessibilityLabel("Discard canceled dictation")
     }
     private func clearActions(notify: Bool) {
+        hideTools()
+        pill.setAccessibilityCustomActions(nil)
+        pill.setAccessibilityElement(false)
         actionNotice = nil
         noteButton.isHidden = true
         label.usesSingleLineMode = true; label.maximumNumberOfLines = 1 // a two-line note notice is over
@@ -320,6 +328,30 @@ final class HUD: @unchecked Sendable {
         }
         pill.onDragStart = { [weak self] in self?.beginDragChip() }
         pill.onDragEnd = { [weak self] in self?.snapToNearestEdge() }
+        pill.onHover = { [weak self] in self?.hover($0) }
+        pill.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                                           owner: pill, userInfo: nil))
+        pill.tools = [polish, scratchpad, grip]
+        for (button, title, icon) in [(polish, "Polish selected text", "sparkle"),
+                                     (scratchpad, "Open Scratchpad", "square.and.pencil"),
+                                     (grip, "Move", "circle.grid.3x3.fill")] {
+            button.isBordered = false
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+            button.imagePosition = .imageOnly
+            button.contentTintColor = button === grip ? .lightGray : .white
+            button.toolTip = title
+            button.setAccessibilityLabel(title)
+            button.isHidden = true
+            pill.addSubview(button)
+        }
+        polish.handler = { [weak self] in
+            guard let self, panel.isVisible, !polish.isHidden else { return }
+            onPolish()
+        }
+        scratchpad.handler = { [weak self] in
+            guard let self, panel.isVisible, !scratchpad.isHidden else { return }
+            onScratchpad()
+        }
 
         // Display set changed (external screen plugged/unplugged, resolution
         // switch): the panel's absolute origin is stale in the new coordinate
@@ -352,7 +384,16 @@ final class HUD: @unchecked Sendable {
     /// Moves the panel to the idle auto-position (or a passed target screen),
     /// animating the panel origin alongside the pill morph.
     private func collapse(animated: Bool, to screen: NSScreen? = nil) {
+        hideTools()
         isIdle = true
+        pill.setAccessibilityElement(true)
+        pill.setAccessibilityRole(.group)
+        pill.setAccessibilityLabel("Parla")
+        pill.setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Polish selected text") { [weak self] in
+            guard let self, isIdle, panel.isVisible else { return false }
+            onPolish()
+            return true
+        }])
         showSphere(false)
         label.isHidden = true
         noteButton.isHidden = true
@@ -372,6 +413,33 @@ final class HUD: @unchecked Sendable {
             pill.layer?.cornerRadius = radius
             if let target { panel.setFrameOrigin(target) }
         }
+    }
+
+    private func hideTools() {
+        guard !polish.isHidden else { return }
+        for button in pill.tools { button.isHidden = true }
+        panel.setContentSize(NSSize(width: 284, height: 68))
+    }
+
+    private func hover(_ inside: Bool) {
+        guard isIdle, showAlways, panel.isVisible, appIcon.isHidden, shown == nil,
+              inside == polish.isHidden else { return }
+        guard inside else { collapse(animated: false); return }
+        let screen = currentScreen()
+        let side = dockEdge == .left || dockEdge == .right
+        if side { panel.setContentSize(NSSize(width: 284, height: 120)) }
+        let size = side ? NSSize(width: 36, height: 96) : NSSize(width: 140, height: 34)
+        pill.frame = NSRect(x: (panel.frame.width - size.width) / 2, y: (panel.frame.height - size.height) / 2,
+                            width: size.width, height: size.height)
+        pill.layer?.cornerRadius = min(size.width, size.height) / 2
+        polish.attributedTitle = NSAttributedString(string: side ? "" : " Polish",
+            attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+        polish.imagePosition = side ? .imageOnly : .imageLeading
+        grip.frame = side ? NSRect(x: 2, y: 3, width: 32, height: 28) : NSRect(x: 3, y: 1, width: 28, height: 32)
+        polish.frame = side ? NSRect(x: 2, y: 63, width: 32, height: 30) : NSRect(x: 31, y: 1, width: 74, height: 32)
+        scratchpad.frame = side ? NSRect(x: 2, y: 32, width: 32, height: 31) : NSRect(x: 105, y: 1, width: 32, height: 32)
+        for button in pill.tools { button.isHidden = false }
+        if let screen { panel.setFrameOrigin(dockOrigin(idle: true, on: screen)) }
     }
 
     /// Expand to the full active pill. Animates (pill + panel origin) only when
@@ -647,7 +715,8 @@ final class HUD: @unchecked Sendable {
     private func dockOrigin(idle: Bool, on screen: NSScreen) -> NSPoint {
         let vis = screen.visibleFrame, f = screen.frame
         let margin: CGFloat = idle ? 10 : 16
-        let pf = idle ? idlePillFrame(for: dockEdge) : NSRect(origin: .zero, size: panel.frame.size).insetBy(dx: 12, dy: 12)
+        let pf = idle ? (polish.isHidden ? idlePillFrame(for: dockEdge) : pill.frame)
+            : NSRect(origin: .zero, size: panel.frame.size).insetBy(dx: 12, dy: 12)
         let px: CGFloat, py: CGFloat
         switch dockEdge {
         case .bottom, .top:
@@ -666,6 +735,7 @@ final class HUD: @unchecked Sendable {
     /// with the cursor. Mid-dictation drags keep the full pill (it shows state).
     private func beginDragChip() {
         guard isIdle else { return }
+        hideTools()
         let chip = chipFrame()
         appIcon.frame = chip.insetBy(dx: 6, dy: 6).offsetBy(dx: -chip.minX, dy: -chip.minY)
         appIcon.isHidden = false
@@ -739,6 +809,21 @@ final class HUD: @unchecked Sendable {
 /// confuse a programmatic panel move with a user drag. Subviews (label, sphere)
 /// don't handle mouseDown, so it bubbles up to here.
 final class DraggablePill: NSView {
+    var tools: [HUDActionButton] = []
+    var onHover: ((Bool) -> Void)?
+    private weak var pressed: HUDActionButton?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { if dragOffset == nil { onHover?(true) } }
+    override func mouseExited(with event: NSEvent) { if !didDrag { onHover?(false) } }
+    // Keep the entire gesture on the pill, including a drag starting on a button.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return tools.contains { $0 === hit } ? self : hit
+    }
+    private func tool(at event: NSEvent) -> HUDActionButton? {
+        let point = convert(event.locationInWindow, from: nil)
+        return tools.first { !$0.isHidden && $0.frame.contains(point) }
+    }
     /// Called once when a real drag begins (first mouseDragged of a press).
     var onDragStart: (() -> Void)?
     /// Called after a real drag (not a plain click); the window is at its dropped origin.
@@ -747,23 +832,32 @@ final class DraggablePill: NSView {
     private var didDrag = false       // plain clicks must not pin the pill
 
     override func mouseDown(with event: NSEvent) {
-        guard let win = window else { return }
+        guard window != nil else { return }
         didDrag = false
-        let m = NSEvent.mouseLocation
-        dragOffset = NSPoint(x: m.x - win.frame.origin.x, y: m.y - win.frame.origin.y)
+        pressed = tool(at: event)
+        dragOffset = event.locationInWindow
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let win = window, let off = dragOffset else { return }
-        if !didDrag { didDrag = true; onDragStart?() }
-        let m = NSEvent.mouseLocation
+        guard let win = window, var off = dragOffset else { return }
+        let m = win.convertPoint(toScreen: event.locationInWindow)
+        if !didDrag {
+            didDrag = true
+            let fromBar = tools.contains { !$0.isHidden }
+            onDragStart?()
+            if fromBar {
+                // The drag chip replaces the whole bar. Keep it under the pointer.
+                off = NSPoint(x: win.frame.width / 2, y: win.frame.height / 2)
+                dragOffset = off
+            }
+        }
         win.setFrameOrigin(NSPoint(x: m.x - off.x, y: m.y - off.y))
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { dragOffset = nil; didDrag = false }
-        guard didDrag, window != nil else { return }
-        onDragEnd?()
+        defer { dragOffset = nil; didDrag = false; pressed = nil }
+        if didDrag { onDragEnd?() }
+        else if let pressed, pressed === tool(at: event) { pressed.handler() }
     }
 }
 

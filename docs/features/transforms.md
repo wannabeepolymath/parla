@@ -1,5 +1,7 @@
 # Intentional transforms and dictation output
 
+Hover over the idle pill and choose **Polish** to proofread selected text with your cleanup provider. On a side dock, choose the sparkle icon. VoiceOver also offers **Polish selected text** on the idle pill. Polish uses a fixed same-language instruction and leaves your saved presets and output choice alone. It restores the selection’s outer whitespace before the usual single-line and terminal safeguards. If the verified selection is unchanged, **Already clean** appears without a paste. With History enabled, the same single transform entry records the original and result.
+
 In **Rewrite Presets**, choose **Add Preset** to start from scratch or **Customize…** beside a starter. **Coding prompt** turns a spoken request into instructions for an AI coding agent. **Roman Hinglish** keeps Hindi and English in the order spoken and writes Hindi in Roman letters.
 
 Edit the name and instruction, then choose **Save Preset**. Cancel discards the draft. A starter is hidden while a saved preset has the same name, ignoring capitalization and surrounding whitespace. Rename or delete that preset to see the starter again.

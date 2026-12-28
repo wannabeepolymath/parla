@@ -246,6 +246,8 @@ preview only — that text is never inserted and never stored.
 
 ## Command mode
 
+To proofread without speaking, select text in another app, hover over the idle pill and click **Polish**. Parla asks your cleanup provider to fix spelling, grammar and punctuation while keeping your wording and formatting. If nothing changes, the pill says **Already clean**. You can also open Scratchpad or drag the grip to move the pill.
+
 Select some text, hold **⇧+fn**, speak an instruction (e.g. "make this more
 formal"), and release: the selection is transformed by the cleanup model and
 typed over it. Unlike dictation, command mode **requires cleanup to be
