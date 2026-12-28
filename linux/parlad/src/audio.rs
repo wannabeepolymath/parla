@@ -99,7 +99,11 @@ pub fn resample_to_16k(input: &[f32], from: u32) -> Vec<f32> {
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 { a } else { gcd(b, a % b) }
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 /// The real implementation writes into a caller-owned buffer, because the only
@@ -203,7 +207,10 @@ impl Ring {
         // still cannot reallocate.
         self.samples.clear();
         self.mark = 0;
-        Recording { samples, rate: self.rate }
+        Recording {
+            samples,
+            rate: self.rate,
+        }
     }
 }
 
@@ -292,10 +299,7 @@ impl Capture {
         }?;
         // cpal 0.18 no longer auto-starts streams.
         stream.play()?;
-        Ok(Self {
-            ring,
-            _stream: stream,
-        })
+        Ok(Self { ring, _stream: stream })
     }
 
     /// Stamp the current buffer position as the start of a dictation.
@@ -611,7 +615,9 @@ mod tests {
         let y = resample_to_16k(&sine(1_000.0, 44_100, 1.0), 44_100);
         let ideal = sine(1_000.0, TARGET_RATE, 1.0);
         let edge = TARGET_RATE as usize / 50;
-        let worst = (edge..y.len() - edge).map(|i| (y[i] - ideal[i]).abs()).fold(0.0, f32::max);
+        let worst = (edge..y.len() - edge)
+            .map(|i| (y[i] - ideal[i]).abs())
+            .fold(0.0, f32::max);
         assert!(worst < 0.005, "worst error {worst}");
     }
 

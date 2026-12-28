@@ -102,11 +102,7 @@ where
     }
 }
 
-async fn handle_conn<F, Fut>(
-    stream: UnixStream,
-    handler: F,
-    read_timeout: Duration,
-) -> anyhow::Result<()>
+async fn handle_conn<F, Fut>(stream: UnixStream, handler: F, read_timeout: Duration) -> anyhow::Result<()>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = String>,
@@ -230,7 +226,10 @@ mod tests {
         // descriptor table burns a core and recovers no faster for it.
         assert_eq!(accept_retry_delay(&Error::from_raw_os_error(24)), Some(ACCEPT_BACKOFF));
         assert_eq!(accept_retry_delay(&Error::from_raw_os_error(23)), Some(ACCEPT_BACKOFF));
-        assert!(ACCEPT_BACKOFF > Duration::ZERO, "the fd-pressure backoff must actually pause");
+        assert!(
+            ACCEPT_BACKOFF > Duration::ZERO,
+            "the fd-pressure backoff must actually pause"
+        );
         // A genuinely broken listener must still take the daemon down, rather
         // than spin forever pretending to serve hotkeys.
         assert_eq!(accept_retry_delay(&Error::from(ErrorKind::InvalidInput)), None);
@@ -273,9 +272,7 @@ mod tests {
             received.set(line);
             async { "ok".to_string() }
         };
-        handle_conn(server, handler, COMMAND_READ_TIMEOUT)
-            .await
-            .unwrap();
+        handle_conn(server, handler, COMMAND_READ_TIMEOUT).await.unwrap();
         assert_eq!(received.into_inner(), "x".repeat(MAX_COMMAND_BYTES as usize));
     }
 }

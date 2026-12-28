@@ -163,7 +163,10 @@ fn main() {
     // Short-circuits before the socket on purpose: `parlactl setup` is what a
     // user runs *because* parlad is not running yet.
     if cmd == "setup" {
-        print!("{}", setup_snippet_from(std::env::var_os("XDG_CURRENT_DESKTOP").as_deref()));
+        print!(
+            "{}",
+            setup_snippet_from(std::env::var_os("XDG_CURRENT_DESKTOP").as_deref())
+        );
         return;
     }
 
@@ -193,7 +196,10 @@ fn main() {
     // could reply — a malformed line, or a crash mid-connection. Printing
     // nothing and exiting 0 would make that indistinguishable from success.
     if reply.trim().is_empty() {
-        die(format!("parlad closed the connection without replying ({})", path.display()));
+        die(format!(
+            "parlad closed the connection without replying ({})",
+            path.display()
+        ));
     }
     print!("{reply}");
 }
@@ -308,7 +314,8 @@ mod tests {
         // Nothing pasteable: a niri user given a binding would paste it, reload,
         // and get silence with no error anywhere.
         assert!(
-            niri.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')),
+            niri.lines()
+                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')),
             "{niri}"
         );
         // The fallback also fires for GNOME, KDE and anything unrecognised, so

@@ -1,0 +1,2 @@
+# The existing code is written to 120 columns; the default 100 would reflow twice as much.
+max_width = 120

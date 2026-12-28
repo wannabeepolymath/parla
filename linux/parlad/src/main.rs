@@ -180,7 +180,10 @@ impl App {
         let commit = || lock(&self.ledger).commit(mine);
         let produce = self.clone().produce(job.recording, stale.clone());
         let output = &self.cfg.output;
-        owned(stale, commit, produce, |text| async move { deliver::send(output, &text).await }).await
+        owned(stale, commit, produce, |text| async move {
+            deliver::send(output, &text).await
+        })
+        .await
     }
 
     /// Whisper then cleanup. `stale` also aborts the whisper pass natively.
@@ -281,9 +284,7 @@ fn delivered(
     runtime: Option<&std::ffi::OsStr>,
 ) -> (Message, String) {
     use deliver::Delivery::*;
-    let fallback = |why: Option<&str>| {
-        why.map(|s| format!(" (could not type — {s})")).unwrap_or_default()
-    };
+    let fallback = |why: Option<&str>| why.map(|s| format!(" (could not type — {s})")).unwrap_or_default();
     let action = match result {
         Typed => "Typed".to_string(),
         Copied(why) => format!("Copied{}", fallback(why)),
@@ -345,8 +346,17 @@ fn keep_words(runtime: Option<&std::ffi::OsStr>, text: &str) -> Option<std::path
     }
     let path = dir.join("last-dictation.txt");
     let tmp = dir.join(format!(".last-dictation-{}", std::process::id()));
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).ok()?;
-    if file.write_all(text.as_bytes()).and_then(|_| fs::rename(&tmp, &path)).is_err() {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .ok()?;
+    if file
+        .write_all(text.as_bytes())
+        .and_then(|_| fs::rename(&tmp, &path))
+        .is_err()
+    {
         let _ = fs::remove_file(tmp);
         return None;
     }
@@ -364,14 +374,15 @@ fn preview(text: &str) -> String {
     if one_line.chars().count() <= PREVIEW_CHARS {
         return one_line;
     }
-    format!(
-        "{}…",
-        one_line.chars().take(PREVIEW_CHARS - 1).collect::<String>()
-    )
+    format!("{}…", one_line.chars().take(PREVIEW_CHARS - 1).collect::<String>())
 }
 
 fn task_panic(task: &str, e: &JoinError, log_transcripts: bool) -> String {
-    let detail = if log_transcripts { format!(": {e}") } else { String::new() };
+    let detail = if log_transcripts {
+        format!(": {e}")
+    } else {
+        String::new()
+    };
     format!("parlad: {task} task panicked{detail}")
 }
 
@@ -553,7 +564,10 @@ mod tests {
 
     #[test]
     fn a_transcript_with_speech_in_it_is_passed_through() {
-        assert_eq!(transcript(false, Ok(Ok("hello there".into())), false), Ok("hello there".into()));
+        assert_eq!(
+            transcript(false, Ok(Ok("hello there".into())), false),
+            Ok("hello there".into())
+        );
     }
 
     #[test]
@@ -577,19 +591,23 @@ mod tests {
         // A JoinError cannot be constructed by hand, so this makes a real one.
         // Silence here would be the worst outcome in the pipeline: the key was
         // released, the audio is gone, and nothing at all happened.
-        let panicked = tokio::task::spawn_blocking(|| -> anyhow::Result<String> {
-            panic!("whisper segfaulted in spirit")
-        })
-        .await;
+        let panicked =
+            tokio::task::spawn_blocking(|| -> anyhow::Result<String> { panic!("whisper segfaulted in spirit") }).await;
         let e = panicked.as_ref().unwrap_err();
         assert_eq!(task_panic("dictation", e, false), "parlad: dictation task panicked");
         assert!(task_panic("dictation", e, true).contains("whisper segfaulted in spirit"));
         let l = std::panic::Location::caller();
-        assert_eq!(panic_line(Some(l)), format!("parlad: panic at {}:{}", file!(), l.line()));
+        assert_eq!(
+            panic_line(Some(l)),
+            format!("parlad: panic at {}:{}", file!(), l.line())
+        );
         assert_eq!(panic_line(None), "parlad: panic at unknown location");
         assert!(private_hook(false).is_some());
         assert!(private_hook(true).is_none());
-        assert_eq!(transcript(false, panicked, false), Err("Transcription failed — see log"));
+        assert_eq!(
+            transcript(false, panicked, false),
+            Err("Transcription failed — see log")
+        );
     }
 
     #[test]
@@ -607,7 +625,10 @@ mod tests {
 
     #[test]
     fn cancel_while_idle_revokes_pending_jobs_or_is_ignored() {
-        let ledger = StdMutex::new(Ledger { epoch: 7, ..Ledger::default() });
+        let ledger = StdMutex::new(Ledger {
+            epoch: 7,
+            ..Ledger::default()
+        });
         assert_eq!(cancel_idle(&ledger), "ignored");
         assert_eq!(lock(&ledger).epoch, 7);
         lock(&ledger).pending = 2;
@@ -634,14 +655,20 @@ mod tests {
         )
         .await;
         let (copied, out) = msg.unwrap();
-        assert_eq!(delivered(copied, out, false, None).0.1, "Copied: kept");
+        assert_eq!(delivered(copied, out, false, None).0 .1, "Copied: kept");
         assert_eq!(reply.get(), "ignored");
         lock(&ledger).done();
         assert_eq!(cancel_idle(&ledger), "ignored", "nothing left pending");
     }
 
     fn job(epoch: u64, len: usize) -> Job {
-        Job { epoch, recording: audio::Recording { samples: vec![0.0; len], rate: audio::TARGET_RATE } }
+        Job {
+            epoch,
+            recording: audio::Recording {
+                samples: vec![0.0; len],
+                rate: audio::TARGET_RATE,
+            },
+        }
     }
 
     /// Drives `work` with a pipeline that runs the real `owned` checks around
@@ -670,7 +697,10 @@ mod tests {
                     }
                     tokio::task::yield_now().await;
                     log.lock().unwrap().push(format!("end {id}"));
-                    Ok(Outcome { text: format!("text {id}"), failure: None })
+                    Ok(Outcome {
+                        text: format!("text {id}"),
+                        failure: None,
+                    })
                 };
                 let deliver = |t: String| async move {
                     copied.lock().unwrap().push(t);
@@ -723,7 +753,7 @@ mod tests {
     fn typing_and_fallback_share_the_cleanup_notification() {
         use deliver::Delivery::*;
         let text = "Café at six?";
-        let message = |result, why| delivered(result, outcome(text, why), false, None).0.1;
+        let message = |result, why| delivered(result, outcome(text, why), false, None).0 .1;
         assert_eq!(message(Typed, None), "Typed: Café at six?");
         assert_eq!(message(Typed, Some("offline")), "Typed (raw — offline): Café at six?");
         assert_eq!(
@@ -744,14 +774,21 @@ mod tests {
             || false,
             async { Ok(outcome("Café at six?", None)) },
             |_| async { panic!("typed a revoked dictation") },
-        ).await;
+        )
+        .await;
         assert_eq!(msg.unwrap_err(), CANCELLED);
     }
 
     #[test]
     fn a_clean_result_is_announced_as_copied() {
         assert_eq!(
-            delivered(deliver::Delivery::Copied(None), outcome("Ship it on Friday.", None), false, None).0,
+            delivered(
+                deliver::Delivery::Copied(None),
+                outcome("Ship it on Friday.", None),
+                false,
+                None
+            )
+            .0,
             ("Parla", "Copied: Ship it on Friday.".to_string(), TOAST)
         );
     }
@@ -762,12 +799,14 @@ mod tests {
         // reason. Dropping the reason leaves the user with unpunctuated speech
         // on the clipboard and no idea that cleanup is misconfigured.
         assert_eq!(
-            delivered(deliver::Delivery::Copied(None), outcome("ship it friday", Some("no API key")), false, None).0,
-            (
-                "Parla",
-                "Copied (raw — no API key): ship it friday".to_string(),
-                TOAST
+            delivered(
+                deliver::Delivery::Copied(None),
+                outcome("ship it friday", Some("no API key")),
+                false,
+                None
             )
+            .0,
+            ("Parla", "Copied (raw — no API key): ship it friday".to_string(), TOAST)
         );
     }
 
@@ -779,7 +818,12 @@ mod tests {
         assert_eq!(body, format!("Copied: {}", preview(&text)));
         let (_, log) = delivered(deliver::Delivery::Copied(None), outcome(&text, None), true, None);
         assert_eq!(log, format!("Parla — {body}"));
-        let (_, log) = delivered(deliver::Delivery::Copied(None), outcome(&text, Some("no API key")), false, None);
+        let (_, log) = delivered(
+            deliver::Delivery::Copied(None),
+            outcome(&text, Some("no API key")),
+            false,
+            None,
+        );
         assert_eq!(log, "Parla — Copied (raw) — 80 chars");
     }
 
@@ -846,7 +890,10 @@ mod tests {
         );
         assert_eq!(log, format!("Parla — clipboard failed — {long} (also in the log)"));
         assert_eq!(summary, "Parla — clipboard failed");
-        assert!(body.starts_with(long), "the untruncated text is the only copy left: {body}");
+        assert!(
+            body.starts_with(long),
+            "the untruncated text is the only copy left: {body}"
+        );
         assert!(body.contains("log"), "no recovery route offered: {body}");
         // ...and it must not time out. Four seconds is not enough to read a
         // paragraph out of a toast, let alone retype one.

@@ -100,7 +100,9 @@ impl Config {
             Ok(c) => c,
             Err(e) => {
                 // TOML diagnostics quote the source, including snippets and credentials.
-                let line = e.span().map_or(1, |s| 1 + text.bytes().take(s.start).filter(|b| *b == b'\n').count());
+                let line = e
+                    .span()
+                    .map_or(1, |s| 1 + text.bytes().take(s.start).filter(|b| *b == b'\n').count());
                 eprintln!("parla-core: ignoring {}: invalid config at line {line}", path.display());
                 Self::default()
             }
@@ -111,8 +113,7 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = toml::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let text = toml::to_string_pretty(self).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         std::fs::write(path, text)
     }
 }
@@ -249,7 +250,10 @@ mod tests {
         // by Cleanup's impl rather than needing its own.
         let secret = "sk-ant-SECRET-VALUE";
         let c = Config {
-            cleanup: Cleanup { api_key: Some(secret.into()), ..Default::default() },
+            cleanup: Cleanup {
+                api_key: Some(secret.into()),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(!format!("{c:?}").contains(secret));

@@ -93,7 +93,11 @@ impl Session {
                 let short = self.started.is_some_and(|t| now.duration_since(t) < SHORT_TAP);
                 self.state = State::Idle;
                 self.started = None;
-                if short { Edge::Cancelled } else { Edge::Finished }
+                if short {
+                    Edge::Cancelled
+                } else {
+                    Edge::Finished
+                }
             }
             (Command::Cancel, State::Recording) => {
                 self.state = State::Idle;
@@ -239,7 +243,10 @@ mod tests {
         let t0 = Instant::now();
         s.handle(Command::Start, t0);
         // Under 200ms is a fumbled key, not dictation — same rule as macOS.
-        assert_eq!(s.handle(Command::Stop, t0 + Duration::from_millis(120)), Edge::Cancelled);
+        assert_eq!(
+            s.handle(Command::Stop, t0 + Duration::from_millis(120)),
+            Edge::Cancelled
+        );
     }
 
     #[test]

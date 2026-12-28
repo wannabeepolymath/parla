@@ -83,7 +83,9 @@ fn api_key(cfg: &Cleanup, lookup: impl FnOnce(&str) -> Option<String>) -> Option
 /// Keep URL credentials, paths, query strings and unknown provider values out of the journal.
 pub fn destination(cfg: &Cleanup) -> String {
     let host = match cfg.provider.as_str() {
-        "none" => return "cleanup off — dictations stay on this machine (set cleanup.provider to enable cleanup)".into(),
+        "none" => {
+            return "cleanup off — dictations stay on this machine (set cleanup.provider to enable cleanup)".into()
+        }
         "anthropic" => "api.anthropic.com".to_string(),
         "openai-compatible" => {
             let url = cfg.base_url.as_deref().and_then(|s| reqwest::Url::parse(s).ok());
@@ -146,14 +148,23 @@ fn finish(json: &serde_json::Value, transcript: &str, ctx: &Context) -> Outcome 
     if cleaned.chars().count() > allowance(transcript, &ctx.snippets) {
         return keep_raw("cleanup returned invalid text");
     }
-    Outcome { text: cleaned, failure: None }
+    Outcome {
+        text: cleaned,
+        failure: None,
+    }
 }
 
 /// Never returns Err. Every failure yields the raw transcript plus a reason, so
 /// a broken provider config degrades to "you get your words, unpolished".
 pub async fn clean(transcript: &str, ctx: &Context, cfg: &Cleanup) -> Outcome {
-    let raw = || Outcome { text: transcript.to_string(), failure: None };
-    let fail = |why: &str| Outcome { text: transcript.to_string(), failure: Some(why.into()) };
+    let raw = || Outcome {
+        text: transcript.to_string(),
+        failure: None,
+    };
+    let fail = |why: &str| Outcome {
+        text: transcript.to_string(),
+        failure: Some(why.into()),
+    };
 
     if cfg.provider == "none" {
         return raw();
@@ -253,14 +264,20 @@ mod tests {
 
     #[test]
     fn startup_names_only_the_host_and_provider() {
-        let mut cfg: Cleanup = toml::from_str(r#"
+        let mut cfg: Cleanup = toml::from_str(
+            r#"
             provider = "openai-compatible"
             base_url = "https://user:secret@api.groq.com/openai/v1?token=private"
             model = "openai/gpt-oss-120b"
             api_key_env = "GROQ_API_KEY"
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         assert_eq!(api_key(&cfg, |name| Some(name.into())).as_deref(), Some("GROQ_API_KEY"));
-        assert_eq!(destination(&cfg), "cleanup via openai-compatible — each transcript is sent to api.groq.com");
+        assert_eq!(
+            destination(&cfg),
+            "cleanup via openai-compatible — each transcript is sent to api.groq.com"
+        );
         cfg.base_url = Some("secret".into());
         assert_eq!(destination(&cfg), "cleanup unavailable — check cleanup.base_url");
         cfg.provider = "secret".into();
@@ -342,7 +359,10 @@ mod tests {
         // inside a 206-character ceiling, but 300 bytes is not, so a byte
         // comparison throws away a good cleanup and hands back raw speech.
         let cleaned = "あ".repeat(100);
-        assert!(cleaned.len() > allowance("日本語", &empty), "the test needs a byte/char gap");
+        assert!(
+            cleaned.len() > allowance("日本語", &empty),
+            "the test needs a byte/char gap"
+        );
         let out = finish(&openai(&cleaned), "日本語", &Context::default());
         assert_eq!(out.text, cleaned);
         assert_eq!(out.failure, None);
@@ -429,14 +449,21 @@ mod tests {
             model: None,
             ..Default::default()
         };
-        let with_model = Cleanup { model: Some("m".into()), ..no_model.clone() };
+        let with_model = Cleanup {
+            model: Some("m".into()),
+            ..no_model.clone()
+        };
         assert_eq!(
             status_reason(400, &no_model),
             "cleanup rejected the request: set cleanup.model"
         );
         assert_eq!(status_reason(400, &with_model), "cleanup API error");
         // Anthropic supplies its own default model, so a 400 there is something else.
-        let anthropic = Cleanup { provider: "anthropic".into(), model: None, ..Default::default() };
+        let anthropic = Cleanup {
+            provider: "anthropic".into(),
+            model: None,
+            ..Default::default()
+        };
         assert_eq!(status_reason(400, &anthropic), "cleanup API error");
     }
 
@@ -583,7 +610,10 @@ mod tests {
 
     #[tokio::test]
     async fn provider_none_returns_the_raw_transcript_with_no_failure() {
-        let cfg = Cleanup { provider: "none".into(), ..Default::default() };
+        let cfg = Cleanup {
+            provider: "none".into(),
+            ..Default::default()
+        };
         let out = clean("um hello there", &Context::default(), &cfg).await;
         assert_eq!(out.text, "um hello there");
         assert_eq!(out.failure, None);

@@ -91,7 +91,12 @@ async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<
     // Include writing in the deadline: a child that never reads can fill
     // the pipe before we even reach wait(). wait() closes stdin for EOF.
     let run = async {
-        child.stdin.as_mut().expect("piped stdin").write_all(text.as_bytes()).await?;
+        child
+            .stdin
+            .as_mut()
+            .expect("piped stdin")
+            .write_all(text.as_bytes())
+            .await?;
         child.wait().await
     };
     match tokio::time::timeout(limit, run).await {
@@ -126,10 +131,7 @@ pub async fn to_clipboard(text: &str) -> anyhow::Result<()> {
     let prepare = move || {
         let mut opts = Options::new();
         opts.foreground(true);
-        Ok(opts.prepare_copy(
-            Source::Bytes(text.into_bytes().into_boxed_slice()),
-            MimeType::Text,
-        )?)
+        Ok(opts.prepare_copy(Source::Bytes(text.into_bytes().into_boxed_slice()), MimeType::Text)?)
     };
     // Nobody listens for errors once serving; the selection is ours until taken.
     handoff(HANDOVER_TIMEOUT, prepare, |copy| drop(copy.serve())).await
@@ -158,9 +160,9 @@ async fn handoff<P>(
     let died = |_| anyhow::anyhow!("the clipboard helper died");
     match tokio::time::timeout(timeout, &mut rx).await {
         Ok(answer) => answer.unwrap_or_else(|e| Err(died(e))),
-        Err(_) if live.swap(false, Ordering::SeqCst) => {
-            Err(anyhow::anyhow!("the compositor did not take the clipboard within {timeout:?}"))
-        }
+        Err(_) if live.swap(false, Ordering::SeqCst) => Err(anyhow::anyhow!(
+            "the compositor did not take the clipboard within {timeout:?}"
+        )),
         // The thread won the race and is publishing; its Ok is already sent.
         Err(_) => rx.await.unwrap_or_else(|e| Err(died(e))),
     }
@@ -226,7 +228,10 @@ mod tests {
         for (cmd, reason) in [
             (Command::new("/nonexistent/wtype"), "wtype is not installed"),
             (Command::new("/"), "could not start wtype"),
-            (script("cat >/dev/null; exit 1"), "wtype failed, part may have been typed"),
+            (
+                script("cat >/dev/null; exit 1"),
+                "wtype failed, part may have been typed",
+            ),
         ] {
             let r = send_with("type", WORDS, cmd, HANDOVER_TIMEOUT, copied).await;
             assert!(matches!(r, Delivery::Copied(Some(why)) if why == reason));
@@ -238,7 +243,8 @@ mod tests {
         let r = send_with("type", WORDS, script("exit 1"), HANDOVER_TIMEOUT, async |text| {
             assert_eq!(text, WORDS);
             anyhow::bail!("no display")
-        }).await;
+        })
+        .await;
         assert!(matches!(r, Delivery::Failed(e, Some(why))
             if e.to_string() == "no display" && why.contains("part may have been typed")));
     }
@@ -255,9 +261,13 @@ mod tests {
             let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
             assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
             Ok(())
-        }).await;
+        })
+        .await;
         std::fs::remove_dir_all(dir).unwrap();
-        assert!(matches!(r, Delivery::Copied(Some("wtype timed out, part may have been typed"))));
+        assert!(matches!(
+            r,
+            Delivery::Copied(Some("wtype timed out, part may have been typed"))
+        ));
     }
 
     #[tokio::test]
@@ -268,16 +278,27 @@ mod tests {
             wait.recv().ok(); // a wedged compositor that wakes after the timeout
             anyhow::Ok(())
         };
-        let r = handoff(Duration::from_millis(20), prepare, move |()| published.send(()).unwrap()).await;
+        let r = handoff(Duration::from_millis(20), prepare, move |()| {
+            published.send(()).unwrap()
+        })
+        .await;
         assert!(r.is_err(), "timed out");
         release.send(()).unwrap();
-        assert!(saw.recv_timeout(Duration::from_millis(500)).is_err(), "published after the caller gave up");
+        assert!(
+            saw.recv_timeout(Duration::from_millis(500)).is_err(),
+            "published after the caller gave up"
+        );
     }
 
     #[tokio::test]
     async fn a_prompt_handoff_publishes_and_reports_ok() {
         let (published, saw) = mpsc::channel::<()>();
-        let r = handoff(Duration::from_secs(5), || anyhow::Ok(()), move |()| published.send(()).unwrap()).await;
+        let r = handoff(
+            Duration::from_secs(5),
+            || anyhow::Ok(()),
+            move |()| published.send(()).unwrap(),
+        )
+        .await;
         assert!(r.is_ok());
         saw.recv_timeout(Duration::from_secs(1)).unwrap();
     }

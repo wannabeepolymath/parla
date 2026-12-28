@@ -88,7 +88,12 @@ fn assemble(segments: &[String]) -> String {
 /// 51865-vocabulary model id 99 (`yue`) is the translate token. Anything
 /// unusable degrades loudly to the default, like `Config::load` does.
 /// `lang_id` is `get_lang_id(requested)`, looked up by the caller.
-pub fn resolve_language(multilingual: bool, requested: Option<&str>, lang_id: Option<i32>, language_count: i32) -> String {
+pub fn resolve_language(
+    multilingual: bool,
+    requested: Option<&str>,
+    lang_id: Option<i32>,
+    language_count: i32,
+) -> String {
     let fallback = |why: &str| {
         eprintln!("parlad: language = {requested:?} {why}; decoding as English");
         "en".to_string()
@@ -125,7 +130,9 @@ impl Transcriber {
         let ctx = WhisperContext::new_with_params(model, WhisperContextParameters::default())?;
         // `get_lang_id` panics on an interior NUL; such a value is simply unknown.
         // `"auto"` is not a language, and whisper.cpp would log it as unknown.
-        let lang_id = language.filter(|l| *l != "auto" && !l.contains('\0')).and_then(get_lang_id);
+        let lang_id = language
+            .filter(|l| *l != "auto" && !l.contains('\0'))
+            .and_then(get_lang_id);
         let count = ctx.token_translate() - ctx.token_sot() - 1;
         let language = resolve_language(ctx.is_multilingual(), language, lang_id, count);
         Ok(Self { ctx, language })
@@ -141,7 +148,10 @@ impl Transcriber {
     /// A token consumes at least one byte, so this buffer always fits.
     /// `usize::MAX` on error means the term is never admitted.
     fn count_tokens(&self, text: &str) -> usize {
-        self.ctx.tokenize(text, text.len().max(1)).map(|t| t.len()).unwrap_or(usize::MAX)
+        self.ctx
+            .tokenize(text, text.len().max(1))
+            .map(|t| t.len())
+            .unwrap_or(usize::MAX)
     }
 
     pub fn initial_prompt(&self, dictionary: &[String]) -> Option<String> {
@@ -233,13 +243,19 @@ mod tests {
         // runs tests on parallel threads, and mutating process env from one of
         // them races every other test that reads it.
         let p = default_model_path(Some("/tmp/xdgdata".as_ref()), "/home/u".as_ref());
-        assert_eq!(p, std::path::PathBuf::from("/tmp/xdgdata/parla/models/ggml-base.en.bin"));
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/tmp/xdgdata/parla/models/ggml-base.en.bin")
+        );
     }
 
     #[test]
     fn model_path_falls_back_to_home_local_share() {
         let p = default_model_path(None, "/home/u".as_ref());
-        assert_eq!(p, std::path::PathBuf::from("/home/u/.local/share/parla/models/ggml-base.en.bin"));
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/home/u/.local/share/parla/models/ggml-base.en.bin")
+        );
     }
 
     #[test]
