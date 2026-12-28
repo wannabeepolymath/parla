@@ -28,6 +28,7 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     }
     public static func == (lhs: PendingOperation, rhs: PendingOperation) -> Bool { lhs.id == rhs.id }
     public var shouldAbort: Bool { lock.withLock { revoked } }
+    public var temporaryTerms: [String] { [] }
     /// Revoked by a quit or restart, not by the person: its exit keeps the audio.
     public var isWithdrawn: Bool { lock.withLock { withdrawn } }
     public var hasExited: Bool { lock.withLock { exited } }

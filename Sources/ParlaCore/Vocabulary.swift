@@ -1,5 +1,11 @@
 import Foundation
 
+#if os(macOS)
+public enum ScreenTerms {
+    public static func select(_ lines: [String], known: (String) -> Bool) -> [String] { [] }
+}
+#endif
+
 /// The loaded model's prompt budget. Use it transiently; never store it.
 public struct PromptBudget {
     public let capacity: Int              // whisper_n_text_ctx / 2 - 1

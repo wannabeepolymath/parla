@@ -85,6 +85,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var cleanupEnabled = true
     public var cleanupStyle: ProfileStyle = .standard
     public var dictionary: [String] = []
+    public var screenVocabularyEnabled = false
     public var snippets: [String: String] = [:]
     public var replacements: [LiteralReplacement] = []
     // Cleanup is a constrained rewrite, not a reasoning task: Haiku is far
