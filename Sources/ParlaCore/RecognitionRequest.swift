@@ -164,7 +164,8 @@ public final class RecognitionHandle {
         window.ownership == .init(instance: instance, identity: identity, capture: capture, request: request)
     }
     public func finalResult(samples: [Float], window: StreamWindow?, shouldAbort: (() -> Bool)? = nil,
-                            diagnostics: DiagnosticOperation? = nil, rawOnly: Bool = false) async -> RecognitionFinalResult {
+                            diagnostics: DiagnosticOperation? = nil, rawOnly: Bool = false,
+                            temporaryTerms: [String] = []) async -> RecognitionFinalResult {
         guard shouldAbort?() != true else {
             diagnostics?.update { $0.asr = .canceled }; return .init(text: nil, provenance: .canceled)
         }
@@ -173,7 +174,7 @@ public final class RecognitionHandle {
             let cut = window.cutSample, tail = Array(samples[cut...])
             let skip = Pipeline.recognitionSkip(samples: tail)
             let result = skip == nil ? await recognize(tail, pass: .windowedFinal(window.confirmedText),
-                sampleRange: cut..<samples.count, shouldAbort: shouldAbort, diagnostics: diagnostics) : nil
+                sampleRange: cut..<samples.count, shouldAbort: shouldAbort, diagnostics: diagnostics, temporaryTerms: temporaryTerms) : nil
             if skip != nil { diagnostics?.update { $0.asr = .confirmedWindow } }
             let joined = StreamWindow.join(window.confirmedText, result?.text ?? "")
             let canceled = shouldAbort?() == true || result?.canceled == true
@@ -187,7 +188,7 @@ public final class RecognitionHandle {
             return .init(text: nil, provenance: .skipped(skip))
         }
         let result = await recognize(samples, pass: .fullFinal, sampleRange: 0..<samples.count,
-                               shouldAbort: shouldAbort, diagnostics: diagnostics)
+                               shouldAbort: shouldAbort, diagnostics: diagnostics, temporaryTerms: temporaryTerms)
         return .init(text: rawOnly ? result.text : Pipeline.transcriptProjection(result.text), provenance: .pass(result))
     }
     public func finalTranscript(samples: [Float], window: StreamWindow?, shouldAbort: (() -> Bool)? = nil,
@@ -215,19 +216,22 @@ public final class RecognitionHandle {
     }
     public func recognize(_ samples: [Float], pass: Pass, sampleRange: Range<Int>? = nil,
                           shouldAbort: (() -> Bool)? = nil, diagnostics: DiagnosticOperation? = nil,
-                          initialPrompt: String? = nil) async -> RecognitionPassResult {
+                          initialPrompt: String? = nil, temporaryTerms: [String] = []) async -> RecognitionPassResult {
         await recognizePass(samples, pass: pass, sampleRange: sampleRange, shouldAbort: shouldAbort,
-                            diagnostics: diagnostics, initialPrompt: initialPrompt)
+                            diagnostics: diagnostics, initialPrompt: initialPrompt, temporaryTerms: temporaryTerms)
     }
     private func recognizePass(_ samples: [Float], pass: Pass, sampleRange: Range<Int>?,
                                shouldAbort: (() -> Bool)?, diagnostics: DiagnosticOperation?,
-                               initialPrompt: String? = nil, timedFile: Bool = false) async -> RecognitionPassResult {
+                               initialPrompt: String? = nil, timedFile: Bool = false,
+                               temporaryTerms: [String] = []) async -> RecognitionPassResult {
         let prompt: String?
+        // Local Whisper only, behind the saved words: Cloud and its local fallback never see window names.
+        let dictionary = request.dictionary + (request.selection.engine == .whisper ? temporaryTerms : [])
         if !client.capabilities.manualTextPrompt { prompt = nil }
         else { switch pass {
         case .streamHead(let confirmed), .streamTail(let confirmed), .windowedFinal(let confirmed):
-            prompt = StreamWindow.tailPrompt(dictionary: request.dictionary, confirmed: confirmed, budget: client.promptBudget)
-        case .fullFinal, .command, .hudPreview: prompt = initialPrompt ?? VocabularyHints.asrPrompt(request.dictionary, budget: client.promptBudget)
+            prompt = StreamWindow.tailPrompt(dictionary: dictionary, confirmed: confirmed, budget: client.promptBudget)
+        case .fullFinal, .command, .hudPreview: prompt = initialPrompt ?? VocabularyHints.asrPrompt(dictionary, budget: client.promptBudget)
         case .warmup: prompt = nil
         } }
         let span = diagnostics?.begin(.asr); defer { span?.end() }
