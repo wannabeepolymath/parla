@@ -182,7 +182,7 @@ if args.contains("--apple-intelligence") {
           modelOverride == nil, cleanupCmd == nil else {
         die("--apple-intelligence requires cleanup without --model or --cleanup-cmd", 2)
     }
-    do { local = try EvalCleanupSelection.appleIntelligence() }
+    do { local = try EvalCleanupSelection.appleIntelligence(language: languageOverride) }
     catch { die((error as? LocalCleanupReason)?.message ?? LocalCleanupReason.unavailable.message, 2) }
 } else { local = nil }
 let positional = args.filter { !$0.hasPrefix("-") && $0 != "verify" && $0 != "compare" && $0 != "quality-check" }
