@@ -7,6 +7,17 @@ placed on your clipboard.
 **Milestone 1**: the result lands on the clipboard, and you paste it. Typing
 straight into the focused window arrives in M2.
 
+## Install
+
+Download the `parla-linux` artifact from a successful Linux CI run. Unzip it
+and install the package from the extracted directory.
+
+    sudo apt install ./parla_*.deb
+
+This installs `parlad`, `parlactl` and a systemd user service. The service stays
+off until you enable it. Download the Whisper model by hand as shown under
+**Model**, then follow **Hotkey** to set up push-to-talk.
+
 ## Build
 
 whisper.cpp is compiled from source and its bindings are generated at build
@@ -131,6 +142,29 @@ in progress after a cancelled recording needs a second cancel.
 `parlactl status` reports what the daemon is doing; `parlactl start` and
 `parlactl stop` are the same commands the keybinding runs, useful for testing
 without a hotkey.
+
+## Run at login
+
+After installing the package and downloading the model, stop any copy of
+`parlad` you started in a terminal. Enable the service from your Wayland session.
+
+    systemctl --user enable --now parlad
+
+Your compositor needs to start `graphical-session.target` at login and pass
+`WAYLAND_DISPLAY` to the systemd user manager. If
+`systemctl --user show-environment | grep '^WAYLAND_DISPLAY='` prints nothing,
+run `systemctl --user import-environment WAYLAND_DISPLAY` from the compositor's
+startup config before starting the service.
+
+For cloud cleanup, put the variable named by `api_key_env` in a private file
+such as `~/.config/parla/cleanup.env` (mode `600`), one line like
+`ANTHROPIC_API_KEY=your-key`. Run `systemctl --user edit parlad` and add the
+following lines above the editor's cut-off line.
+
+    [Service]
+    EnvironmentFile=%h/.config/parla/cleanup.env
+
+Run `systemctl --user restart parlad` to pick up the key.
 
 ## If a recording never stops
 
