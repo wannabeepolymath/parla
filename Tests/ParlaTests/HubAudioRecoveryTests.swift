@@ -1195,6 +1195,21 @@ extension HubAudioRecoveryTests {
         XCTAssertTrue(RecordingStore(directory: store.directory, keepAll: false).recordings().isEmpty)
     }
 
+    @MainActor func testAPasswordFieldSeenBeforeTheSecondEngineDeletesTheRecordingEvenIfFocusMovesOn() async throws {
+        for secure in [true, false] {
+            let store = RecordingStore(directory: root.appendingPathComponent("passing-focus-\(secure)"), keepAll: false)
+            let finalizer = OrdinaryDictationFinalization(recordings: store, settings: settings)
+            var attempts = 0
+            await finalizer.run(operation: PendingOperation(name: "Dictation"), samples: [Float](repeating: 0.2, count: 8000), window: nil,
+                prepare: { _, _ in nil }, fallback: { attempts += 1; return nil },
+                unavailable: { finalizer.resolve(transcript: nil, secure: false) }, // an ordinary field again by now
+                recognized: { _, _ in XCTFail(); return nil as String? },
+                clean: { _ in XCTFail(); return ("", nil) }, completed: { _, _, _ in XCTFail() }, secure: { secure })
+            XCTAssertEqual(attempts, secure ? 0 : 1)
+            XCTAssertEqual(RecordingStore(directory: store.directory, keepAll: false).recordings().count, secure ? 0 : 1)
+        }
+    }
+
     /// History off: when the text was never put in a field, the recording is the only copy left.
     @MainActor func testTextThatWasNeverTypedKeepsItsRecording() async throws {
         for (name, posts, superseded, secure, kept) in [("typed", true, false, false, 0), ("typed before a newer dictation", true, true, false, 0),

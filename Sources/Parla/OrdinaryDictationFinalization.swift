@@ -26,6 +26,7 @@ final class OrdinaryDictationFinalization {
     }
     func resolve(transcript: String?, secure: Bool) {
         observeSecurity(secure: secure)
+        let secure = secureSeen // a password field seen once decides, wherever the focus went since
         entered(.resolve)
         if let transcript, !secure { held = transcript } else { settle(transcript: nil, secure: secure) }
     }
@@ -84,7 +85,8 @@ final class OrdinaryDictationFinalization {
             }
             return handle
         }, fallback: {
-            await secure() ? nil : await fallback() // nothing more is recognized once a password field has focus
+            guard await !secure() else { self.observeSecurity(secure: true); return nil } // nothing more is recognized once a password field has focus
+            return await fallback()
         }, unavailable: unavailable, now: now, observed: { handle, result in
             guard eligible, !self.secureSeen, shadow?.isCurrent == true, self.pendingShadow != nil, self.pendingShadow?.reason != .invalidResult else { return }
             if let actual = DiagnosticActivityShadow.project(result, handle: handle,
