@@ -386,6 +386,63 @@ final class HubAudioRecoveryTests: XCTestCase {
         XCTAssertNil(a.notice); XCTAssertTrue(RecordingStore(directory: recordings.directory).recordings().isEmpty)
     }
 
+    @MainActor func testCloudFallbackWithNoTextNeverNamesASecondProducer() async throws {
+        let a = Attempts(.cloud); a.whisper.outputs = [.init(status: -1)]
+        try await finish(a)
+        XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertTrue(a.requests.isEmpty)
+        XCTAssertEqual(a.diagnostic?.engine, .cloud); XCTAssertNil(a.diagnostic?.fallbackEngine)
+        XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertTrue(history.entries.isEmpty)
+    }
+
+    @MainActor func testFailedTailWithNoConfirmedWordsUsesFullApplePass() async throws {
+        let a = Attempts(.whisper); a.confirmed = ""; a.whisper.outputs = [.init(status: -1)]
+        try await finish(a); expectRecovery(a, .appleSpeech)
+        XCTAssertEqual(a.whisper.sampleCounts, [8000])
+        XCTAssertNil(a.diagnostic?.assembly); XCTAssertEqual(a.diagnostic?.nativeOutcome, .completed)
+    }
+
+    @MainActor func testEmptyWhisperFallbackRestoresFirstFailureInDiagnostics() async throws {
+        let a = Attempts(.appleSpeech); a.failApple(); a.whisper.outputs = [.init(status: 0)]
+        try await finish(a)
+        let record = try XCTUnwrap(a.rig.diagnostic.snapshot().records.first)
+        XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertEqual(a.recognized, [.appleSpeech])
+        XCTAssertEqual(record.resolvedASR, .unavailable); XCTAssertEqual(record.asr, .nilOrError)
+        XCTAssertEqual(record.recognition?.engine, .appleSpeech); XCTAssertEqual(record.recognition?.nativeOutcome, .failed)
+        XCTAssertNil(record.recognition?.fallbackEngine); XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+
+    @MainActor func testTaskCancellationDuringFailedWhisperPreventsAppleAcquisition() async throws {
+        let a = Attempts(.whisper); a.whisper.outputs = [.init(status: -1)]
+        a.whisper.decode = { withUnsafeCurrentTask { $0?.cancel() } }
+        try await finish(a)
+        XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertTrue(a.requests.isEmpty)
+        XCTAssertEqual(a.speech.observations, 0); XCTAssertTrue(a.rig.insertions.isEmpty)
+    }
+
+    @MainActor func testTaskCancellationDuringWhisperFallbackRejectsNativeSuccess() async throws {
+        let a = Attempts(.appleSpeech); a.failApple()
+        a.whisper.decode = { withUnsafeCurrentTask { $0?.cancel() } }
+        try await finish(a)
+        XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertEqual(a.recognized, [.appleSpeech])
+        XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertNil(a.diagnostic?.fallbackEngine)
+        XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+
+    @MainActor func testWhisperFallbackSeesWithdrawalBeforeReturningText() async throws {
+        let a = Attempts(.appleSpeech); a.failApple()
+        a.between = {
+            guard let operation = a.rig.accepted?.operation else { return XCTFail("Missing capture") }
+            a.whisper.observeAbort = { abort in
+                XCTAssertEqual(abort?(), false)
+                operation.revoke(withdrawing: true)
+                XCTAssertEqual(abort?(), true)
+            }
+        }
+        try await finish(a)
+        XCTAssertEqual(a.whisper.calls.count, 1); XCTAssertTrue(a.recognized.isEmpty)
+        XCTAssertTrue(a.rig.insertions.isEmpty); XCTAssertEqual(recordings.descriptors().filter(\.available).count, 1)
+    }
+
     @MainActor func testRealDefaultFactoryRecoveryQueueAndFloorBeforeNativeAdmission() async throws {
         let probe = FoundationNativeProbe(), factory = probe.factory()
         bindQueue(load: { request in
