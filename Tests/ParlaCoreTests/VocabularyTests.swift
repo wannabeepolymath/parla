@@ -4,6 +4,8 @@ import XCTest
 final class ScreenTermsTests: XCTestCase {
     func testNewAndOlderSettingsKeepWindowNamesOff() throws {
         XCTAssertFalse(Settings().screenVocabularyEnabled)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(Settings())) as? [String: Any])
+        XCTAssertEqual(fields["screenVocabularyEnabled"] as? Bool, false)
         let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"dictionary":["Sinead"]}"#.utf8))
         XCTAssertFalse(old.screenVocabularyEnabled)
         XCTAssertEqual(old.dictionary, ["Sinead"])
@@ -15,6 +17,8 @@ final class ScreenTermsTests: XCTestCase {
         settings.screenVocabularyEnabled = true
         XCTAssertEqual(RecognitionRequest(settings: settings), request)
         let saved = try JSONEncoder().encode(settings)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        XCTAssertEqual(fields["screenVocabularyEnabled"] as? Bool, true)
         XCTAssertTrue(try JSONDecoder().decode(Settings.self, from: saved).screenVocabularyEnabled)
     }
 
@@ -29,12 +33,21 @@ final class ScreenTermsTests: XCTestCase {
         let lines = ["Meeting with (Kaelith), Raghavan's team on PostgreSQL.",
                      "Jane@Example.org https://Example.org/Meeting 507 Jules42 /Users/Diego/Docs",
                      "getUserName AbCdEf ALLCAPS Setti… Jo Abcdefghijklmnopqrstuvwxyz",
-                     "Raghavan\tnewname"]
+                     "Raghavan\tnewname", "Venk... O’Malley’s"]
         XCTAssertEqual(ScreenTerms.select(lines, known: { ["Meeting", "PostgreSQL"].contains($0) }),
-                       ["Raghavan", "Kaelith", "PostgreSQL"])
+                       ["Raghavan", "Kaelith", "PostgreSQL", "O'Malley"])
+    }
+
+    func testRepeatedNamesAreCheckedOnce() {
+        var checked: [String] = []
+        let terms = ScreenTerms.select(["Kaelith Meeting", "Kaelith"]) { checked.append($0); return $0 == "Meeting" }
+        XCTAssertEqual(terms, ["Kaelith"])
+        XCTAssertEqual(checked.sorted(), ["Kaelith", "Meeting"])
     }
 
     func testTwentyTermsAfterRankingAndASeparateUTF8Limit() {
+        let longest = "Alexandra-Christopherson"
+        XCTAssertEqual(ScreenTerms.select([longest, longest + "s"], known: { _ in false }), [longest])
         let names = "Mira Hugo Kiran Vijay Alice Devon Rowan Nila Elena Carlos Mei Kenji Sanjay Anil Zoe Aman Uma Rita Arun Pedro Hana"
         let first = names.components(separatedBy: " ")
         XCTAssertEqual(ScreenTerms.select([names], known: { _ in false }), Array(first.prefix(20)))
@@ -42,6 +55,9 @@ final class ScreenTermsTests: XCTestCase {
         let long = ["Александровская", "Станиславовская", "Кондратьевская", "Константиновская",
                     "Владиславовская", "Екатеринославская", "Константиновна", "Максимилиановна"]
         XCTAssertEqual(long.joined(separator: ", ").utf8.count, 256)
+        let over = Array(long.dropLast()) + ["Иванова-Петровна"]
+        XCTAssertEqual(over.joined(separator: ", ").utf8.count, 257)
+        XCTAssertEqual(ScreenTerms.select(over, known: { _ in false }), Array(long.dropLast()))
         XCTAssertEqual(ScreenTerms.select(long + ["Михайловская"], known: { _ in false }), long)
     }
 }
