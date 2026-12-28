@@ -382,6 +382,16 @@ public enum Eval {
 }
 
 public enum EvalCleanupSelection {
+    /// Check before discovery or ASR. No access to saved settings, credentials or usage logs.
+    public static func appleIntelligence(runtime: LocalCleanupRuntime = .init()) throws
+        -> (settings: Settings, client: CleanupProviding) {
+        var settings = Settings()
+        settings.cleanup.provider = "apple-intelligence"
+        let configuration = LocalCleanupConfiguration(settings: settings)
+        if let reason = runtime.recheck(configuration) { throw reason }
+        return (settings, AppleIntelligenceCleanup(configuration: configuration, runtime: runtime, usage: { _, _, _ in }))
+    }
+
     public static func validate(settings: Settings, modelOverride: String?, command: String?) throws {
         if settings.usesAppleIntelligence, modelOverride != nil, command == nil {
             throw LocalCleanupReason.unsupportedAction.error
@@ -390,5 +400,114 @@ public enum EvalCleanupSelection {
     public static func label(settings: Settings, modelOverride: String?, command: String?) -> String {
         if let command { return "cmd:" + URL(fileURLWithPath: command).lastPathComponent + (modelOverride.map { " " + $0 } ?? "") }
         return settings.cleanupModelLabel
+    }
+}
+
+/// Drafts only. Opening HistoryStore can migrate or trim history, and RecordingStore
+/// can prune audio, so the exporter reads the files directly.
+public enum EvalCollection {
+    public enum Failure: String, Error {
+        case dates = "Use an inclusive date range in YYYY-MM-DD format."
+        case output = "Choose a new folder outside the repository and Parla’s data folder."
+        case source = "Could not read the recordings or History."
+    }
+
+    public static func collect(from: String, to: String, out: URL?,
+                               applicationSupport: URL = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                                                in: .userDomainMask)[0],
+                               now: Date = Date()) throws -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        func valid(_ day: String) -> Bool {
+            guard let date = formatter.date(from: day) else { return false }
+            return formatter.string(from: date) == day
+        }
+        guard valid(from), valid(to), from <= to else { throw Failure.dates }
+        let fm = FileManager.default
+        let source = applicationSupport.appendingPathComponent("Parla")
+        let recordings = source.appendingPathComponent("recordings")
+        let output = out ?? applicationSupport.appendingPathComponent("Parla-Evaluation/\(formatter.string(from: now))/drafts")
+        let destination = try privateDestination(output, source: source)
+        func kind(_ url: URL) -> FileAttributeType? {
+            (try? fm.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+        }
+        guard kind(source) == .typeDirectory, kind(recordings) == .typeDirectory else { throw Failure.source }
+        let history = source.appendingPathComponent("history.json")
+        let entries: [HistoryEntry]
+        if kind(history) == nil { entries = [] }
+        else {
+            guard kind(history) == .typeRegular else { throw Failure.source }
+            entries = try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: history))
+        }
+        let byID = Dictionary(grouping: entries, by: \.id)
+        let byText = Dictionary(grouping: entries, by: { Data($0.raw.utf8) })
+        let files = try fm.contentsOfDirectory(at: recordings, includingPropertiesForKeys: nil)
+        let names = Set(files.map(\.lastPathComponent))
+
+        // Exclusive creation protects earlier corrections, including a second export today.
+        let parent = destination.deletingLastPathComponent()
+        if !fm.fileExists(atPath: parent.path) {
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        guard mkdir(destination.path, 0o700) == 0 else { throw Failure.output }
+        var review = [String](), ids = 0, matches = 0, skipped = 0
+        for wav in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where wav.pathExtension == "wav" {
+            let day = String(wav.lastPathComponent.prefix(10))
+            guard from <= day, day <= to, valid(day) else { continue }
+            let hyp = wav.deletingPathExtension().appendingPathExtension("hyp.txt")
+            guard !names.contains(wav.lastPathComponent + ".partial"), kind(wav) == .typeRegular,
+                  kind(hyp) == .typeRegular, let raw = try? Data(contentsOf: hyp),
+                  let text = String(data: raw, encoding: .utf8), !Eval.normalize(text).isEmpty,
+                  let audio = try? AVAudioFile(forReading: wav), audio.length > 0 else { skipped += 1; continue }
+
+            let pairing = RecordingStore.historySidecar(for: wav)
+            var golden = raw, method = "unpaired"
+            if names.contains(pairing.lastPathComponent) {
+                // A removed History row or an explicit unpaired marker must never
+                // inherit a different dictation's edits, even for identical speech.
+                if kind(pairing) == .typeRegular, let value = try? String(contentsOf: pairing, encoding: .utf8),
+                   let id = UUID(uuidString: value), let rows = byID[id], rows.count == 1,
+                   raw.elementsEqual(rows[0].raw.utf8) {
+                    golden = Data(rows[0].best.utf8); method = "recorded id"; ids += 1
+                }
+            } else if let rows = byText[raw], rows.count == 1 {
+                golden = Data(rows[0].best.utf8); method = "unique exact raw text"; matches += 1
+            }
+            let number = String(format: "%04d", review.count + 1)
+            let base = destination.appendingPathComponent(number)
+            try fm.copyItem(at: wav, to: base.appendingPathExtension("wav"))
+            try raw.write(to: base.appendingPathExtension("raw.txt"), options: .withoutOverwriting)
+            try golden.write(to: base.appendingPathExtension("golden.txt"), options: .withoutOverwriting)
+            review.append("\(number)\t\(method)\n")
+        }
+        try Data(review.joined().utf8).write(to: destination.appendingPathComponent("review.tsv"), options: .withoutOverwriting)
+        return "drafts=\(review.count) id=\(ids) exact=\(matches) unpaired=\(review.count - ids - matches) skipped=\(skipped)"
+    }
+
+    // Resolve the existing ancestor first, including aliases above a still-missing directory.
+    private static func privateDestination(_ output: URL, source: URL) throws -> URL {
+        let fm = FileManager.default
+        var parent = output.standardizedFileURL
+        var missing = [String]()
+        while !fm.fileExists(atPath: parent.path) {
+            guard !parent.lastPathComponent.isEmpty, parent.path != "/" else { throw Failure.output }
+            missing.append(parent.lastPathComponent)
+            parent.deleteLastPathComponent()
+        }
+        guard !missing.isEmpty else { throw Failure.output }
+        let resolved = parent.resolvingSymlinksInPath()
+        let app = source.resolvingSymlinksInPath().path
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().resolvingSymlinksInPath().path
+        for var folder in [parent, resolved] {
+            while folder.path != "/" {
+                guard folder.path.caseInsensitiveCompare(app) != .orderedSame,
+                      folder.path.caseInsensitiveCompare(repo) != .orderedSame,
+                      !fm.fileExists(atPath: folder.appendingPathComponent(".git").path) else { throw Failure.output }
+                folder.deleteLastPathComponent()
+            }
+        }
+        return missing.reversed().reduce(resolved) { $0.appendingPathComponent($1, isDirectory: true) }
     }
 }

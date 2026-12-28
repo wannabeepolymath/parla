@@ -63,7 +63,8 @@ final class RecordingStoreTests: XCTestCase {
     func testTranscriptDeletesTheRecording() throws {
         let s = store()
         let url = try XCTUnwrap(s.stash(tone()))
-        s.resolve(url, transcript: "hello there", secure: false)
+        s.resolve(url, transcript: "hello there", secure: false, historyID: UUID())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: RecordingStore.historySidecar(for: url).path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
@@ -94,6 +95,26 @@ final class RecordingStoreTests: XCTestCase {
 
     // MARK: - Corpus mode
 
+    func testHistoryPairingFollowsDeletePruneAndClear() throws {
+        let s = store(keepAll: true)
+        let id = UUID()
+        for action in ["delete", "prune", "clear orphan"] {
+            let url = try XCTUnwrap(s.stash(tone()))
+            let pairing = RecordingStore.historySidecar(for: url)
+            s.resolve(url, transcript: "repeat", secure: false, historyID: id)
+            XCTAssertEqual(try String(contentsOf: pairing, encoding: .utf8), id.uuidString)
+            switch action {
+            case "delete": XCTAssertTrue(s.delete(url))
+            case "prune": XCTAssertEqual(s.prune(now: Date().addingTimeInterval(8 * 86_400)), 1)
+            default:
+                try FileManager.default.removeItem(at: url)
+                try FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("hyp.txt"))
+                XCTAssertEqual(s.clear().removed, 1)
+            }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+        }
+    }
+
     func testCorpusModeKeepsSuccessesWithAHypothesisSidecar() throws {
         let s = store(keepAll: true)
         let url = try XCTUnwrap(s.stash(tone()))
@@ -102,6 +123,7 @@ final class RecordingStoreTests: XCTestCase {
         let hyp = dir.appendingPathComponent(
             url.deletingPathExtension().lastPathComponent + ".hyp.txt")
         XCTAssertEqual(try String(contentsOf: hyp, encoding: .utf8), "hello there")
+        XCTAssertEqual(try String(contentsOf: RecordingStore.historySidecar(for: url), encoding: .utf8), "unpaired")
         // .raw.txt is what parla-eval scores the ASR leg against, and it has to
         // be what a human heard — never whisper's own guess.
         let written = try FileManager.default.contentsOfDirectory(atPath: dir.path)

@@ -1,3 +1,4 @@
+import Foundation
 import ParlaCore
 
 /// Production history effect boundary, kept independent of AppKit and providers
@@ -6,6 +7,11 @@ final class HistoryPersistenceSink {
     let history: HistoryStore
     private let settings: SettingsStore
     private var saved: Bool?
+    private var operationID: UUID?
+    private var savedID: UUID?
+    func savedID(for operation: PendingOperation) -> UUID? {
+        operation.id == operationID ? savedID : nil
+    }
     private var deferredHUD: HUDState?
     private var permitsStorageHUD = true
     private var ownedMetrics: PipelineMetrics?
@@ -14,7 +20,10 @@ final class HistoryPersistenceSink {
         self.history = history; self.settings = settings
     }
 
-    func beginEvent() { saved = nil; deferredHUD = nil; permitsStorageHUD = true; ownedMetrics = nil }
+    func beginEvent() {
+        saved = nil; deferredHUD = nil; permitsStorageHUD = true; ownedMetrics = nil
+        operationID = nil; savedID = nil
+    }
 
     /// Copy is available even if this event's History write failed or was disabled.
     var undeliveredFeedback: HUDState {
@@ -24,6 +33,7 @@ final class HistoryPersistenceSink {
 
     func beginEvent(for event: DictationSession.Event, currentGeneration: Int) {
         beginEvent()
+        operationID = event.operation?.id
         if case let .cleanReady(s, _, _, _, _, usage) = event,
            s.settings.usesAppleIntelligence || (s.cleanupFailoverOrigin != nil && usage != nil) {
             // Only this operation's observed local usage; never borrow a newer
@@ -66,6 +76,7 @@ final class HistoryPersistenceSink {
         // the machine that emitted this effect. Never re-check historyEnabled.
         if settings.lastError == nil { history.applyCountLimit(current.historyTextCount) }
         saved = history.append(entry)
+        savedID = saved == true ? entry.id : nil
         guard let deferredHUD else { return nil } // stale completions emit no HUD
         return feedback(deferredHUD)
     }

@@ -173,8 +173,8 @@ public final class RecordingStore: @unchecked Sendable {
         var wavs = Set(names.filter { $0.lowercased().hasSuffix(".wav") })
         if includeOrphans {
             for name in names {
-                if name.hasSuffix(".hyp.txt") {
-                    let candidate = String(name.dropLast(8)) + ".wav"
+                for suffix in [".hyp.txt", ".history-id"] where name.hasSuffix(suffix) {
+                    let candidate = String(name.dropLast(suffix.count)) + ".wav"
                     if !wavs.contains(where: { $0.lowercased() == candidate.lowercased() }) { wavs.insert(candidate) }
                 }
                 if name.hasSuffix(".wav.partial") {
@@ -241,7 +241,7 @@ public final class RecordingStore: @unchecked Sendable {
             }
         }
     }
-    public func resolve(_ url: URL?, transcript: String?, secure: Bool) {
+    public func resolve(_ url: URL?, transcript: String?, secure: Bool, historyID: UUID? = nil) {
         locked {
             access(.resolve)
             guard let url, owned(url) else { return }
@@ -254,7 +254,7 @@ public final class RecordingStore: @unchecked Sendable {
                 return
             }
             guard let lease = active[url.path], captures.contains(lease.token) else { return }
-            finish(lease, transcript: transcript)
+            finish(lease, transcript: transcript, historyID: historyID)
         }
     }
     /// Explicit capture disposal authority survives resolve, including corpus
@@ -295,15 +295,20 @@ public final class RecordingStore: @unchecked Sendable {
         }
     }
 
-    private func finish(_ lease: Lease, transcript: String?) {
+    private func finish(_ lease: Lease, transcript: String?, historyID: UUID? = nil) {
         defer { release(lease) }
         guard !lease.revoked else { return }
         guard let transcript, !transcript.isEmpty else { return }
         do {
             guard try identity(lease.url) == lease.identity else { throw Failure("Recording changed.") }
             if keepAll, policyValue?.enabled == true {
-                if let attributes = try? FileManager.default.attributesOfItem(atPath: sidecar(for: lease.url).path),
-                   attributes[.type] as? FileAttributeType != .typeRegular { throw Failure("Unsafe corpus sidecar.") }
+                // Publish the hypothesis last. A missing ID file means legacy data only.
+                let pairing = Self.historySidecar(for: lease.url)
+                for file in [sidecar(for: lease.url), pairing] {
+                    if let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+                       attributes[.type] as? FileAttributeType != .typeRegular { throw Failure("Unsafe corpus sidecar.") }
+                }
+                try (historyID?.uuidString ?? "unpaired").write(to: pairing, atomically: true, encoding: .utf8)
                 try transcript.write(to: sidecar(for: lease.url), atomically: true, encoding: .utf8)
             } else { try removeOwned(lease.url) }
             changed()
@@ -427,13 +432,14 @@ public final class RecordingStore: @unchecked Sendable {
         var audioRemoved = false
         do { try unlink(url); audioRemoved = true } catch { failure = error }
         do { try unlink(sidecar(for: url)) } catch { failure = failure ?? error }
+        do { try unlink(Self.historySidecar(for: url)) } catch { failure = failure ?? error }
         if audioRemoved { do { try unlink(partialMarker(for: url)) } catch { failure = failure ?? error } }
         if let failure { throw failure }
     }
 
     private func uniqueURL(base: String) -> URL {
         var url = directory.appendingPathComponent(base + ".wav"); var n = 1
-        while [url, sidecar(for: url), partialMarker(for: url)].contains(where: {
+        while [url, sidecar(for: url), Self.historySidecar(for: url), partialMarker(for: url)].contains(where: {
             (try? FileManager.default.attributesOfItem(atPath: $0.path)) != nil
         }) || active[url.path] != nil {
             url = directory.appendingPathComponent("\(base)-\(n).wav"); n += 1
@@ -442,6 +448,7 @@ public final class RecordingStore: @unchecked Sendable {
     }
     private func partialMarker(for url: URL) -> URL { url.appendingPathExtension("partial") }
     private func sidecar(for url: URL) -> URL { url.deletingPathExtension().appendingPathExtension("hyp.txt") }
+    static func historySidecar(for url: URL) -> URL { url.deletingPathExtension().appendingPathExtension("history-id") }
 
     // MARK: - WAV
 

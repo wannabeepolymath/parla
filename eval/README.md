@@ -30,6 +30,7 @@ which is why both metrics are reported.
 swift run parla-eval [dir]            # full pipeline: wav → whisper → cleanup
 swift run parla-eval --asr-only       # whisper leg only  (no API key needed)
 swift run parla-eval --cleanup-only   # cleanup leg only  (no model needed)
+swift run parla-eval --cleanup-only --apple-intelligence  # on this Mac only
 swift run parla-eval verify           # scorer drift over committed hypotheses, offline
 .build/debug/parla-eval quality-check  # explicit reviewed text-output policy, offline
 swift run parla-eval compare a b      # diff two results files (see A/B below)
@@ -38,9 +39,36 @@ swift run parla-eval compare a b      # diff two results files (see A/B below)
 `dir` defaults to `eval/cases`. The two partial modes exist so an ASR
 regression and a cleanup regression are never conflated.
 
-Two flags modify a run: `--model <id>` swaps the cleanup model for that run
+`--apple-intelligence` requires on-device cleanup in full or cleanup-only runs.
+It skips saved settings and refuses to run if the system model is unavailable.
+It cannot be combined with `--model` or `--cleanup-cmd`.
+
+`--model <id>` swaps the cleanup model for that run
 only, and `--out <path>` writes the fixtures somewhere other than
 `eval/results.json`. Together they are the A/B recipe below.
+
+## Collect four days of private drafts
+
+1. In Data & Privacy, turn on **Keep history** and set **Keep the last**
+   high enough for four days (default 50, maximum 1,000). Turn on **Keep
+   audio from failed dictations** and leave **Delete after** at seven days
+   or longer. This timer also prunes successful recordings kept for evaluation.
+2. Quit Parla. Start it with `PARLA_KEEP_RECORDINGS=1 /Applications/Parla.app/Contents/MacOS/Parla`
+   and use that launch command after any restart during the four days. This
+   keeps successful audio and transcripts on disk. Quit and reopen normally
+   to stop collecting. Export before History rolls over or the audio expires.
+3. Run `swift run parla-eval collect --from 2026-12-01 --to 2026-12-04`,
+   replacing both dates with the first and last local recording days (inclusive).
+   The offline export creates an owner-only folder at
+   `~/Library/Application Support/Parla-Evaluation/<today>/drafts`.
+   For another export use `--out` with a new private folder outside the repository.
+
+`review.tsv` lists each draft by number. A recorded History ID takes precedence.
+Older recordings can match one exact raw transcript. Unpaired drafts copy the
+raw guess into the golden. **Listen to every WAV and correct both text files**
+before counting a case. The raw file should contain exactly what you said,
+and the golden should contain what you wanted typed. Never commit personal
+recordings, transcripts or results. Delete private exports separately when done.
 
 ## Case kinds
 
