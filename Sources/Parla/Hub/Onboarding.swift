@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ParlaCore
 import SwiftUI
 
@@ -77,6 +78,14 @@ struct OnboardingView: View {
         .onReceive(tick) { _ in model.refreshPermissions(); model.refreshWitty() }
         .onAppear { model.practiceArmed = step == Self.tryoutStep }
         .onChange(of: step) { model.practiceArmed = $0 == Self.tryoutStep }
+        .onChange(of: model.settings) { [old = model.settings] new in
+            guard old.cleanup != new.cleanup || old.cleanupEnabled != new.cleanupEnabled
+                || old.outputMode != new.outputMode || old.cleanupStyle != new.cleanupStyle
+                || old.cleanupModel != new.cleanupModel
+                || LocalCleanupConfiguration(settings: old) != LocalCleanupConfiguration(settings: new) else { return }
+            transcript = nil
+            cleaned = nil
+        }
         .onDisappear { model.practiceArmed = false; endTryout() }
         .onReceive(model.practiceEdges, perform: practice)
         // onDisappear cannot cover a window close: HubWindowController keeps the
@@ -294,19 +303,22 @@ struct OnboardingView: View {
     // MARK: - 3. Cleanup
 
     private var cleanupStep: some View {
-        HubSection(nil) {
-            switch model.setupCleanup {
-            case .offer:
-                HubRow("Apple Intelligence", detail: "Runs on this Mac. No API key needed.")
-                HubDivider()
-                HubNote("Apple Intelligence uses Dictation language from General or the active profile.").hubInset()
-            case .on:
-                HubRow("Cleanup is on", detail: model.settings.usesAppleIntelligence
-                       ? "Apple Intelligence runs on this Mac." : "The practice step skips online cleanup so your words stay here.")
-            case .unavailable:
-                HubRow("Parla will type your words as you said them.", detail: "You can add online cleanup later in AI Cleanup.")
-            case .customOutput:
-                HubRow("Parla will keep your current dictation output.", detail: "You can change it later in AI Cleanup.")
+        VStack(alignment: .leading, spacing: HubLayout.sectionSpacing) {
+            if let error = model.setupCleanupError { HubBanner(text: error) }
+            HubSection(nil) {
+                switch model.setupCleanup {
+                case .offer:
+                    HubRow("Apple Intelligence", detail: "Runs on this Mac. No API key needed.")
+                    HubDivider()
+                    HubNote("Apple Intelligence uses Dictation language from General or the active profile.").hubInset()
+                case .configured:
+                    HubRow("Cleanup is set up", detail: model.settings.usesAppleIntelligence
+                           ? "Apple Intelligence runs on this Mac." : "The practice step skips online cleanup so your words stay here.")
+                case .unavailable:
+                    HubRow("Parla will type your words as you said them.", detail: "You can add online cleanup later in AI Cleanup.")
+                case .customOutput:
+                    HubRow("Parla will keep your current dictation output.", detail: "You can change it later in AI Cleanup.")
+                }
             }
         }
         .onAppear { model.recheckLocalCleanup() }
@@ -457,7 +469,7 @@ struct OnboardingView: View {
     private func advance(useAppleIntelligence: Bool = false) {
         endTryout()
         if replay { model.practiceRequested = false; return }
-        if step == 2 { model.finishCleanupStep(useAppleIntelligence: useAppleIntelligence) }
+        if step == 2, !model.finishCleanupStep(useAppleIntelligence: useAppleIntelligence) { return }
         if step < Self.tryoutStep {
             step += 1
         } else {

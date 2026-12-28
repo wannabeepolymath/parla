@@ -506,25 +506,41 @@ final class HubModel: ObservableObject {
     func recheckLocalCleanup() {
         localCleanupStatus = localCleanupRuntime.recheck(LocalCleanupConfiguration(settings: settings))
     }
-    enum SetupCleanup { case offer, on, unavailable, customOutput }
+    enum SetupCleanup { case offer, configured, unavailable, customOutput }
+    @Published private var setupProviderConfigured = false
 
     var setupCleanup: SetupCleanup {
         guard settings.outputMode == .cleanup, settings.cleanupEnabled else { return .customOutput }
-        if settings.usesAppleIntelligence { return localCleanupStatus == nil && saveError == nil ? .on : .unavailable }
-        // The Hub's noninteractive read can fail even when Keychain lists a saved key.
-        if credentialIssue == nil, !credentialStatus.isEmpty,
-           ![CredentialStatus.denied, .canceled, .error].contains(where: { $0.message == credentialStatus }) {
-            return .on
-        }
+        if settings.usesAppleIntelligence || setupProviderConfigured { return .configured }
         return localCleanupStatus == nil ? .offer : .unavailable
     }
 
-    func finishCleanupStep(useAppleIntelligence: Bool) {
-        guard useAppleIntelligence, setupCleanup == .offer else { return }
+    var setupCleanupError: String? { saveError == nil ? nil : "Couldn't save that. Try again." }
+
+    @discardableResult
+    func finishCleanupStep(useAppleIntelligence: Bool) -> Bool {
+        guard useAppleIntelligence, setupCleanup == .offer else { return true }
         recheckLocalCleanup()
-        guard localCleanupStatus == nil else { return }
+        refreshSetupProvider()
+        guard setupCleanup == .offer else { return false }
+        let previous = settings.cleanup.provider
         settings.cleanup.provider = "apple-intelligence"
         flushPendingSave()
+        guard saveError == nil, loadError == nil else {
+            // Don't leave a failed opt-in in the draft for a later, unrelated save.
+            loading = true
+            settings.cleanup.provider = previous
+            loading = false
+            refreshCredentialStatus()
+            return false
+        }
+        return true
+    }
+
+    private func refreshSetupProvider() {
+        // Anthropic is the fresh-install default. A locked key still counts as configured.
+        setupProviderConfigured = !["", "anthropic"].contains(settings.cleanup.provider)
+            || cleanupIsConfigured(settings: settings, env: credentialEnvironment(), credentials: store.credentials)
     }
 
     /// Practice never sends the transcript to a service or records usage.
@@ -544,6 +560,7 @@ final class HubModel: ObservableObject {
     var credentialEnvironment: () -> [String: String] = { ProcessInfo.processInfo.environment }
 
     func refreshCredentialStatus() {
+        if !settings.onboardingCompleted { refreshSetupProvider() }
         credentialStatus = cleanupCredentialSource(settings: settings, env: credentialEnvironment(), credentials: store.credentials, readsKey: true)
         credentialIssue = cleanupConfigurationIssue(settings: settings, env: credentialEnvironment(), credentials: store.credentials)
     }
@@ -1442,6 +1459,11 @@ final class HubModel: ObservableObject {
             oldGeneral.scratchpadDictionaryAlternativesEnabled = false
             newGeneral.scratchpadDictionaryAlternativesEnabled = false
             oldGeneral.screenVocabularyEnabled = false; newGeneral.screenVocabularyEnabled = false
+            // A setup-only provider choice must not start loading a model still downloading.
+            // Other changes in the same save (including a new engine) still reach onSaved.
+            if !current.onboardingCompleted, s.usesAppleIntelligence {
+                oldGeneral.cleanup.provider = newGeneral.cleanup.provider
+            }
             if oldGeneral == newGeneral {
                 onMouseBindingSaved()
             } else { onSaved() }

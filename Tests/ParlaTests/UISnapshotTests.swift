@@ -446,22 +446,40 @@ final class UISnapshotTests: XCTestCase {
                 for _ in 0..<2 { click(Footer.continueX, Footer.y, in: view); settle(0.15) }
                 XCTAssertFalse(hub.practiceArmed)
                 try write(view, "onboarding-3-cleanup-\(state)-\(suffix)")
-                if state == "available" {
-                    click(550, Footer.y, in: view); settle(0.15) // Not now
+                guard state == "available" else {
+                    click(Footer.continueX, Footer.y, in: view); settle(0.15)
                     XCTAssertTrue(hub.practiceArmed)
                     XCTAssertEqual(hub.settings, before)
-                    click(184, Footer.y, in: view); settle(0.15) // Back
-                    XCTAssertFalse(hub.practiceArmed)
+                    continue
                 }
+                func practiceImage() throws -> Data {
+                    hub.micGranted = true // override the two-second permissions poll
+                    settle(0.05)
+                    return try XCTUnwrap(bitmap(of: view).representation(using: .png, properties: [:]))
+                }
+                click(550, Footer.y, in: view); settle(0.15) // Not now
+                XCTAssertTrue(hub.practiceArmed)
+                XCTAssertEqual(hub.settings, before)
+                let idle = try practiceImage()
+                hub.practiceEdges.send(.start); settle(0.15)
+                hub.practiceEdges.send(.stop); settle(0.15)
+                let result = try practiceImage()
+                XCTAssertNotEqual(result, idle)
+                try write(view, "onboarding-4-tryout-cleaned-\(suffix)")
+                click(184, Footer.y, in: view); settle(0.15) // Back
+                click(550, Footer.y, in: view); settle(0.15) // Not now again
+                XCTAssertEqual(try practiceImage(), result)
+                click(184, Footer.y, in: view); settle(0.15)
+                hub.onPreparationBeforeSave = { _ in throw CocoaError(.fileWriteOutOfSpace) }
+                click(Footer.continueX, Footer.y, in: view); settle(0.15)
+                XCTAssertFalse(hub.practiceArmed)
+                XCTAssertEqual(hub.setupCleanupError, "Couldn't save that. Try again.")
+                try write(view, "onboarding-3-cleanup-retry-\(suffix)")
+                hub.onPreparationBeforeSave = { _ in }
                 click(Footer.continueX, Footer.y, in: view); settle(0.15)
                 XCTAssertTrue(hub.practiceArmed)
-                if state == "available" {
-                    XCTAssertTrue(hub.store.load().usesAppleIntelligence)
-                    hub.micGranted = true // override the two-second permissions poll
-                    hub.practiceEdges.send(.start); settle(0.15)
-                    hub.practiceEdges.send(.stop); settle(0.15)
-                    try write(view, "onboarding-4-tryout-cleaned-\(suffix)")
-                } else { XCTAssertEqual(hub.settings, before) }
+                XCTAssertTrue(hub.store.load().usesAppleIntelligence)
+                XCTAssertEqual(try practiceImage(), idle)
             }
         }
     }

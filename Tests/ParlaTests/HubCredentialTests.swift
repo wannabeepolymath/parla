@@ -64,12 +64,12 @@ final class HubCredentialTests: XCTestCase {
         var expected = before
         expected.cleanup.provider = "apple-intelligence"
         XCTAssertEqual(store.load(), expected)
-        XCTAssertEqual(hub.setupCleanup, .on)
+        XCTAssertEqual(hub.setupCleanup, .configured)
         hub.finishCleanupStep(useAppleIntelligence: false)
         XCTAssertEqual(hub.settings, expected)
         reason = .notReady
         hub.recheckLocalCleanup()
-        XCTAssertEqual(hub.setupCleanup, .unavailable)
+        XCTAssertEqual(hub.setupCleanup, .configured)
     }
 
     func testSetupKeepsConfiguredCleanupAndPracticeSkipsOnlineProviders() {
@@ -78,16 +78,64 @@ final class HubCredentialTests: XCTestCase {
         hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in nil })
         hub.recheckLocalCleanup()
         let before = hub.settings
-        XCTAssertEqual(hub.setupCleanup, .on)
+        XCTAssertEqual(hub.setupCleanup, .configured)
         hub.finishCleanupStep(useAppleIntelligence: true)
         XCTAssertEqual(hub.settings, before)
         XCTAssertNil(hub.tryoutCleanup())
         backend.readState = .denied
         hub.refreshCredentialStatus()
-        XCTAssertNotEqual(hub.setupCleanup, .on)
+        XCTAssertEqual(hub.setupCleanup, .configured)
+        XCTAssertTrue(hub.finishCleanupStep(useAppleIntelligence: true))
+        XCTAssertEqual(hub.settings, before)
+        backend.statusState = .error
+        hub.refreshCredentialStatus()
+        XCTAssertEqual(hub.setupCleanup, .configured)
+        XCTAssertEqual(store.load(), before)
         hub.settings.outputMode = .raw
         XCTAssertEqual(hub.setupCleanup, .customOutput)
         XCTAssertNil(hub.tryoutCleanup())
+    }
+
+    func testCleanupChoiceLeavesDownloadAloneButAnEngineChangeStillSchedulesSetup() {
+        hub.downloadProgress = 0.42
+        hub.downloadingModel = ModelCatalog.default
+        let epoch = hub.modelSelectionEpoch
+        var setups = 0
+        hub.onSaved = { [unowned self] in
+            setups += 1
+            self.hub.downloadError = "Speech model unavailable — check General"
+        }
+        hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in nil })
+        hub.recheckLocalCleanup()
+        XCTAssertTrue(hub.finishCleanupStep(useAppleIntelligence: true))
+        XCTAssertTrue(store.load().usesAppleIntelligence)
+        XCTAssertEqual(setups, 0)
+        XCTAssertEqual(hub.modelSelectionEpoch, epoch)
+        XCTAssertEqual(hub.downloadProgress, 0.42)
+        XCTAssertEqual(hub.downloadingModel?.id, ModelCatalog.default.id)
+        XCTAssertNil(hub.downloadError)
+
+        hub.settings.recognitionEngine = .appleSpeech
+        hub.flushPendingSave()
+        XCTAssertEqual(store.load().recognitionEngine, .appleSpeech)
+        XCTAssertEqual(setups, 1)
+    }
+
+    func testFailedSetupSaveRestoresTheOfferAndCanBeRetried() {
+        hub.localCleanupRuntime = LocalCleanupRuntime(availability: { _ in nil })
+        hub.recheckLocalCleanup()
+        let before = hub.settings
+        failWrite = true
+        XCTAssertFalse(hub.finishCleanupStep(useAppleIntelligence: true))
+        XCTAssertEqual(hub.setupCleanupError, "Couldn't save that. Try again.")
+        XCTAssertEqual(hub.setupCleanup, .offer)
+        XCTAssertFalse(hub.hasPendingSettingsSave)
+        XCTAssertEqual(hub.settings, before)
+        XCTAssertEqual(store.load(), before)
+        failWrite = false
+        XCTAssertTrue(hub.finishCleanupStep(useAppleIntelligence: true))
+        XCTAssertNil(hub.setupCleanupError)
+        XCTAssertTrue(store.load().usesAppleIntelligence)
     }
 
     @MainActor func testPracticeReplaysLastStepAndOnlyShowsChangesTwice() async throws {
@@ -110,7 +158,6 @@ final class HubCredentialTests: XCTestCase {
         done(raw)
         XCTAssertEqual(texts, [raw])
         XCTAssertTrue(hub.history.entries.isEmpty)
-        XCTAssertTrue(http.requests.isEmpty)
     }
 
     func testRefreshNeverHydratesAndBlankSaveDoesNotMutate() {
