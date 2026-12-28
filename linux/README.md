@@ -9,8 +9,9 @@ straight into the focused window arrives in M2.
 
 ## Install
 
-Download the `parla-linux` artifact from a successful Linux CI run. Unzip it
-and install the package from the extracted directory.
+The CI package targets Ubuntu 24.04 on x86-64. Download the `parla-linux`
+artifact from a successful Linux CI run, unzip it and install the package
+from the extracted directory.
 
     sudo apt install ./parla_*.deb
 
