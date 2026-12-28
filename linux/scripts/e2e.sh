@@ -163,7 +163,8 @@ dictate() {
     start=$(ms)
     expect stop processing && until_ready "$transcription_secs" changed || return 1
     echo "stop to clipboard $(( $(ms) - start )) ms: $clip"
-    words "$clip" fellow americans country
+    # Default config: the words reach the clipboard and never the log.
+    words "$clip" fellow americans country && ! grep -qi americans "$log"
 }
 cancel_recording() {
     marker && play "$dir/a.wav" && expect cancel cancelled && expect status Idle || return 1
@@ -184,16 +185,17 @@ status() {
     expect status Idle && expect stop ignored && expect start recording &&
         expect status Recording && expect cancel cancelled && expect status Idle
 }
-two_copies() { [[ $(grep -c 'parlad: Parla — Copied:' "$log") == 2 ]]; }
-second_ready() { clip=$(paste) && words "$clip" ask country; }
+two_copies() { [[ $(grep -c 'parlad: Parla — Copied' "$log") == 2 ]]; }
+# "country" only: this case checks which audio the second take got, not how
+# well a tiny model hears it under load.
+second_ready() { clip=$(paste) && words "$clip" country; }
 second_dictation() {
-    local first clip
+    local clip
     play "$dir/a.wav" && expect stop processing &&
         play "$dir/b.wav" && expect stop processing &&
         until_ready "$((2 * transcription_secs))" two_copies && until_ready 5 second_ready || return 1
-    first=$(grep -m1 'parlad: Parla — Copied:' "$log")
     echo "second clipboard: $clip"
-    words "$first" fellow americans && [[ ! ${clip,,} =~ fellow|american ]]
+    [[ ! ${clip,,} =~ fellow|american ]]
 }
 no_model() {
     local result=0
@@ -206,7 +208,10 @@ no_model() {
 no_compositor() {
     play "$wav" && expect stop processing &&
         until_ready "$transcription_secs" grep -F 'parlad: Parla — clipboard failed' "$log" &&
-        grep -F 'parlad: clipboard failed:' "$log" && kill -0 "$daemon_pid" && expect status Idle
+        kill -0 "$daemon_pid" && expect status Idle || return 1
+    # With no clipboard and no log, the words survive in a private file.
+    local kept=$XDG_RUNTIME_DIR/parla/last-dictation.txt
+    [[ $(stat -c %a "$kept") == 600 ]] && words "$(cat "$kept")" fellow americans country
 }
 report() {
     local verdict=$1
@@ -226,7 +231,7 @@ run() {
     if [[ $name != no-model ]]; then finish; fi
 }
 finish() {
-    grep -E 'parlad: (transcribing|notify failed|Parla — Copied:)' "$log" || :
+    grep -E 'parlad: (transcribing|notify failed|Parla — )' "$log" || :
     stop_jobs "$daemon_pid"
 }
 
