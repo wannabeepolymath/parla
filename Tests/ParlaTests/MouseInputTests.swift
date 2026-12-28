@@ -416,17 +416,22 @@ private final class MouseProvider: CleanupProviding, @unchecked Sendable {
         XCTAssertFalse(rig.machine.isCapturing); XCTAssertEqual(rig.finalizations, 0)
         XCTAssertEqual(rig.monitor.tapStatus, .disabled); XCTAssertTrue(rig.up())
     }
-    func testStalledMicrophoneFinalizesMouseHoldOnceEvenAfterLateRelease() throws {
-        let rig = try MouseRig(); defer { try! rig.close() }
-        XCTAssertTrue(rig.down()); rig.drain()
-        let mouse = try XCTUnwrap(rig.accepted.first)
-        rig.monitor.endSession()
-        rig.router.captureEnded(generation: mouse.gen, reason: .stalled)
-        XCTAssertFalse(mouse.operation.shouldAbort)
-        XCTAssertEqual(rig.finals.map(\.operation), [mouse.operation])
-        XCTAssertTrue(rig.up()); rig.drain()
-        XCTAssertEqual(rig.finalizations, 1)
-        XCTAssertTrue(rig.discarded.isEmpty)
+    func testStalledMicrophoneOrTenMinuteLimitFinalizesMouseHoldOnceEvenAfterLateRelease() throws {
+        for reason in [AudioRecorder.EndReason.stalled, .sampleLimit] {
+            let rig = try MouseRig(); defer { try! rig.close() }
+            XCTAssertTrue(rig.down()); rig.drain()
+            let mouse = try XCTUnwrap(rig.accepted.first)
+            rig.monitor.endSession()
+            rig.router.captureEnded(generation: mouse.gen, reason: reason)
+            XCTAssertFalse(mouse.operation.shouldAbort, "\(reason)")
+            XCTAssertEqual(rig.finals.map(\.operation), [mouse.operation], "\(reason)")
+            XCTAssertTrue(rig.up()); rig.drain()
+            XCTAssertEqual(rig.finalizations, 1, "\(reason)")
+            XCTAssertTrue(rig.discarded.isEmpty, "\(reason)")
+            // The button still works for the next dictation.
+            XCTAssertTrue(rig.down()); XCTAssertTrue(rig.up()); rig.drain()
+            XCTAssertEqual(rig.finalizations, 2, "\(reason)")
+        }
     }
 
     func testRecorderUnplugCancelsOnlyOwnedMouseWhileKeyboardLostReleaseStillFinalizes() throws {
