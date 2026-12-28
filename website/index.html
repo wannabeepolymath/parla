@@ -281,6 +281,7 @@
         <p data-reveal>Cloud transcription is off until you choose it. Parla names the server and asks first, then sends each finished dictation there with your dictionary words as spelling hints. Change the server and it asks again.</p>
         <p data-reveal>The AI is yours too. You can bring a key from Anthropic, OpenAI, Groq, Gemini or any OpenAI-compatible service, pick any model it offers, and switch whenever you like. The request goes straight from your Mac to them, with no middleman and no markup.</p>
         <p data-reveal>Or keep it all on your Mac: transcribe there, run the cleanup model there with Ollama or LM Studio, add no cloud backup, and have your notes written there or keep only their transcripts. Then nothing you say leaves.</p>
+        <p data-reveal>Parla can also use names from the window you’re typing in, on macOS 14.2 or later. This is off until you turn it on. It then uses macOS Screen Recording permission to capture only the window you’re dictating into, once per dictation, and the text is recognized on your Mac. The image, the text and the list of names are not saved or sent; a name that appears in your transcript is handled like the rest of it. Password fields, browsers, and the terminals, code editors and password managers Parla recognizes are skipped.</p>
         <p data-reveal>A few other connections carry none of your words. Parla checks GitHub for a new version about once a day. Speech models you download come from Hugging Face, and Apple Speech files from Apple. When you dictate, Parla may first open a connection to your cleanup provider, without your key or any text, to save time. This page loads its fonts from Google and asks GitHub for the latest release.</p>
       </div>
 
@@ -343,7 +344,7 @@
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a4" id="q4">What about my clipboard?</button>
           <div class="a" id="a4" role="region" aria-labelledby="q4" hidden><p>Parla borrows it for a moment to paste, then puts back everything that was there. If you copy something new in between, yours wins.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a5" id="q5">Which Macs does it run on?</button>
-          <div class="a" id="a5" role="region" aria-labelledby="q5" hidden><p>Apple silicon and Intel Macs on macOS 13.3 or later. It needs Microphone and Accessibility permission; the first launch walks you through both.</p></div></li>
+          <div class="a" id="a5" role="region" aria-labelledby="q5" hidden><p>Apple silicon and Intel Macs on macOS 13.3 or later. It needs Microphone and Accessibility permission; the first launch walks you through both. Screen Recording is needed only if you turn on names from your window.</p></div></li>
         <li><button type="button" class="q" aria-expanded="false" aria-controls="a6" id="q6">iPhone, Android, Linux?</button>
           <div class="a" id="a6" role="region" aria-labelledby="q6" hidden><p>The Mac app is the one to use today. iPhone and Android apps are coming soon. A Linux version is in the repository and still being tested on real hardware.</p></div></li>
       </ul>

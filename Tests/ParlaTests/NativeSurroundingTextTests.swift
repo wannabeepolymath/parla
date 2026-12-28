@@ -200,3 +200,341 @@ final class NativeSurroundingTextTests: XCTestCase {
 @MainActor private final class B26NativeDrainState { var finished = false, released = false }
 
 private final class B26LocalPromptState: @unchecked Sendable { var prompts: [LocalCleanupPrompt] = [] }
+
+/// Window Server order and ScreenCaptureKit order deliberately differ. Only the
+/// matched source can read pixels. The fake returns lines instead of an image.
+private final class SyntheticScreen {
+    var front: ScreenVocabulary.Front
+    var sources: [(id: UInt32, pid: Int32)] = [(42, 7), (41, 7)]
+    var permitted = true, handlesHTTPS = false
+    var focus = Inserter.FocusTarget.editable, secureInput = false
+    var lines = ["Meeting with Kaelith"]
+    var duringLookup: (SyntheticScreen) -> Void = { _ in }
+    var duringRead: (SyntheticScreen) async -> Void = { _ in }
+    let clock = B21Clock()
+    private let lock = NSLock()
+    private var log: [String] = []
+    var calls: [String] { lock.withLock { log } }
+    var reads: [String] { calls.filter { $0.hasPrefix("read ") } }
+    private func record(_ name: String) {
+        if ["front", "lookup"].contains(name) || name.hasPrefix("read ") { XCTAssertFalse(Thread.isMainThread, name) }
+        lock.withLock { log.append(name) }
+    }
+    init() {
+        let frame = CGRect(x: 64, y: 100, width: 840, height: 600)
+        front = .init(bundle: "com.apple.Notes", pid: 7, focusedFrame: frame, windows: [
+            .init(id: 40, pid: 7, frame: frame, layer: 3),
+            .init(id: 41, pid: 7, frame: frame),
+            .init(id: 42, pid: 7, frame: frame.offsetBy(dx: 50, dy: 0))])
+    }
+    var port: ScreenVocabulary.Port {
+        .init(hasPermission: { self.record("check"); return self.permitted },
+              requestPermission: { self.record("request"); self.permitted = true; return true },
+              security: { self.record("security"); return (self.focus, self.secureInput) },
+              front: { self.record("front"); return self.front },
+              opensHTTPS: { self.record("https"); return self.handlesHTTPS && $0 == self.front.bundle },
+              shareable: {
+                  self.record("lookup"); self.duringLookup(self)
+                  return self.sources.map { source in
+                      .init(id: source.id, pid: source.pid) {
+                          self.record("read \(source.id)"); await self.duringRead(self); return self.lines
+                      }
+                  }
+              }, known: { $0 == "Meeting" }, now: { self.clock.now })
+    }
+}
+
+@MainActor private final class WindowDictation {
+    let rig = AutomationRig(), screen = SyntheticScreen(), whisper = FoundationNativeProbe()
+    lazy var vocabulary = ScreenVocabulary(port: screen.port)
+    lazy var factory = whisper.factory()
+    var job: Task<Void, Never>?
+    var resident: RecognitionResident?
+    var cleanup: [URLRequest] = []
+    init(enabled: Bool = true, engine: RecognitionEngine = .whisper) {
+        rig.settings.screenVocabularyEnabled = enabled
+        rig.settings.whisperModelPath = "/owned/ggml-base.bin"
+        rig.settings.recognitionEngine = engine; rig.settings.appleSpeechLocale = "en-US"
+        rig.settings.cloudTranscription.consentedHost = "api.groq.com"
+        rig.settings.dictionary = ["Sinead", "Parla"]
+        rig.beforeEffect = { [weak self] effect in
+            guard let self, let work = self.vocabulary.observe(effect) else { return }
+            guard case .captureAcknowledged = effect else { return XCTFail("Started outside acknowledgement") }
+            self.job = work
+        }
+    }
+    func start() throws -> DictationSession.Session {
+        job = nil; rig.keyboard()
+        guard case .recording(let session) = rig.machine.state else { return try XCTUnwrap(nil, "Expected recording") }
+        XCTAssertEqual(session.recognition.selection.engine, rig.settings.recognitionEngine)
+        return session
+    }
+    func acquire(_ s: DictationSession.Session) async throws -> RecognitionHandle {
+        let handle = try await RecognitionAcquisition.acquire(request: s.recognition, resident: resident,
+            factory: factory, operation: s.operation, capture: s.operation.id)
+        resident = handle.resident
+        return handle
+    }
+    func finish(_ s: DictationSession.Session, using prepared: RecognitionHandle? = nil, window: StreamWindow? = nil) async throws {
+        if rig.machine.isCapturing { rig.send(.stopRequested) }
+        let handle: RecognitionHandle
+        if let prepared { handle = prepared } else { handle = try await acquire(s) }
+        let factory = self.factory, rig = self.rig
+        let samples = [Float](repeating: 0.2, count: (window?.cutSample ?? 0) + 8_000)
+        let http = B21AppHTTP { request in
+            await MainActor.run { self.cleanup.append(request) }
+            return b21Response(request, status: 200, text: "Native original.")
+        }
+        await DictationProcessing.final(operation: s.operation, samples: samples, window: window, prepare: { handle }, fallback: {
+            guard let request = s.recognitionFallback else { return nil }
+            return try? await RecognitionAcquisition.acquire(request: request, resident: nil, factory: factory,
+                operation: s.operation, capture: s.operation.id)
+        }, recognized: { _, raw in
+            await MainActor.run {
+                rig.send(.transcribed(s, raw: raw, probe: .init(focus: .editable, bundleID: "com.apple.Notes", deferInsertionUntilClean: true)))
+                defer { rig.pending = nil }; return rig.pending
+            }
+        }, clean: { context in
+            await Pipeline(outputSettings: context.0.effectiveSettings, bundleID: context.1.bundleID) { _ in
+                OpenAICompatClient(baseURL: "https://cleanup.test/v1", apiKey: nil, model: "test", http: http, usage: { _, _, _ in })
+            }.clean(transcript: context.1.raw)
+        }, completed: { context, text, failure in
+            await MainActor.run { rig.send(.cleanReady(context.0, context.1, text: text, failure: failure, focus: .editable)) }
+        })
+        s.operation.finish(); rig.send(.operationFinished(s.operation))
+        XCTAssertTrue(s.operation.temporaryTerms.isEmpty)
+    }
+}
+
+final class ScreenVocabularyTests: XCTestCase {
+    @MainActor func testPermissionRequestOnlyOnEnabling() {
+        let d = WindowDictation(enabled: false)
+        d.screen.permitted = false
+        d.vocabulary.setEnabled(true, in: &d.rig.settings)
+        XCTAssertTrue(d.rig.settings.screenVocabularyEnabled)
+        XCTAssertEqual(d.screen.calls.filter { $0 == "request" }.count, 1)
+        d.vocabulary.setEnabled(false, in: &d.rig.settings)
+        XCTAssertFalse(d.rig.settings.screenVocabularyEnabled)
+        XCTAssertEqual(d.screen.calls.filter { $0 == "request" }.count, 1)
+        XCTAssertFalse(d.screen.calls.contains("front"))
+    }
+
+    @MainActor func testNoWorkUntilAcknowledgedAndOnlyTheFrontNotesWindowReachesWhisper() async throws {
+        let d = WindowDictation()
+        d.rig.settings.outputMode = .cleanup; d.rig.settings.cleanupEnabled = true
+        d.rig.acknowledge = false; d.rig.keyboard()
+        XCTAssertNil(d.job); XCTAssertTrue(d.screen.calls.isEmpty)
+        d.rig.send(.recorderStarted(gen: d.rig.machine.gen))
+        guard case .recording(let s) = d.rig.machine.state else { return XCTFail("Expected recording") }
+        await d.job?.value
+        XCTAssertEqual(d.screen.reads, ["read 41"])
+        XCTAssertTrue(d.screen.calls.contains("check")); XCTAssertFalse(d.screen.calls.contains("request"))
+        XCTAssertEqual(s.operation.temporaryTerms, ["Kaelith"])
+        try await d.finish(s)
+        XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla, Kaelith"])
+        XCTAssertEqual(s.recognition, RecognitionRequest(settings: d.rig.settings))
+        XCTAssertEqual(d.rig.history, ["Native original."])
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(d.rig.diagnostic.snapshot()), as: UTF8.self).contains("Kaelith"))
+    }
+
+    @MainActor func testOffPreservesWhisperAndBothModesSendTheSameCleanupRequest() async throws {
+        var requests: [URLRequest] = []
+        for enabled in [false, true] {
+            let d = WindowDictation(enabled: enabled)
+            d.rig.settings.outputMode = .cleanup; d.rig.settings.cleanupEnabled = true
+            let s = try d.start(); await d.job?.value; try await d.finish(s)
+            if !enabled { XCTAssertTrue(d.screen.calls.isEmpty); XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla"]) }
+            XCTAssertEqual(d.cleanup.count, 1); requests.append(try XCTUnwrap(d.cleanup.first))
+            XCTAssertEqual(d.rig.history, ["Native original."])
+        }
+        let body = try XCTUnwrap(requests[0].httpBody)
+        XCTAssertNotNil(body.range(of: Data("Sinead".utf8))); XCTAssertNil(body.range(of: Data("Kaelith".utf8)))
+        XCTAssertEqual(requests[0], requests[1]); XCTAssertEqual(body, requests[1].httpBody)
+    }
+
+    @MainActor func testMissingPermissionNeverAsksOrCaptures() async throws {
+        let d = WindowDictation(); d.screen.permitted = false
+        let s = try d.start(); await d.job?.value
+        XCTAssertTrue(d.screen.calls.contains("check"))
+        XCTAssertFalse(d.screen.calls.contains("request")); XCTAssertTrue(d.screen.reads.isEmpty)
+        try await d.finish(s)
+        XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla"])
+    }
+
+    @MainActor func testRefusedAppsAndUnlistedHTTPSHandlerVersusMail() async throws {
+        for bundle in ["com.agilebits.onepassword7", "com.apple.Terminal", "com.microsoft.VSCode",
+                       "com.apple.Safari", "com.apple.screensharing", "test.linkviewer", "com.apple.mail"] {
+            let d = WindowDictation(), allowed = bundle == "com.apple.mail"
+            d.screen.front.bundle = bundle; d.screen.handlesHTTPS = bundle == "test.linkviewer"
+            let s = try d.start(); await d.job?.value
+            XCTAssertEqual(d.screen.reads, allowed ? ["read 41"] : [], bundle)
+            XCTAssertEqual(s.operation.temporaryTerms, allowed ? ["Kaelith"] : [], bundle)
+        }
+    }
+
+    @MainActor func testAmbiguousOrMismatchedWindowsNeverReadEvenIfAnotherWindowMatches() async throws {
+        let cases: [(SyntheticScreen) -> Void] = [
+            { $0.front.windows = [] }, { $0.front.pid = 8 }, { $0.front.focusedFrame = $0.front.windows[2].frame },
+            { $0.sources = [(41, 9)] }, { $0.sources = [(42, 7)] }, { $0.sources = [(41, 7), (41, 7)] }
+        ]
+        for (index, change) in cases.enumerated() {
+            let d = WindowDictation(); change(d.screen)
+            let s = try d.start(); await d.job?.value
+            XCTAssertTrue(d.screen.reads.isEmpty, "case \(index)"); XCTAssertTrue(s.operation.temporaryTerms.isEmpty)
+        }
+    }
+
+    @MainActor func testSecurityAtStartBeforeReadingAndAfterRecognition() async throws {
+        let changes: [(SyntheticScreen) -> Void] = [{ $0.focus = .secure }, { $0.secureInput = true }, { $0.focus = .unknown }]
+        for phase in ["start", "lookup", "read"] {
+            for change in changes {
+                let d = WindowDictation()
+                if phase == "start" {
+                    change(d.screen)
+                    d.screen.duringLookup = { $0.focus = .editable; $0.secureInput = false }
+                }
+                if phase == "lookup" { d.screen.duringLookup = change }
+                if phase == "read" { d.screen.duringRead = { change($0) } }
+                let s = try d.start(); await d.job?.value
+                XCTAssertEqual(d.screen.reads, phase == "read" ? ["read 41"] : [], phase)
+                XCTAssertTrue(s.operation.temporaryTerms.isEmpty)
+                try await d.finish(s)
+                XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla"], phase)
+            }
+        }
+    }
+
+    @MainActor func testTwoSecondsIncludesWindowLookup() async throws {
+        for elapsed in [1.99, 2.01] {
+            let d = WindowDictation()
+            d.screen.clock.set(100)
+            d.screen.duringLookup = { $0.clock.set(101) }
+            d.screen.duringRead = { $0.clock.set(100 + elapsed) }
+            let s = try d.start(); await d.job?.value
+            XCTAssertEqual(d.screen.reads, ["read 41"])
+            try await d.finish(s)
+            XCTAssertEqual(d.whisper.calls.map(\.prompt), [elapsed < 2 ? "Sinead, Parla, Kaelith" : "Sinead, Parla"])
+        }
+        let d = WindowDictation()
+        d.screen.duringLookup = { $0.clock.set(2.01) }
+        let s = try d.start(); await d.job?.value
+        XCTAssertTrue(d.screen.reads.isEmpty); XCTAssertTrue(s.operation.temporaryTerms.isEmpty)
+    }
+
+    @MainActor func testKeyReleaseOrCancelBetweenReadAndAcceptanceDiscardsLateNames() async throws {
+        for cancel in [false, true] {
+            let d = WindowDictation(), rig = d.rig
+            d.screen.duringRead = { _ in
+                await MainActor.run { rig.send(cancel ? .cancelRequested(silent: false) : .stopRequested) }
+            }
+            let s = try d.start(); await d.job?.value
+            XCTAssertEqual(d.screen.reads, ["read 41"])
+            XCTAssertTrue(s.operation.temporaryTerms.isEmpty)
+            if cancel { XCTAssertTrue(s.operation.shouldAbort) }
+            else {
+                try await d.finish(s)
+                XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla"])
+            }
+        }
+    }
+
+    @MainActor func testStalledReadNeverBlocksRecordingFinalOrNextDictation() async throws {
+        let d = WindowDictation(), release = RecognitionTestLatch()
+        let entered = XCTestExpectation(description: "reading"), done = expectation(description: "final returned")
+        d.screen.duringRead = { _ in entered.fulfill(); await release.wait() }
+        let s = try d.start(), job = d.job
+        defer { release.signal() }
+        if job != nil { await fulfillment(of: [entered], timeout: 3) }
+        XCTAssertTrue(d.rig.machine.isCapturing)
+        let final = Task { try await d.finish(s); done.fulfill() }
+        await fulfillment(of: [done], timeout: 3)
+        XCTAssertEqual(d.rig.insertions, ["native original"])
+        let next = try d.start()
+        XCTAssertNil(d.job, "Do not queue or overlap another read")
+        release.signal(); await job?.value; try await final.value
+        XCTAssertTrue(s.operation.temporaryTerms.isEmpty); XCTAssertTrue(next.operation.temporaryTerms.isEmpty)
+        try await d.finish(next)
+        XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla", "Sinead, Parla"])
+    }
+
+    @MainActor func testStreamingHeadAndFinalKeepSavedPriorityAndOnlyThisOperationsNames() async throws {
+        let d = WindowDictation(), s = try d.start()
+        let handle = try await d.acquire(s)
+        await d.job?.value
+        let audio = [Float](repeating: 0.2, count: StreamWindow.cutTarget)
+        let head = await DictationProcessing.stream(operation: s.operation, handle: handle, samples: audio,
+            pass: .streamHead(""), sampleRange: audio.indices, capturing: { true })
+        let window = handle.window(confirmedText: try XCTUnwrap(head), cutSample: audio.count)
+        try await d.finish(s, using: handle, window: window)
+        XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla, Kaelith", "Sinead, Parla, Kaelith native original"])
+        XCTAssertEqual(d.whisper.sampleCounts, [audio.count, 8_000])
+        d.screen.lines = ["Raghavan"]
+        let next = try d.start(); await d.job?.value; try await d.finish(next)
+        XCTAssertEqual(d.whisper.calls.last?.prompt, "Sinead, Parla, Raghavan")
+        XCTAssertEqual(d.whisper.paths.count, 1); XCTAssertEqual(next.recognition, s.recognition)
+    }
+
+    @MainActor func testCancelClearsAlreadyAcceptedNames() async throws {
+        let d = WindowDictation(), s = try d.start(); await d.job?.value
+        XCTAssertEqual(s.operation.temporaryTerms, ["Kaelith"])
+        d.rig.send(.cancelRequested(silent: false, reason: .explicitCancel))
+        XCTAssertTrue(s.operation.shouldAbort); XCTAssertTrue(s.operation.temporaryTerms.isEmpty)
+    }
+
+    @MainActor func testCloudUploadAndLocalFallbackUseOnlyTheSavedDictionary() async throws {
+        for enabled in [false, true] {
+            let d = WindowDictation(enabled: enabled, engine: .cloud)
+            var uploads: [URLRequest] = []
+            d.factory.cloudKey = { _ in "fixture" }
+            d.factory.cloudHTTP = B21AppHTTP { request in uploads.append(request); return b21Response(request, status: 503) }
+            let s = try d.start(); await d.job?.value; try await d.finish(s)
+            XCTAssertTrue(d.screen.calls.isEmpty); XCTAssertEqual(uploads.count, 1)
+            let request = try XCTUnwrap(uploads.first)
+            XCTAssertEqual(request.url?.absoluteString, "https://api.groq.com/openai/v1/audio/transcriptions")
+            XCTAssertEqual(request.httpMethod, "POST")
+            let boundary = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type")?.components(separatedBy: "boundary=").last)
+            XCTAssertEqual(request.allHTTPHeaderFields, ["Authorization": "Bearer fixture", "Content-Type": "multipart/form-data; boundary=\(boundary)"])
+            var body = Data()
+            for (key, value) in [("model", "whisper-large-v3-turbo"), ("response_format", "json"),
+                                 ("temperature", "0"), ("language", "en"), ("prompt", "Sinead, Parla")] {
+                body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8)
+            }
+            body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
+            body += CloudWAV.encode([Float](repeating: 0.2, count: 8_000))
+            body += Data("\r\n--\(boundary)--\r\n".utf8)
+            XCTAssertEqual(request.httpBody, body)
+            XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla"])
+        }
+    }
+
+    @MainActor func testAppleSpeechFailureDoesNotOptWhisperSecondAttemptIntoWindowNames() async throws {
+        let d = WindowDictation(engine: .appleSpeech), apple = AppleOriginSession()
+        apple.onAnalyze = { throw AppleSpeechRefusal.native }
+        d.factory.appleBottom = .init(available: {}, session: { _ in apple })
+        d.factory.appleInstalledUse = { _, operation in .init(operation: try XCTUnwrap(operation), retirement: {}) }
+        d.factory.appleClock = .init(now: { 0 }, wait: { _ in })
+        let s = try d.start(); await d.job?.value; try await d.finish(s)
+        XCTAssertEqual(apple.calls, 1); XCTAssertTrue(d.screen.calls.isEmpty)
+        XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla"])
+    }
+
+    @MainActor func testCommandsPresetsShortcutsAndParakeetNeverCheckPermission() async throws {
+        for origin in ["command", "preset", "shortcut", "parakeet"] {
+            let d = WindowDictation(engine: origin == "parakeet" ? .parakeet : .whisper)
+            let rig = d.rig
+            switch origin {
+            case "command": rig.send(.startCommand(settings: rig.settings, cleanupConfigured: true, focus: .editable, selection: "Reply tomorrow"))
+            case "shortcut": rig.send(.startAutomation(settings: rig.settings, cleanupConfigured: false))
+            default:
+                if origin == "preset" {
+                    let preset = TransformPreset(name: "Polish", instruction: "Make it shorter")
+                    rig.settings.transformPresets = [preset]; rig.settings.selectedPresetID = preset.id
+                    rig.settings.cleanupEnabled = true; rig.settings.outputMode = .selectedPreset
+                }
+                _ = try d.start()
+            }
+            XCTAssertTrue(rig.machine.isCapturing, origin); await d.job?.value
+            XCTAssertTrue(d.screen.calls.isEmpty, origin)
+        }
+    }
+}

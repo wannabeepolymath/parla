@@ -85,6 +85,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public var cleanupEnabled = true
     public var cleanupStyle: ProfileStyle = .standard
     public var dictionary: [String] = []
+    /// Names from the window being dictated into, read on this Mac for one local Whisper dictation.
+    public var screenVocabularyEnabled = false
     public var snippets: [String: String] = [:]
     public var replacements: [LiteralReplacement] = []
     // Cleanup is a constrained rewrite, not a reasoning task: Haiku is far
@@ -186,7 +188,7 @@ public struct Settings: Codable, Equatable, Sendable {
     // never resets a user's settings.json. Encoding explicitly excludes credentials.
     private enum CodingKeys: String, CodingKey {
         case dictationLanguage, preservesLegacyLanguage
-        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, cloudTranscription, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted, notesAcknowledgedAt, notesSource, noteTemplates
+        case cleanupFailover, guidedTemplates, energyActivityShadowEnabled, recognitionEngine, appleSpeechLocale, parakeetModelID, parakeetLanguageFilter, cloudTranscription, scratchpadDictionaryAlternativesEnabled, nativePreparationSafeStartEnabled, nativePreparationConsent, canceledCaptureUndoEnabled, clipboardReceiptRestoreEnabled, keepLastOriginalEnabled, automationEnabled, outputMode, transformPresets, selectedPresetID, profiles, cleanupEnabled, cleanupStyle, dictionary, screenVocabularyEnabled, snippets, replacements, cleanupModel, anthropicApiKey, whisperModelPath, language, cleanup, historyEnabled, historyTextCount, recoveryAudioEnabled, recoveryAudioDays, showHudAlways, hudIdleSize, warmMic, streamPreviewEnabled, recognitionPreviewModelID, inputDeviceUID, hotkeys, mouseBinding, onboardingCompleted, notesAcknowledgedAt, notesSource, noteTemplates
         case storedNotesRoute = "notesRoute"
     }
 
@@ -216,6 +218,7 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(cleanupEnabled, forKey: .cleanupEnabled)
         try c.encodeIfPresent(cleanupStyle, forKey: .cleanupStyle)
         try c.encodeIfPresent(dictionary, forKey: .dictionary)
+        try c.encode(screenVocabularyEnabled, forKey: .screenVocabularyEnabled)
         try c.encodeIfPresent(snippets, forKey: .snippets)
         try c.encodeIfPresent(replacements, forKey: .replacements)
         try c.encodeIfPresent(cleanupModel, forKey: .cleanupModel)
@@ -280,6 +283,7 @@ public struct Settings: Codable, Equatable, Sendable {
         cleanupEnabled = try c.decodeIfPresent(Bool.self, forKey: .cleanupEnabled) ?? true
         cleanupStyle = try c.decodeIfPresent(ProfileStyle.self, forKey: .cleanupStyle) ?? .standard
         dictionary = try c.decodeIfPresent([String].self, forKey: .dictionary) ?? dictionary
+        screenVocabularyEnabled = try c.decodeIfPresent(Bool.self, forKey: .screenVocabularyEnabled) ?? false
         snippets = try c.decodeIfPresent([String: String].self, forKey: .snippets) ?? snippets
         replacements = try c.decodeIfPresent([LiteralReplacement].self, forKey: .replacements) ?? replacements
         cleanupModel = try c.decodeIfPresent(String.self, forKey: .cleanupModel) ?? cleanupModel

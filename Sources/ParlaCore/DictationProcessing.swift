@@ -22,7 +22,8 @@ public enum DictationProcessing {
         var attempt: (handle: RecognitionHandle, result: RecognitionFinalResult)?
         if let handle = prepared {
             operation.diagnostics?.recognition(request: handle.request, resolved: true)
-            let result = await handle.finalResult(samples: samples, window: window, shouldAbort: { operation.shouldAbort }, diagnostics: operation.diagnostics)
+            let result = await handle.finalResult(samples: samples, window: window, shouldAbort: { operation.shouldAbort }, diagnostics: operation.diagnostics,
+                                                  temporaryTerms: operation.temporaryTerms)
             if result.text != nil, (handle.client as? CloudRecognition)?.lastFallback != nil {
                 operation.diagnostics?.update { $0.recognition?.fallbackEngine = .whisper }
             }
@@ -66,7 +67,8 @@ public enum DictationProcessing {
                               pass: RecognitionHandle.Pass, sampleRange: Range<Int>? = nil, capturing: @escaping () -> Bool) async -> String? {
         guard !operation.shouldAbort, capturing() else { return nil }
         operation.advance(.recognizing)
-        let result = await handle.recognize(samples, pass: pass, sampleRange: sampleRange, shouldAbort: { operation.shouldAbort || !capturing() }, diagnostics: operation.diagnostics)
+        let result = await handle.recognize(samples, pass: pass, sampleRange: sampleRange, shouldAbort: { operation.shouldAbort || !capturing() }, diagnostics: operation.diagnostics,
+                                            temporaryTerms: operation.temporaryTerms)
         return operation.shouldAbort || !capturing() ? nil : result.text
     }
 

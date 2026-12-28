@@ -264,6 +264,15 @@ Parla needs:
 - **Microphone** — Parla opens it while you dictate; only what you dictate is transcribed. What reaches disk is below.
 - **Accessibility** — to listen for the global hotkey and type text into the frontmost app (System Settings > Privacy & Security > Accessibility).
 
+**Use names from the window you're typing in** (Dictionary page, macOS 14.2 or
+later) is off unless you turn it on, and works only with Whisper. With it on,
+Parla uses macOS Screen Recording permission to capture only the window you are
+dictating into, once per dictation, so names in it are spelled right. The text
+is recognized on your Mac. The image, the text and the list of names are not
+saved or sent; a name that appears in your transcript is handled like the rest
+of it. Password fields, browsers, and the terminals, code editors and password
+managers Parla recognizes are skipped.
+
 Upgrading from 0.4.0 or earlier: 0.5.0 changed the bundle ID to
 `io.github.wannabeepolymath.parla` and is Developer ID-signed, so macOS asks for
 both permissions again, once. Remove the old Parla entry from the Accessibility

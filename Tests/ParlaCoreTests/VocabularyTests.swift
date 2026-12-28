@@ -1,6 +1,51 @@
 import XCTest
 @testable import ParlaCore
 
+final class ScreenTermsTests: XCTestCase {
+    func testNewAndOlderSettingsKeepWindowNamesOff() throws {
+        XCTAssertFalse(Settings().screenVocabularyEnabled)
+        let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"dictionary":["Sinead"]}"#.utf8))
+        XCTAssertFalse(old.screenVocabularyEnabled)
+        XCTAssertEqual(old.dictionary, ["Sinead"])
+    }
+
+    func testOptInSurvivesRelaunchWithoutChangingTheRecognitionRequest() throws {
+        var settings = Settings(); settings.dictionary = ["Sinead"]
+        let request = RecognitionRequest(settings: settings)
+        settings.screenVocabularyEnabled = true
+        XCTAssertEqual(RecognitionRequest(settings: settings), request)
+        let saved = try JSONEncoder().encode(settings)
+        XCTAssertTrue(try JSONDecoder().decode(Settings.self, from: saved).screenVocabularyEnabled)
+    }
+
+    func testSavedWordsWinWhenThereIsNoRoomForWindowNames() {
+        let saved = ["Sinead", "Parla"], combined = saved + ["Kaelith"]
+        let budget = PromptBudget(capacity: "Sinead, Parla".utf8.count, count: { $0.utf8.count })
+        XCTAssertEqual(VocabularyHints.asrPrompt(combined, budget: budget), "Sinead, Parla")
+        XCTAssertEqual(VocabularyHints.asrPrompt(combined), "Sinead, Parla, Kaelith")
+    }
+
+    func testWholeWordsOnlyWithFrequencyThenReadingOrder() {
+        let lines = ["Meeting with (Kaelith), Raghavan's team on PostgreSQL.",
+                     "Jane@Example.org https://Example.org/Meeting 507 Jules42 /Users/Diego/Docs",
+                     "getUserName AbCdEf ALLCAPS Setti… Jo Abcdefghijklmnopqrstuvwxyz",
+                     "Raghavan\tnewname"]
+        XCTAssertEqual(ScreenTerms.select(lines, known: { ["Meeting", "PostgreSQL"].contains($0) }),
+                       ["Raghavan", "Kaelith", "PostgreSQL"])
+    }
+
+    func testTwentyTermsAfterRankingAndASeparateUTF8Limit() {
+        let names = "Mira Hugo Kiran Vijay Alice Devon Rowan Nila Elena Carlos Mei Kenji Sanjay Anil Zoe Aman Uma Rita Arun Pedro Hana"
+        let first = names.components(separatedBy: " ")
+        XCTAssertEqual(ScreenTerms.select([names], known: { _ in false }), Array(first.prefix(20)))
+        XCTAssertEqual(ScreenTerms.select([names, "Hana"], known: { _ in false }), ["Hana"] + Array(first.prefix(19)))
+        let long = ["Александровская", "Станиславовская", "Кондратьевская", "Константиновская",
+                    "Владиславовская", "Екатеринославская", "Константиновна", "Максимилиановна"]
+        XCTAssertEqual(long.joined(separator: ", ").utf8.count, 256)
+        XCTAssertEqual(ScreenTerms.select(long + ["Михайловская"], known: { _ in false }), long)
+    }
+}
+
 final class VocabularyTests: XCTestCase {
     func testByteBudgetsNormalizeDeduplicateAndRetainPriority() {
         let saved = ["  Café\n name ", "CAFÉ name", String(repeating: "界", count: 100), "次"]

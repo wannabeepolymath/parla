@@ -1,5 +1,29 @@
 import Foundation
 
+#if os(macOS)
+/// Likely names among the lines read from one window, best first.
+public enum ScreenTerms {
+    public static func select(_ lines: [String], known: (String) -> Bool) -> [String] {
+        func humps(_ word: String) -> Int { zip(word, word.dropFirst()).filter { $0.isLowercase && $1.isUppercase }.count }
+        var counts: [String: Int] = [:], order: [String] = []
+        for chunk in lines.joined(separator: "\n").split(whereSeparator: \.isWhitespace) {
+            guard !chunk.contains("…"), !chunk.contains("...") else { continue } // cut off by the window
+            var word = chunk.replacingOccurrences(of: "’", with: "'").trimmingCharacters(in: .alphanumerics.inverted)
+            if word.hasSuffix("'s") { word.removeLast(2) }
+            guard DictionaryLearner.lengthRange.contains(word.count), DictionaryLearner.isWordlike(word),
+                  word.first?.isUppercase == true, word != word.uppercased(), humps(word) <= 1 else { continue }
+            if counts[word] == nil { order.append(word) }
+            counts[word, default: 0] += 1
+        }
+        let ranked = order.filter { humps($0) == 1 || !known($0) }.enumerated().sorted {
+            let a = counts[$0.element]!, b = counts[$1.element]!
+            return a == b ? $0.offset < $1.offset : a > b
+        }
+        return Array(VocabularyHints.select(ranked.map(\.element), byteLimit: 256).prefix(20))
+    }
+}
+#endif
+
 /// The loaded model's prompt budget. Use it transiently; never store it.
 public struct PromptBudget {
     public let capacity: Int              // whisper_n_text_ctx / 2 - 1

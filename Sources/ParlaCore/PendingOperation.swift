@@ -18,6 +18,7 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     private var abort: (() -> Void)?
     private var preparationRevocation: (UUID, () -> Void)?
     private var diagnosticValue: DiagnosticOperation?
+    private var terms: [String] = [], acceptsTerms = true
     public var diagnostics: DiagnosticOperation? { lock.withLock { diagnosticValue } }
     public func observe(in store: DiagnosticStore, origin: DiagnosticOrigin) {
         lock.withLock { if diagnosticValue == nil { diagnosticValue = store.start(id: id, origin: origin) } }
@@ -29,6 +30,10 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     }
     public static func == (lhs: PendingOperation, rhs: PendingOperation) -> Bool { lhs.id == rhs.id }
     public var shouldAbort: Bool { lock.withLock { revoked } }
+    /// Names from the window, for this dictation only. Accepted while it records, gone when it ends.
+    public var temporaryTerms: [String] { lock.withLock { terms } }
+    public func acceptTemporaryTerms(_ value: [String]) { lock.withLock { if acceptsTerms { terms = value } } }
+    public func recordingEnded() { lock.withLock { acceptsTerms = false } }
     /// Revoked by a quit or restart, not by the person: its exit keeps the audio.
     public var isWithdrawn: Bool { lock.withLock { withdrawn } }
     public var hasExited: Bool { lock.withLock { exited } }
@@ -42,7 +47,7 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
             // A discard after a withdrawal still counts once, so its audio is disposed of.
             guard revoked ? withdrawn && !withdrawing : stageValue != .finished else { return .unchanged }
             first = !revoked
-            revoked = true; withdrawn = withdrawing; stageValue = .discarded
+            revoked = true; withdrawn = withdrawing; stageValue = .discarded; terms = []; acceptsTerms = false
             return deliveryAttempted ? .deliveryAttempted : .discarded
         }
         if first {
@@ -80,7 +85,7 @@ public final class PendingOperation: Equatable, @unchecked Sendable {
     }
     public func requestExited() { lock.withLock { abort = nil } }
     public func finish() {
-        lock.withLock { exited = true; abort = nil; if !revoked { stageValue = .finished } }
+        lock.withLock { exited = true; abort = nil; terms = []; acceptsTerms = false; if !revoked { stageValue = .finished } }
         diagnostics?.update { $0.operationFinished = true }
     }
     /// On main, immediately before a delivery attempt. This is not proof that
