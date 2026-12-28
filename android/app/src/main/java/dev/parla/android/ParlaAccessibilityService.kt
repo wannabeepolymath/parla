@@ -187,15 +187,18 @@ class ParlaAccessibilityService : AccessibilityService() {
         }.onFailure { log.failure(it) }.getOrNull()
     }
 
-    /**
-     * Whether the captured field was turned into a password field while the person spoke; an empty one can do that without
-     * any event. A field that is gone is not: its lease already decides what happens to the speech.
-     */
-    fun turnedSensitive(anchor: EditorAnchor): Boolean = runCatching {
-        val node = anchor.node
-        node.refresh() && InsertionPolicy.turnedSensitive(node.inputType, node.isPassword,
-            Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
-    }.getOrDefault(false)
+    private fun startedEditorInfo() = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
+
+    /** Either source can report a password during speech, even if the other is no longer available. */
+    fun turnedSensitive(anchor: EditorAnchor): Boolean {
+        val info = runCatching { startedEditorInfo() }.getOrNull()
+        if (InsertionPolicy.resolveInputType(anchor.snapshot, info?.packageName, info?.inputType).password) return true
+        return runCatching {
+            val node = anchor.node
+            node.refresh() && InsertionPolicy.turnedSensitive(node.inputType, node.isPassword,
+                Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
+        }.getOrDefault(false)
+    }
 
     /** [learn]: the dictionary for a short correction watch (never for private editors or nearby-text results). */
     suspend fun insert(anchor: EditorAnchor?, text: String, authorizeWrite: () -> Boolean = { true },
@@ -388,7 +391,7 @@ class ParlaAccessibilityService : AccessibilityService() {
         log.consent = hasConsent()
         if (log.consent != true) { log.reject("consent"); return null }
         // Password/sensitive metadata is checked before reading the node's text.
-        val info = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
+        val info = startedEditorInfo()
         val metadata = InsertionPolicy.resolveInputType(EditorSnapshot(
             packageName = node.packageName?.toString().orEmpty(),
             windowId = node.windowId,

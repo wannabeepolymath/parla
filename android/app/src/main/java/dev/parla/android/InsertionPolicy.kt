@@ -37,16 +37,24 @@ object InsertionPolicy {
     const val MAX_EDITOR_CHARS = 100_000
 
     /**
-     * Compose and some web fields report no type (0) to accessibility. The keyboard's type is used instead when it comes
-     * from the same app and is ordinary text. It can't prove the field isn't a password: the node's own password and
-     * sensitive flags still decide, and such a field is always private.
+     * A password reported by either source wins. Only an untyped node (e.g. Compose) can borrow an
+     * ordinary type from the same app's started keyboard session, and it stays private.
      */
-    internal fun resolveInputType(editor: EditorSnapshot, infoPackage: String?, infoInputType: Int?): EditorSnapshot =
-        if (editor.inputType == 0 && infoPackage == editor.packageName && infoInputType != null && !sensitiveType(infoInputType))
+    internal fun resolveInputType(editor: EditorSnapshot, infoPackage: String?, infoInputType: Int?): EditorSnapshot {
+        if (infoPackage != editor.packageName || infoInputType == null) return editor
+        if (passwordType(infoInputType)) return editor.copy(password = true)
+        return if (editor.inputType == 0 && !sensitiveType(infoInputType))
             editor.copy(inputType = infoInputType, inputTypeFromIme = true) else editor
+    }
+
+    // Class and variation only, ignoring flags. Text, visible, web and number passwords.
+    private fun passwordType(inputType: Int): Boolean = when (inputType and 0x0fff) {
+        0x81, 0x91, 0xe1, 0x12 -> true
+        else -> false
+    }
 
     /** Non-text classes and password variations, from input type alone. */
-    fun sensitiveType(inputType: Int): Boolean = inputType and 0x0f != 1 || inputType and 0x0ff0 in setOf(0x80, 0x90, 0xe0)
+    fun sensitiveType(inputType: Int): Boolean = inputType and 0x0f != 1 || passwordType(inputType)
     fun sensitive(editor: EditorSnapshot): Boolean = editor.password || editor.dataSensitive || sensitiveType(editor.inputType)
 
     /** Whether an accepted field now says it is a password or sensitive. No type (0) says nothing. */
