@@ -1227,7 +1227,7 @@ struct PrivacyPage: View {
                         Button("Manage") { model.requestedPage = .profiles }.buttonStyle(HubButtonStyle())
                     }
                     HubDivider()
-                    HubRow("Names from your window", detail: "Off unless you turn it on. Parla reads the window you’re dictating into once, on this Mac. The picture and text are discarded right away, and the names are forgotten when the dictation ends.")
+                    HubRow("Names from your window", detail: "Off unless you turn it on. Parla reads the window you’re dictating into once, on this Mac. The picture and text are discarded right away, and the names are forgotten when the dictation ends. A name that ends up in your text is treated like the rest of it.")
                     HubDivider()
                     HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text and the template you picked, if any.")
                 }

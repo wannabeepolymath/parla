@@ -297,8 +297,8 @@ closes those per dictation.
 That dictation's audio — the prepended 0.45 s included — is written to
 `~/Library/Application Support/Parla/recordings` before whisper runs, so a
 crash mid-transcription can't take what you just said with it, and is deleted
-the moment a transcript comes back. Only dictations that failed are left
-behind, and those go at the first dictation after they turn 7 days old, or
+once its text is typed, saved in History or offered as Copy. Only dictations
+that failed are left behind, and those go at the first dictation after they turn 7 days old, or
 whenever you open the Hub's **Data & Privacy** page — which also shows the
 folder, its size, and a button to empty it now. (Setting
 `PARLA_KEEP_RECORDINGS=1` keeps successful dictations too, to build an eval

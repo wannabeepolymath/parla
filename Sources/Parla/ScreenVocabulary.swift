@@ -8,7 +8,7 @@ import Vision
 /// Names from the window being dictated into, for that one local Whisper dictation.
 /// Recording and the final pass never wait for this: late or doubtful means no names.
 final class ScreenVocabulary {
-    struct Window {
+    struct Window: Equatable {
         var id: UInt32
         var pid: Int32
         var frame: CGRect
@@ -78,14 +78,18 @@ final class ScreenVocabulary {
             let security = port.security()
             return security.focus == .editable && !security.secureInput && live()
         }
+        /// The front app's front window, when that is also the one with the keyboard focus.
+        func focused(in front: Front?) -> Window? {
+            front.flatMap { front in front.windows.first { $0.pid == front.pid && $0.layer == 0 }.flatMap { $0.frame == front.focusedFrame ? $0 : nil } }
+        }
         guard live(), port.hasPermission(), safe(), let front = port.front(),
               SurroundingTextPort.allowsApp(front.bundle), !port.opensHTTPS(front.bundle),
-              let window = front.windows.first(where: { $0.pid == front.pid && $0.layer == 0 }),
-              window.frame == front.focusedFrame, live() else { return }
+              let window = focused(in: front), live() else { return }
         let matches = await port.shareable().filter { $0.id == window.id && $0.pid == window.pid }
-        guard matches.count == 1, safe() else { return }
+        // Still the same window both times: names from one must not reach a dictation into another.
+        guard matches.count == 1, focused(in: port.front()) == window, safe() else { return }
         let terms = ScreenTerms.select(await matches[0].recognize(), known: port.known)
-        guard safe() else { return }
+        guard focused(in: port.front()) == window, safe() else { return }
         operation.acceptTemporaryTerms(terms)
     }
 }
@@ -126,12 +130,16 @@ extension ScreenVocabulary.Port {
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
               let field = child(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute),
               let role = attribute(field, kAXRoleAttribute) as? String else { return .unknown }
-        let kind = (role + (attribute(field, kAXSubroleAttribute) as? String ?? "")).lowercased()
+        // Only a field that says it has no subrole has none: a failed read could be hiding a password field.
+        var subrole: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        guard status == .success ? subrole is String : status == .noValue || status == .attributeUnsupported else { return .unknown }
+        let kind = (role + (subrole as? String ?? "")).lowercased()
         if kind.contains("secure") || kind.contains("password") { return .secure }
-        if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role) { return .editable }
         var settable = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
-            ? .editable : .unknown
+        guard ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role),
+              AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &settable) == .success else { return .unknown }
+        return settable.boolValue ? .editable : .unknown
     }
 
     private static func front() -> ScreenVocabulary.Front? {
@@ -180,7 +188,7 @@ extension ScreenVocabulary.Port {
     /// One read runs at a time, so one thread at a time uses the tagger.
     private static func isKnown(_ word: String) -> Bool {
         let word = word.lowercased()
-        words.tagger.string = word
+        words.tagger.string = word; defer { words.tagger.string = nil } // keeps no word from the window
         return words.languages.contains { language in
             words.tagger.setLanguage(language, range: word.startIndex..<word.endIndex)
             return words.tagger.tag(at: word.startIndex, unit: .word, scheme: .lemma).0 != nil

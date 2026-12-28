@@ -404,6 +404,24 @@ final class ScreenVocabularyTests: XCTestCase {
         }
     }
 
+    @MainActor func testSwitchingWindowsDuringTheReadDropsItsNamesButOtherWindowsMayMove() async throws {
+        let changes: [(kept: Bool, change: (SyntheticScreen) -> Void)] = [
+            (false, { $0.front.windows.swapAt(1, 2); $0.front.focusedFrame = $0.front.windows[1].frame }), // another window of the same app
+            (false, { $0.front = .init(bundle: "com.apple.mail", pid: 9, focusedFrame: $0.front.focusedFrame,
+                                       windows: [.init(id: 50, pid: 9, frame: $0.front.focusedFrame)] + $0.front.windows) }),
+            (true, { $0.front.windows[2].frame.origin.x += 40 })
+        ]
+        for phase in ["lookup", "read"] {
+            for (index, (kept, change)) in changes.enumerated() {
+                let d = WindowDictation()
+                if phase == "lookup" { d.screen.duringLookup = change } else { d.screen.duringRead = { change($0) } }
+                let s = try d.start(); await d.job?.value
+                XCTAssertEqual(d.screen.reads, kept || phase == "read" ? ["read 41"] : [], "\(phase) \(index)")
+                XCTAssertEqual(s.operation.temporaryTerms, kept ? ["Kaelith"] : [], "\(phase) \(index)")
+            }
+        }
+    }
+
     @MainActor func testTwoSecondsIncludesWindowLookup() async throws {
         for elapsed in [1.99, 2.01] {
             let d = WindowDictation()
