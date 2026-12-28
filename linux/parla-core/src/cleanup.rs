@@ -96,6 +96,9 @@ pub fn destination(cfg: &Cleanup) -> String {
         }
         _ => return "cleanup unavailable — check cleanup.provider".into(),
     };
+    if api_key(cfg, |name| std::env::var(name).ok()).is_none() {
+        return "cleanup configured but no API key found — dictations stay raw".into();
+    }
     format!("cleanup via {} — each transcript is sent to {host}", cfg.provider)
 }
 
@@ -104,6 +107,7 @@ pub fn destination(cfg: &Cleanup) -> String {
 /// 400 legible — is testable without standing up a server.
 fn status_reason(status: u16, cfg: &Cleanup) -> &'static str {
     match status {
+        300..=399 => "cleanup redirect refused",
         401 | 403 => "invalid API key",
         429 => "rate limited",
         // Groq and OpenAI *require* `model` and answer 400 without it, so an
@@ -175,7 +179,11 @@ pub async fn clean(transcript: &str, ctx: &Context, cfg: &Cleanup) -> Outcome {
 
     let sys = prompt::system(ctx);
     let usr = prompt::user(transcript, ctx);
-    let client = match reqwest::Client::builder().timeout(Duration::from_secs(20)).build() {
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+    {
         Ok(c) => c,
         Err(_) => return fail("cleanup client unavailable"),
     };
@@ -254,7 +262,6 @@ mod tests {
         assert!(destination(&off).contains("cleanup.provider"));
         let mut cfg: Cleanup = toml::from_str("provider = 'anthropic'").unwrap();
         assert_eq!(api_key(&cfg, lookup).as_deref(), Some("test-key"));
-        assert!(destination(&cfg).ends_with("api.anthropic.com"));
         cfg.api_key_env = Some("CUSTOM_KEY".into());
         assert_eq!(api_key(&cfg, lookup), None);
         cfg.provider = "openai-compatible".into();
@@ -274,6 +281,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(api_key(&cfg, |name| Some(name.into())).as_deref(), Some("GROQ_API_KEY"));
+        cfg.api_key = Some("test-key".into());
         assert_eq!(
             destination(&cfg),
             "cleanup via openai-compatible — each transcript is sent to api.groq.com"
@@ -540,6 +548,41 @@ mod tests {
         }
     }
 
+    async fn redirect_does_not_forward_dictation(status: &str) {
+        use tokio::io::AsyncReadExt;
+        let other = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let location = format!("http://{}/other", other.local_addr().unwrap());
+        let url = one_shot(&format!("{status}\r\nLocation: {location}"), "").await;
+        let cfg = loopback(url, Some("m"));
+        let ctx = Context {
+            dictionary: vec!["Parla".into()],
+            snippets: BTreeMap::from([("sign off".into(), "Cheers, Lee".into())]),
+            ..Default::default()
+        };
+        let raw = "um see you Friday sign off";
+        let mut buf = [0; 8192];
+        let receive = async {
+            let (mut socket, _) = other.accept().await.unwrap();
+            socket.read(&mut buf).await.unwrap()
+        };
+        let out = tokio::select! {
+            out = clean(raw, &ctx, &cfg) => out,
+            n = receive => panic!("{status} reached the second host: {}", String::from_utf8_lossy(&buf[..n])),
+        };
+        assert_eq!(out.text, raw);
+        assert_eq!(out.failure.as_deref(), Some("cleanup redirect refused"));
+    }
+
+    #[tokio::test]
+    async fn cleanup_refuses_307() {
+        redirect_does_not_forward_dictation("307 Temporary Redirect").await;
+    }
+
+    #[tokio::test]
+    async fn cleanup_refuses_308() {
+        redirect_does_not_forward_dictation("308 Permanent Redirect").await;
+    }
+
     #[tokio::test]
     async fn a_successful_reply_is_cleaned_and_returned() {
         let url = one_shot("200 OK", &openai("Hello there.").to_string()).await;
@@ -630,6 +673,15 @@ mod tests {
         let out = clean("hello", &Context::default(), &cfg).await;
         assert_eq!(out.text, "hello");
         assert_eq!(out.failure.as_deref(), Some("no API key"));
+        assert_eq!(
+            destination(&cfg),
+            "cleanup configured but no API key found — dictations stay raw"
+        );
+        let keyed = Cleanup {
+            api_key: Some("test-key".into()),
+            ..cfg
+        };
+        assert!(destination(&keyed).ends_with("api.anthropic.com"));
     }
 
     #[tokio::test]
