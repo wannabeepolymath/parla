@@ -34,7 +34,7 @@ class InsertionPolicyTest {
         // Metadata that can't be tied to this editor counts as private.
         assertTrue(InsertionPolicy.privateEditor(editor, null, null, 0))
         assertTrue(InsertionPolicy.privateEditor(editor, "other.app", 1, 0))
-        assertTrue(InsertionPolicy.privateEditor(editor, "dev.test", 0x81, 0))
+        assertTrue(InsertionPolicy.sensitive(resolve(0x81, editor)))
     }
 
     @Test fun identitySurvivesOurWriteButRejectsChangedEditorMetadata() {
@@ -170,6 +170,49 @@ class InsertionPolicyTest {
     private val inferred = editor.copy(inputTypeFromIme = true)
     private fun resolve(ime: Int?, node: EditorSnapshot = unknown, pkg: String? = node.packageName) =
         InsertionPolicy.resolveInputType(node, pkg, ime)
+
+    private val passwords = listOf(0x81, 0x91, 0xe1, 0x12, 0x80081, 0x10012)
+
+    @Test fun keyboardPasswordRefusesOrdinaryNodeBeforeTextOrSelectionIsNeeded() {
+        val metadata = editor.copy(text = "", selectionStart = 0, selectionEnd = 0)
+        for (type in passwords) {
+            val field = resolve(type, metadata)
+            assertTrue("type=$type", InsertionPolicy.sensitive(field))
+            assertFalse(InsertionPolicy.safe(field))
+        }
+    }
+
+    @Test fun keyboardPasswordAtRecordingEndDiscardsSpeechEvenWhenNodeTypeIsUnchanged() {
+        for (type in passwords) {
+            for (node in listOf(editor, unknown)) {
+                val field = resolve(type, node)
+                assertTrue("type=$type node=${node.inputType}",
+                    InsertionPolicy.turnedSensitive(field.inputType, field.password, field.dataSensitive))
+            }
+        }
+    }
+
+    @Test fun ordinaryKeyboardMismatchKeepsTheNodeTypeAndPrivateDictation() {
+        for (type in listOf(0xa1, 0x21, 0x11, 2, 0)) {
+            val field = resolve(type, editor)
+            assertEquals(editor, field)
+            assertTrue(InsertionPolicy.allows(editor, field, true, true))
+            assertTrue(InsertionPolicy.privateEditor(field, editor.packageName, type, 0))
+            assertFalse(InsertionPolicy.turnedSensitive(field.inputType, field.password, field.dataSensitive))
+        }
+    }
+
+    @Test fun anotherAppOrNoStartedKeyboardCannotOverrideAnOrdinaryNodeOrSupplyAMissingType() {
+        // The service passes no EditorInfo to resolveInputType unless input has started.
+        for ((pkg, type) in listOf("other.app" to 0x81, null to null)) {
+            val field = resolve(type, editor, pkg)
+            assertEquals(editor, field)
+            assertTrue(InsertionPolicy.allows(editor, field, true, true))
+            assertTrue(InsertionPolicy.privateEditor(field, pkg, type, 0))
+            assertFalse(InsertionPolicy.turnedSensitive(field.inputType, field.password, field.dataSensitive))
+            assertFalse(InsertionPolicy.safe(resolve(type, unknown, pkg)))
+        }
+    }
 
     private fun assertDictationOnly(type: Int) {
         val field = resolve(type)

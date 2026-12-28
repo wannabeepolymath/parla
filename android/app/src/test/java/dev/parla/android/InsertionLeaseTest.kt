@@ -195,6 +195,30 @@ class InsertionLeaseTest {
         assertEquals(listOf("refresh"), calls)
     }
 
+    @Test fun keyboardPasswordBlocksSetTextWhenTheConnectionTypeDoesNotMatch() = runTest {
+        for (type in listOf(0x81, 0x91, 0xe1, 0x12)) {
+            editor = InsertionPolicy.resolveInputType(captured, captured.packageName, type)
+            assertFalse(insert(eligible = false))
+            assertNoDispatch()
+            assertEquals(listOf("refresh"), calls)
+            calls.clear()
+        }
+    }
+
+    @Test fun keyboardPasswordDuringProbeBlocksBothCommitAndSetText() = runTest {
+        for (live in listOf(true, false)) {
+            for (type in listOf(0x81, 0x91, 0xe1, 0x12)) {
+                editor = captured
+                assertFalse(insert(live = live) {
+                    editor = InsertionPolicy.resolveInputType(captured, captured.packageName, type)
+                })
+                assertNoDispatch()
+                assertEquals(listOf("refresh", "eligible", "probe", "refresh"), calls)
+                calls.clear()
+            }
+        }
+    }
+
     @Test fun revocationStopsTheWriteEvenWhenTheProbeReturnsNormally() = runTest {
         assertFalse(insert { operation.revoke() })
         assertFalse(operation.writeIssued)
