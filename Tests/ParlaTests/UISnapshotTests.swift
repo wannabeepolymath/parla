@@ -205,6 +205,13 @@ final class UISnapshotTests: XCTestCase {
         try snapshotHub(broken.hub, page: .general, name: "hub-general-settings-error", full: false)
         try snapshotHub(broken.hub, page: .dictionary, name: "hub-dictionary-settings-error", full: false)
 
+        // Names from the window: allowed, not allowed yet, and greyed out for another engine.
+        for (state, engine, granted) in [("allowed", RecognitionEngine.whisper, true), ("not-allowed", .whisper, false), ("other-engine", .appleSpeech, false)] {
+            let names = try makeRig("window-names-\(state)")
+            names.hub.settings.screenVocabularyEnabled = true; names.hub.settings.recognitionEngine = engine
+            try snapshotHub(names.hub, page: .dictionary, name: "hub-dictionary-window-names-\(state)", full: true) { names.hub.screenGranted = granted }
+        }
+
         let editing = try makeRig("template-editor")
         try snapshotHub(editing.hub, page: .templates, name: "hub-templates-editor", full: true) {
             editing.hub.refreshTemplates()

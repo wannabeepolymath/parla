@@ -816,7 +816,7 @@ struct DictionaryPage: View {
     private var windowNames: some View {
         let whisper = model.settings.recognitionEngine == .whisper
         return HubSection("Names from your window") {
-            HubToggleRow("Use names from the window you're typing in",
+            HubToggleRow("Use names from the window you’re typing in",
                          detail: whisper ? "When you start dictating, Parla reads the text in that window on this Mac to spell names right, then forgets it."
                              : "Works only with Whisper.",
                          isOn: Binding(get: { model.settings.screenVocabularyEnabled }, set: { model.setScreenVocabulary($0) }))
@@ -1227,7 +1227,7 @@ struct PrivacyPage: View {
                         Button("Manage") { model.requestedPage = .profiles }.buttonStyle(HubButtonStyle())
                     }
                     HubDivider()
-                    HubRow("Names from your window", detail: "Off unless you turn it on. Parla reads the window you're dictating into once, on this Mac. The picture and text are discarded right away, and the names are forgotten when the dictation ends.")
+                    HubRow("Names from your window", detail: "Off unless you turn it on. Parla reads the window you’re dictating into once, on this Mac. The picture and text are discarded right away, and the names are forgotten when the dictation ends.")
                     HubDivider()
                     HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text and the template you picked, if any.")
                 }
