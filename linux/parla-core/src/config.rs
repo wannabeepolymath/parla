@@ -66,7 +66,7 @@ pub struct Config {
     /// spoken language (one extra encoder pass). A whisper code ("hi") =>
     /// pinned; a code the model lacks falls back to "en" with a stderr line.
     pub language: Option<String>,
-    /// "type" (default, with clipboard fallback) or "clipboard".
+    /// "clipboard" (default) or "type" with clipboard fallback.
     pub output: String,
 }
 
@@ -79,7 +79,7 @@ impl Default for Config {
             whisper_model: None,
             watchdog_secs: 30,
             language: None,
-            output: "type".into(),
+            output: "clipboard".into(),
         }
     }
 }
@@ -157,11 +157,11 @@ mod tests {
     }
 
     #[test]
-    fn output_defaults_to_typing_and_accepts_clipboard_only() {
+    fn output_defaults_to_clipboard_and_accepts_typing() {
         let c: Config = toml::from_str("").unwrap();
-        assert_eq!(c.output, "type");
-        let c: Config = toml::from_str(r#"output = "clipboard""#).unwrap();
         assert_eq!(c.output, "clipboard");
+        let c: Config = toml::from_str(r#"output = "type""#).unwrap();
+        assert_eq!(c.output, "type");
     }
 
     #[test]

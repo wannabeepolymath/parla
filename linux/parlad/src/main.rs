@@ -322,7 +322,7 @@ fn preview(text: &str) -> String {
 async fn main() -> anyhow::Result<()> {
     let cfg = Config::load(&config_path());
     if !matches!(cfg.output.as_str(), "type" | "clipboard") {
-        eprintln!("parlad: unknown output {:?}, using \"type\"", cfg.output);
+        eprintln!("parlad: unknown output {:?}, using \"clipboard\"", cfg.output);
     }
     if cfg.watchdog_secs == 0 {
         // Session::new clamps it. Say so rather than silently rewriting the

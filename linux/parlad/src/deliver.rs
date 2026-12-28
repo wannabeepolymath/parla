@@ -28,12 +28,25 @@ pub enum Delivery {
     Failed(anyhow::Error, Option<&'static str>),
 }
 
-// Headless sway + foot, wtype 0.4, arm64 VM: 2,000 characters in 21.8 s
-// (~92/s at load 7.6), 42.6 s (~47/s) during parallel builds. Real hardware
-// is unmeasured. Allow 20/s plus startup slack: timing out can leave half
+// wtype 0.4 (main.c:345–357) takes two Wayland round trips and two 2 ms
+// sleeps per character, at most ~250/s. Headless sway + foot on an arm64
+// VM typed 2,000 characters in 9.9 s (~202/s at load 5), 21.8 s (~92/s
+// at load 7.6) and 42.6 s (~47/s) during parallel builds. Real hardware is
+// unmeasured. Allow 20/s plus startup slack: timing out can leave half
 // a dictation in the focused window, but a wedged typer must free the queue.
 const TYPE_BASE: Duration = Duration::from_secs(10);
 const TYPE_MS_PER_CHAR: u64 = 50;
+
+// wtype 0.4 main.c:530–535,421–435: -s runs after the initial keymap,
+// before stdin uploads its own map and starts typing (400–415). VM mitigation
+// only: without a delay, prefixes went missing in 3/50 and 1/100 foot runs
+// and 2/50 wev runs (6/200). Including loaded foot (0/50) gives 6/250.
+// Loaded wev separately missed text twice in 50 runs. With either 20 or
+// 100 ms, foot matched 100/100 without deliberate load.
+// Under load both delays mismatched 2/100: one late tail crossed the 150 ms
+// capture window into the next sample, 20 ms added 16 spaces once and
+// 100 ms left one sample empty. A successful exit cannot guarantee delivery.
+const WTYPE_DELAY_MS: &str = "20";
 
 pub async fn send(output: &str, text: &str) -> Delivery {
     let limit = TYPE_BASE + Duration::from_millis(text.chars().count() as u64 * TYPE_MS_PER_CHAR);
@@ -47,7 +60,7 @@ async fn send_with(
     limit: Duration,
     copy: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
 ) -> Delivery {
-    let fallback = if output == "clipboard" {
+    let fallback = if output != "type" {
         None
     } else {
         // ponytail: typing loses paragraph breaks until we can identify the
@@ -64,9 +77,9 @@ async fn send_with(
 }
 
 async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<(), &'static str> {
-    // argv is public in /proc. Only the stdin marker goes there.
+    // argv is public in /proc. Keep the transcript on stdin.
     let mut child = command
-        .arg("-")
+        .args(["-s", WTYPE_DELAY_MS, "-"])
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -194,17 +207,17 @@ mod tests {
 
     #[tokio::test]
     async fn typing_sends_one_line_on_stdin_and_leaves_the_clipboard_alone() {
-        for mode in ["type", "typo"] {
-            let cmd = script(r#"[ "$0" = - ] && [ "$#" = 0 ] && [ "$(cat)" = 'Café at six? See you there. 😊' ]"#);
-            let r = send_with(mode, WORDS, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
-            assert!(matches!(r, Delivery::Typed));
-        }
+        let cmd = script(r#"[ "$0 $*" = '-s 20 -' ] && [ "$(cat)" = 'Café at six? See you there. 😊' ]"#);
+        let r = send_with("type", WORDS, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
+        assert!(matches!(r, Delivery::Typed));
     }
 
     #[tokio::test]
     async fn clipboard_mode_skips_typing_and_keeps_paragraphs() {
-        let r = send_with("clipboard", WORDS, script("cat >/dev/null"), HANDOVER_TIMEOUT, copied).await;
-        assert!(matches!(r, Delivery::Copied(None)));
+        for mode in ["clipboard", "typo"] {
+            let r = send_with(mode, WORDS, script("cat >/dev/null"), HANDOVER_TIMEOUT, copied).await;
+            assert!(matches!(r, Delivery::Copied(None)));
+        }
     }
 
     #[tokio::test]

@@ -2,10 +2,10 @@
 
 Push-to-talk dictation for sway, Hyprland and river. Hold a key, speak, release —
 Parla transcribes your speech on-device with whisper.cpp, optionally cleans it
-up with an LLM, and types the result into the focused window.
+up with an LLM, and copies the result for you to paste.
 
-**Milestone 1** supports direct typing with `wtype` and clipboard fallback.
-You can also choose to paste every dictation yourself.
+**Milestone 1** also supports optional typing into the focused window with
+`wtype` and clipboard fallback.
 
 ## Build
 
@@ -89,14 +89,22 @@ considers one token that is not a language.
 Set `output` at the top of `~/.config/parla/config.toml`, before any section
 headers. Restart `parlad` after making changes.
 
-- `output = "type"` (default) uses `wtype` on the daemon's PATH and your
+- `output = "clipboard"` (default) preserves paragraph breaks. Paste the text
+  yourself. Copying replaces the previous clipboard contents.
+- `output = "type"` uses `wtype` on the daemon's PATH and your
   compositor's Wayland virtual keyboard protocol. Keep the target field
   focused until typing finishes. Parla replaces line breaks with spaces so
   Enter won't send a message or submit a form mid-dictation.
-  Speed depends on the compositor, so a long dictation can take several
-  seconds to appear — choose `output = "clipboard"` to paste it all at once.
-- `output = "clipboard"` skips typing and preserves paragraph breaks. Paste
-  the text yourself. Copying replaces the previous clipboard contents.
+  Speed depends on the compositor and tops out around 250 characters per
+  second with `wtype` 0.4. A long dictation can take several seconds to appear.
+
+Typing is opt-in because text can arrive late, incomplete or with repeated
+characters even when `wtype` reports success. In a headless sway VM, the
+unmodified `wtype -` command dropped the first character in 3 of 50 terminal
+runs. Parla waits 20 ms before typing. Under heavy load, one of 100 runs with
+that delay delivered the end of a sentence late and another added 16 spaces.
+Even with a 100 ms delay, one sentence hadn't appeared 150 ms after `wtype`
+exited. Copying avoids these keystroke errors.
 
 If `wtype` is missing, fails or times out, Parla copies the entire dictation
 with its original line breaks and tells you why. Check for any text already
@@ -136,7 +144,7 @@ It logs to stderr and must run inside your Wayland session — it needs
 `WAYLAND_DISPLAY` for typing and clipboard access. A notification daemon
 (mako, dunst, …) shows whether Parla typed or copied your words. Without one,
 dictation still works, but you won't see the fallback warning. Focus a text
-field, hold your hotkey, speak and release.
+field, hold your hotkey, speak and release. Paste if Parla copied the result.
 
 Dictations are transcribed one at a time, in the order you released the key,
 so one finishes typing or copying before the next starts. `parlactl cancel` while
