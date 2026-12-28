@@ -27,9 +27,9 @@ final class TransformTests: XCTestCase {
         return s
     }
 
-    private func saved(_ m: DictationSession, _ s: Settings,
+    private func saved(_ m: DictationSession, _ s: Settings, selection: String = "cat",
                        target: LandingProbe = .init(focus: .editable, bundleID: "unknown", appName: "Editor")) throws -> DictationSession.Session {
-        let fx = m.handle(.startSavedPreset(settings: s, cleanupConfigured: true, selection: "cat", target: target))
+        let fx = m.handle(.startSavedPreset(settings: s, cleanupConfigured: true, selection: selection, target: target))
         XCTAssertFalse(fx.contains(.warmCleanupEndpoint))
         XCTAssertFalse(fx.contains(.ensureModelLoaded))
         XCTAssertFalse(fx.contains { if case .applyPreferencesAndStartCapture = $0 { return true }; return false })
@@ -61,6 +61,36 @@ final class TransformTests: XCTestCase {
 
     private let matching = TransformProbe(focus: .editable, selectionStillMatches: true, destinationStillMatches: true)
 
+    func testPolishFlattensBeforeRestoringWordSeparatorsAndComparing() throws {
+        let chat = LandingProbe(focus: .editable, bundleID: "com.tinyspeck.slackmacgap")
+        let single = LandingProbe(focus: .editable, singleLine: true)
+        let multi = LandingProbe(focus: .editable)
+        var s = settings()
+        s.transformPresets = [.polish]; s.selectedPresetID = TransformPreset.polish.id
+        for (target, source, result, expected) in [
+            (chat, " teh ", "the", " the "), (single, " teh ", "the", " the "),
+            (multi, "\r\n teh \n", "the", "\r\n the \n"), (chat, "teh \r\n", "the", "the "),
+            (single, "hello world", "hello\nworld", "hello world")
+        ] {
+            let m = DictationSession(), session = try saved(m, s, selection: source, target: target)
+            let fx = m.handle(.transformReady(session, text: result, probe: matching))
+            if source == expected { noInsert(fx); XCTAssertTrue(fx.contains(.hud(.notice("Already clean")))) }
+            else { XCTAssertTrue(fx.contains(.insertText(expected, historyEnabled: true))) }
+        }
+        let m = DictationSession(), session = try saved(m, settings(), selection: " teh ", target: chat)
+        let fx = m.handle(.transformReady(session, text: " the\nword ", probe: matching))
+        XCTAssertTrue(fx.contains(.insertText("the word", historyEnabled: true)))
+        XCTAssertEqual(records(fx).first?.1, "the\nword")
+    }
+
+    private func checkIdenticalResult(_ fx: [DictationSession.Effect], _ origin: TransformProvenance.Origin) {
+        XCTAssertTrue(fx.contains(.hud(.done)))
+        let rows = records(fx)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.0, "cat"); XCTAssertEqual(rows.first?.1, "cat")
+        XCTAssertEqual(rows.first?.2.origin, origin); XCTAssertEqual(rows.first?.2.outcome, .completed)
+    }
+
     func testSavedPresetStillTrimsAndReplacesIdenticalText() throws {
         let m = DictationSession()
         var s = settings()
@@ -68,6 +98,7 @@ final class TransformTests: XCTestCase {
         let session = try saved(m, s)
         let fx = m.handle(.transformReady(session, text: " cat\n", probe: matching))
         XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: true)))
+        checkIdenticalResult(fx, .selection)
     }
 
     func testSpokenCommandStillTrimsAndReplacesIdenticalText() throws {
@@ -77,12 +108,14 @@ final class TransformTests: XCTestCase {
         guard case .recording(let session) = m.state else { return XCTFail("no command") }
         let fx = m.handle(.transformReady(session, text: " cat\n", probe: matching))
         XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: true)))
+        checkIdenticalResult(fx, .spoken)
     }
 
     func testDictatedPresetStillTrimsAndInsertsIdenticalText() throws {
         let m = DictationSession(), (session, landed) = try pending(m, settings())
         let fx = m.handle(.cleanReady(session, landed, text: " cat\n", failure: nil, focus: .editable))
         XCTAssertTrue(fx.contains(.insertText("cat", historyEnabled: true)))
+        checkIdenticalResult(fx, .dictation)
     }
 
     func testLegacyDefaultsAndPresetSettingsRoundtrip() throws {

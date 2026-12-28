@@ -108,7 +108,21 @@ final class HubTransformTests: XCTestCase {
         }
     }
 
+    @MainActor func testHistoryRetryExcludesOnlyTheBuiltInPolishPreset() {
+        func row(_ preset: TransformPreset) -> HistoryEntry {
+            HistoryEntry(raw: "teh", cleaned: "the", operation: .init(origin: .selection, preset: preset, outcome: .completed))
+        }
+        XCTAssertFalse(HistoryPage.offersRetry(row(.polish)))
+        XCTAssertTrue(HistoryPage.offersRetry(row(.init(name: "Polish", instruction: "Fix spelling"))))
+        XCTAssertTrue(HistoryPage.offersRetry(HistoryEntry(raw: "dictation")))
+    }
+
     @MainActor func testIdlePillClickRequiresSameControlAndDragNeverPolishes() throws {
+        try checkPillGesture(dragFrom: 2, to: 0) // grip across Polish
+        try checkPillGesture(dragFrom: 0, to: 1) // Polish across Scratchpad
+    }
+
+    @MainActor private func checkPillGesture(dragFrom start: Int, to end: Int) throws {
         let hud = HUD()
         hud.wittyDraws = { false }
         let panel = try XCTUnwrap(Mirror(reflecting: hud).children.first { $0.label == "panel" }?.value as? NSPanel)
@@ -118,7 +132,6 @@ final class HubTransformTests: XCTestCase {
         var polishes = 0, opens = 0, drops = 0
         hud.onPolish = { polishes += 1 }; hud.onScratchpad = { opens += 1 }
         hud.showAlways = true
-        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertEqual(pill.accessibilityCustomActions()?.first?.name, "Polish selected text")
         pill.onHover?(true)
         XCTAssertEqual(pill.tools.compactMap { $0.accessibilityLabel() }, ["Polish selected text", "Open Scratchpad", "Move"])
@@ -133,15 +146,18 @@ final class HubTransformTests: XCTestCase {
         }
         pill.mouseDown(with: mouse(.leftMouseDown, 1)); pill.mouseUp(with: mouse(.leftMouseUp, 0))
         XCTAssertEqual(polishes + opens, 0)
-        for i in 0...1 {
-            pill.mouseDown(with: mouse(.leftMouseDown, i)); pill.mouseUp(with: mouse(.leftMouseUp, i))
-        }
-        XCTAssertEqual(polishes, 1); XCTAssertEqual(opens, 1)
+        pill.mouseDown(with: mouse(.leftMouseDown, 0)); pill.mouseUp(with: mouse(.leftMouseUp, 0))
+        XCTAssertEqual(polishes, 1)
+        XCTAssertEqual(opens, 0, "Polish must not call the Scratchpad activation path")
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel)); XCTAssertFalse(panel.isKeyWindow)
+        pill.mouseDown(with: mouse(.leftMouseDown, 1)); pill.mouseUp(with: mouse(.leftMouseUp, 1))
+        XCTAssertEqual(opens, 1, "Opening Scratchpad intentionally focuses its editor")
         let origin = panel.frame.origin
         pill.onDragEnd = { drops += 1 }
-        pill.mouseDown(with: mouse(.leftMouseDown, 2)); pill.mouseDragged(with: mouse(.leftMouseDragged, 0))
+        pill.mouseDown(with: mouse(.leftMouseDown, start)); pill.mouseDragged(with: mouse(.leftMouseDragged, end))
         pill.mouseUp(with: mouse(.leftMouseUp, 0))
         XCTAssertNotEqual(panel.frame.origin, origin)
+        XCTAssertEqual(opens, 1); XCTAssertFalse(panel.isKeyWindow)
         XCTAssertEqual(drops, 1); XCTAssertEqual(polishes, 1)
     }
 

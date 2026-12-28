@@ -1100,10 +1100,18 @@ public final class DictationSession {
         if s.gen != gen { s.operation.diagnostics?.update { $0.staleCompletion = true } }
         var transformed = failure == nil ? try? IntentionalTransform.result(text, source: s.selection) : nil
         let polish = s.preset == .polish
+        let target = s.transformTarget
+        let category = TextRules.category(bundleID: target?.bundleID ?? probe.bundleID,
+                                          browserURL: target?.browserURL ?? probe.browserURL)
+        let flatten = (target?.singleLine ?? probe.singleLine) || category == .terminal || category == .chat
         if polish, let body = transformed {
-            let leading = s.selection.prefix(while: \.isWhitespace)
-            let trailing = s.selection.reversed().prefix(while: \.isWhitespace).reversed()
-            let restored = String(leading) + body + String(trailing)
+            // Flattening trims both ends. Put back the separators between the selection and its neighbours.
+            func boundary(_ whitespace: String) -> String {
+                flatten && whitespace.contains(where: \.isNewline) ? " " : whitespace
+            }
+            let leading = boundary(String(s.selection.prefix(while: \.isWhitespace)))
+            let trailing = boundary(String(s.selection.reversed().prefix(while: \.isWhitespace).reversed()))
+            let restored = leading + (flatten ? TextRules.flattenForTerminal(body) : body) + trailing
             transformed = restored.count <= max(2000, 6 * s.selection.count) ? restored : nil
         }
         let safe = s.gen == gen && probe.focus != .secure
@@ -1115,11 +1123,8 @@ public final class DictationSession {
         if polish, safe, transformed == s.selection {
             fx.append(.hud(.notice("Already clean")))
         } else if let transformed, safe {
-            let target = s.transformTarget
-            let category = TextRules.category(bundleID: target?.bundleID ?? probe.bundleID,
-                                              browserURL: target?.browserURL ?? probe.browserURL)
-            let flatten = (target?.singleLine ?? probe.singleLine) || category == .terminal || category == .chat
-            fx += [.insertText(flatten ? TextRules.flattenForTerminal(transformed) : transformed, historyEnabled: s.settings.historyEnabled),
+            let replacement = flatten && !polish ? TextRules.flattenForTerminal(transformed) : transformed
+            fx += [.insertText(replacement, historyEnabled: s.settings.historyEnabled),
                    .playSound(.finish), .hud(.done)]
         } else if s.gen == gen {
             let message: HUDState = transformed == nil ? .error(failure ?? "Transform failed")

@@ -978,6 +978,8 @@ struct SnippetsPage: View {
 // MARK: - History
 
 struct HistoryPage: View {
+    static func offersRetry(_ entry: HistoryEntry) -> Bool { entry.operation?.presetID != TransformPreset.polish.id }
+
     @ObservedObject var model: HubModel
     @State private var query = ""
     @State private var confirmClear = false
@@ -1088,9 +1090,11 @@ struct HistoryPage: View {
             Button("Discard", role: .destructive) { model.discardHistory(entry.id) }
         } else {
             Divider()
-            Button(entry.operation == nil ? "Clean Up Again…" : "Apply Preset Again…") {
-                model.prepareHistoryRetry(entry.id, applyPreset: entry.operation != nil)
-            }.disabled(retryBlocked)
+            if Self.offersRetry(entry) {
+                Button(entry.operation == nil ? "Clean Up Again…" : "Apply Preset Again…") {
+                    model.prepareHistoryRetry(entry.id, applyPreset: entry.operation != nil)
+                }.disabled(retryBlocked)
+            }
             if entry.operation == nil {
                 Button("Clean Up in Sections…") { model.prepareSegmentedHistoryRetry(entry.id) }
             }
