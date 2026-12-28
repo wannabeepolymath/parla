@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Ubuntu, as a normal user. Needs bash, python3, dbus-daemon, sway,
+# wl-clipboard, pipewire-bin, pipewire-pulse and wireplumber.
+# Use whisper.cpp's samples/jfk.wav and an English whisper.cpp model.
+set -euo pipefail
+if (( $# != 4 )); then
+    echo "usage: $0 PARLAD PARLACTL MODEL jfk.wav" >&2
+    exit 2
+fi
+daemon=$(realpath -e "$1")
+ctl=$(realpath -e "$2")
+model=$(realpath -e "$3")
+wav=$(realpath -e "$4")
+umask 077
+dir=$(mktemp -d /tmp/parla-e2e.XXXXXXXX)
+log=$dir/parlad.log
+failed=0
+# CPU-only debug runs on a busy VM can exceed the manual 60-second wait.
+transcription_secs=180
+
+# All services stay in the foreground as direct children of this shell.
+stop_jobs() {
+    local pid
+    for pid in "$@"; do kill "$pid" 2>/dev/null || :; done
+    for pid in "$@"; do wait "$pid" 2>/dev/null || :; done
+}
+cleanup() {
+    local code=$?
+    trap - EXIT INT TERM HUP
+    if (( code != 0 && !failed )); then cat "$dir"/*.log >&2 || :; fi
+    local -a running
+    mapfile -t running < <(jobs -pr)
+    stop_jobs "${running[@]}"
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+export HOME=$dir XDG_RUNTIME_DIR=$dir XDG_CONFIG_HOME=$dir/config
+export XDG_STATE_HOME=$dir/state XDG_CACHE_HOME=$dir/cache XDG_DATA_HOME=$dir/data
+export PIPEWIRE_RUNTIME_DIR=$dir PULSE_SERVER=unix:$dir/pulse/native
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK PIPEWIRE_REMOTE PULSE_SOURCE PULSE_SINK
+pw=$XDG_CONFIG_HOME/pipewire
+wp=$XDG_CONFIG_HOME/wireplumber
+mkdir -p "$XDG_CONFIG_HOME/parla" "$pw"/{pipewire,pipewire-pulse}.conf.d \
+    "$wp"/{main.lua.d,wireplumber.conf.d}
+# Disable hardware discovery on WirePlumber 0.4 and 0.5 respectively.
+echo 'alsa_monitor.enabled = false' > "$wp/main.lua.d/89-no-alsa.lua"
+echo 'wireplumber.profiles = { main = { monitor.alsa = disabled } }' > "$wp/wireplumber.conf.d/89-no-alsa.conf"
+
+# Split at the pause after "my fellow Americans" so the two takes have
+# different words. Both are played through the same monitor as the full WAV.
+python3 - "$wav" "$dir" <<'PY'
+import sys, wave
+with wave.open(sys.argv[1]) as src:
+    for name, frames in [('a', int(2.7 * src.getframerate())), ('b', src.getnframes())]:
+        with wave.open(f'{sys.argv[2]}/{name}.wav', 'wb') as out:
+            out.setparams(src.getparams())
+            out.writeframes(src.readframes(frames))
+PY
+
+configure() {
+    printf 'whisper_model = "%s"\noutput = "clipboard"\n[cleanup]\nprovider = "none"\n' \
+        "$1" > "$XDG_CONFIG_HOME/parla/config.toml"
+}
+ln -s "$model" "$dir/model.bin"
+configure "$dir/model.bin"
+
+until_ready() {
+    local deadline=$((SECONDS + $1))
+    shift
+    until "$@" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            echo "Timed out waiting for $*" >&2
+            return 1
+        fi
+        sleep .05
+    done
+}
+display_ready() {
+    local socket
+    for socket in "$dir"/wayland-*; do
+        if [[ -S $socket ]]; then
+            export WAYLAND_DISPLAY=${socket##*/}
+            return 0
+        fi
+    done
+    return 1
+}
+
+dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" >"$dir/bus.log" 2>&1 &
+until_ready 10 test -S "$dir/bus"
+echo 'xwayland disable' > "$dir/sway.conf"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+    sway -c "$dir/sway.conf" >"$dir/sway.log" 2>&1 &
+until_ready 10 display_ready
+
+sink_ready() { timeout 2 pw-link -o | grep -F 'speech:monitor_FL' >/dev/null; }
+mic_ready() {
+    timeout 2 pw-link -l | grep -F '<- speech:monitor_FL' >/dev/null &&
+        timeout 2 pw-metadata -n default | grep 'default.audio.source.*parla_mic' >/dev/null
+}
+audio() {
+    local rate=$1
+    echo "context.properties = { default.clock.rate = $rate default.clock.allowed-rates = [ $rate ] }" \
+        > "$pw/pipewire.conf.d/clock.conf"
+    echo "pulse.cmd = [ { cmd = \"load-module\" args = \"module-null-sink sink_name=speech rate=$rate channels=2\" } ]" \
+        > "$pw/pipewire-pulse.conf.d/sink.conf"
+    pipewire >"$dir/pipewire.log" 2>&1 & audio_jobs=($!)
+    until_ready 10 test -S "$dir/pipewire-0"
+    wireplumber >"$dir/wireplumber.log" 2>&1 & audio_jobs+=($!)
+    pipewire-pulse >"$dir/pulse.log" 2>&1 & audio_jobs+=($!)
+    until_ready 10 sink_ready
+    # cpal uses native PipeWire. Expose the monitor as its default Audio/Source.
+    pw-loopback -C speech --capture-props='stream.capture.sink=true' \
+        --playback-props='media.class=Audio/Source node.name=parla_mic' \
+        >"$dir/monitor.log" 2>&1 & audio_jobs+=($!)
+    until_ready 10 mic_ready
+}
+
+ready() {
+    [[ $("$ctl" status) == Idle ]] &&
+        timeout 2 pw-link -l | grep -F '<- parla_mic:capture_FL' >/dev/null
+}
+boot() {
+    env "$@" "$daemon" >"$log" 2>&1 & daemon_pid=$!
+    if ! until_ready 30 ready; then
+        timeout 2 pw-link -l >&2 || :
+        cat "$log" >&2
+        exit 1
+    fi
+    grep -F 'parlad: capturing' "$log"
+}
+expect() {
+    local actual
+    actual=$("$ctl" "$1") || return 1
+    echo "$1 -> $actual"
+    [[ $actual == "$2" ]]
+}
+play() {
+    expect start recording && timeout 25 pw-play --target speech "$1" && sleep .25
+}
+paste() { timeout 2 wl-paste --no-newline; }
+has_marker() { [[ $(paste) == unchanged ]]; }
+marker() {
+    wl-copy --foreground unchanged >"$dir/copy.log" 2>&1 &
+    until_ready 5 has_marker
+}
+words() {
+    local word
+    for word in "${@:2}"; do
+        [[ ${1,,} =~ (^|[^a-z])$word([^a-z]|$) ]] || return 1
+    done
+}
+ms() { date +%s%3N; }
+changed() {
+    clip=$(paste) && [[ -n $clip && $clip != unchanged ]]
+}
+dictate() {
+    local clip start
+    marker && play "$wav" || return 1
+    start=$(ms)
+    expect stop processing && until_ready "$transcription_secs" changed || return 1
+    echo "stop to clipboard $(( $(ms) - start )) ms: $clip"
+    words "$clip" fellow americans country
+}
+cancel_recording() {
+    marker && play "$dir/a.wav" && expect cancel cancelled && expect status Idle || return 1
+    sleep 2
+    unchanged && ! grep -q 'parlad: transcribing' "$log"
+}
+unchanged() {
+    local actual
+    actual=$(paste) || return 1
+    echo "clipboard: $actual"
+    [[ $actual == unchanged ]]
+}
+silence() {
+    marker && expect start recording && sleep 2 && expect stop processing &&
+        until_ready 10 grep -F 'parlad: Parla — Nothing heard' "$log" && unchanged
+}
+status() {
+    expect status Idle && expect stop ignored && expect start recording &&
+        expect status Recording && expect cancel cancelled && expect status Idle
+}
+two_copies() { [[ $(grep -c 'parlad: Parla — Copied:' "$log") == 2 ]]; }
+second_ready() { clip=$(paste) && words "$clip" ask country; }
+second_dictation() {
+    local first clip
+    play "$dir/a.wav" && expect stop processing &&
+        play "$dir/b.wav" && expect stop processing &&
+        until_ready "$((2 * transcription_secs))" two_copies && until_ready 5 second_ready || return 1
+    first=$(grep -m1 'parlad: Parla — Copied:' "$log")
+    echo "second clipboard: $clip"
+    words "$first" fellow americans && [[ ! ${clip,,} =~ fellow|american ]]
+}
+no_model() {
+    local result=0
+    configure "$dir/missing.bin"
+    timeout 10 "$daemon" >"$log" 2>&1 || result=$?
+    configure "$dir/model.bin"
+    echo "exit $result"
+    (( result > 0 && result < 124 )) && grep -F "$dir/missing.bin" "$log"
+}
+no_compositor() {
+    play "$wav" && expect stop processing &&
+        until_ready "$transcription_secs" grep -F 'parlad: Parla — clipboard failed' "$log" &&
+        grep -F 'parlad: clipboard failed:' "$log" && kill -0 "$daemon_pid" && expect status Idle
+}
+report() {
+    local verdict=$1
+    if [[ $verdict == FAIL ]]; then
+        failed=1
+        cat "$log" >&2
+    fi
+    echo "$verdict $name ($(( $(ms) - began )) ms)"
+}
+run() {
+    local name=$1 began verdict=PASS
+    shift
+    if [[ $name != no-model ]]; then boot "$@"; fi
+    began=$(ms)
+    "${name//-/_}" || verdict=FAIL
+    report "$verdict"
+    if [[ $name != no-model ]]; then finish; fi
+}
+finish() {
+    grep -E 'parlad: (transcribing|notify failed|Parla — Copied:)' "$log" || :
+    stop_jobs "$daemon_pid"
+}
+
+audio 48000
+run dictate
+run cancel-recording
+run silence
+run status
+run second-dictation
+run no-model
+run no-compositor -u WAYLAND_DISPLAY
+
+name=device-rate
+began=$(ms)
+verdict=PASS
+for rate in 44100 48000; do
+    stop_jobs "${audio_jobs[@]}"
+    audio "$rate"
+    boot
+    grep -qF "parlad: capturing $rate Hz," "$log" && dictate || verdict=FAIL
+    finish
+done
+report "$verdict"
+exit "$failed"
