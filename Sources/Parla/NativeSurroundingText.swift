@@ -217,6 +217,8 @@ private final class SurroundingAXWorker<API: SurroundingAXAPI>: @unchecked Senda
 }
 
 extension SurroundingTextPort {
+    /// The one app rule for reading what is around the cursor, shared with window names.
+    static func allowsApp(_ bundle: String) -> Bool { SurroundingAXReader<NativeSurroundingAX>.allowedApp(bundle) }
     static let native = usingAX { NativeSurroundingAX() }
     static func usingAX<API: SurroundingAXAPI>(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                                              _ factory: @escaping () -> API) -> Self {

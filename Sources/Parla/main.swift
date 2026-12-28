@@ -237,6 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return await MainActor.run { self.residentRecognition }
         }, factory: self.recognitionFactory, preparationRefused: { [weak self] in self?.nativePreparation.notice($0) }) },
         ordinary: { [weak self] session, samples, ledger in await self?.finish(session, samples: samples, ledger: ledger) })
+    lazy var screenVocabulary = ScreenVocabulary(port: .live)
     lazy var guardedEdits = GuardedDictationController(edits: GuardedDictationEdits(
         read: Inserter.dictationField, write: Inserter.writeDictationField))
     lazy var originalCopyMenu: OriginalCopyMenuActions = {

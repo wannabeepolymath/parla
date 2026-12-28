@@ -699,6 +699,7 @@ final class HubModel: ObservableObject {
     @Published var launchAtLogin = false
     @Published var micGranted = false
     @Published var axGranted = false
+    @Published var screenGranted = false
     @Published var wittyCard = WittyCard.notInstalled
     /// Why the last recorded shortcut was refused, nil when nothing was.
     @Published var lastRecognitionProfile: String?
@@ -865,6 +866,14 @@ final class HubModel: ObservableObject {
     func refreshPermissions() {
         micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         axGranted = AXIsProcessTrusted()
+        screenGranted = screenVocabulary.port.hasPermission()
+    }
+    lazy var screenVocabulary = ScreenVocabulary(port: .live)
+    func setScreenVocabulary(_ enabled: Bool) {
+        var changed = settings
+        screenVocabulary.setEnabled(enabled, in: &changed)
+        settings = changed
+        refreshPermissions()
     }
 
     /// Called by the Hub pages' permission tick and onAppear (main), never from refresh(),
@@ -1403,6 +1412,7 @@ final class HubModel: ObservableObject {
             oldGeneral.nativePreparationConsent = nil; newGeneral.nativePreparationConsent = nil
             oldGeneral.scratchpadDictionaryAlternativesEnabled = false
             newGeneral.scratchpadDictionaryAlternativesEnabled = false
+            oldGeneral.screenVocabularyEnabled = false; newGeneral.screenVocabularyEnabled = false
             if oldGeneral == newGeneral {
                 onMouseBindingSaved()
             } else { onSaved() }

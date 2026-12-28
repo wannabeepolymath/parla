@@ -808,8 +808,27 @@ struct DictionaryPage: View {
                     }
                 }
             }
+            if #available(macOS 14.2, *) { windowNames } // capturing one window without its children starts there
             HubVocabularyView(model: model)
         }
+    }
+
+    private var windowNames: some View {
+        let whisper = model.settings.recognitionEngine == .whisper
+        return HubSection("Names from your window") {
+            HubToggleRow("Use names from the window you're typing in",
+                         detail: whisper ? "When you start dictating, Parla reads the text in that window on this Mac to spell names right, then forgets it."
+                             : "Works only with Whisper.",
+                         isOn: Binding(get: { model.settings.screenVocabularyEnabled }, set: { model.setScreenVocabulary($0) }))
+                .disabled(!whisper)
+            if whisper, model.settings.screenVocabularyEnabled, !model.screenGranted {
+                HubDivider()
+                HubRow("Screen Recording permission", detail: "Not allowed yet", detailColor: Theme.danger) {
+                    Button("Open System Settings") { model.openPrivacyPane("Privacy_ScreenCapture") }.buttonStyle(HubButtonStyle())
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshPermissions() }
     }
 
     private func wordRow(_ row: Binding<HubModel.WordRow>, problem: String?) -> some View {
@@ -1194,7 +1213,7 @@ struct PrivacyPage: View {
                     HubRow("Speech recognition runs on this Mac", detail: "Your audio never leaves it. Online cleanup, if you use it, gets text only.")
                 }
                 HubDivider()
-                HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text, notes", isExpanded: $showDetails)
+                HubDisclosureRow(title: "How Parla handles your data", summary: "Passwords, clipboard, cleanup, nearby text, window names, notes", isExpanded: $showDetails)
                 if showDetails {
                     HubDivider()
                     HubRow("No dictation in password fields", detail: "Parla won’t start in one. It checks again before the audio upload, the first online cleanup request and typing.")
@@ -1207,6 +1226,8 @@ struct PrivacyPage: View {
                            + (model.surroundingPolicy?.revision != nil ? "Currently on for one app." : "Currently off.")) {
                         Button("Manage") { model.requestedPage = .profiles }.buttonStyle(HubButtonStyle())
                     }
+                    HubDivider()
+                    HubRow("Names from your window", detail: "Off unless you turn it on. Parla reads the window you're dictating into once, on this Mac. The picture and text are discarded right away, and the names are forgotten when the dictation ends.")
                     HubDivider()
                     HubRow("Notes", detail: "Audio from Notes stays on this Mac. If you choose your AI Cleanup provider to write notes, it gets the transcript text and the template you picked, if any.")
                 }

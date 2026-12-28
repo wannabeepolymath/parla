@@ -108,6 +108,7 @@ extension AppDelegate {
     func perform(_ effect: DictationSession.Effect) {
         originalCopy.observe(effect)
         guardedEdits.observe(effect)
+        screenVocabulary.observe(effect)
         switch effect {
 
         case .captureAccepted(let s):
