@@ -52,6 +52,8 @@ impl Default for Cleanup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub microphone: String,
+    pub input_device: Option<String>,
     pub log_transcripts: bool,
     pub dictionary: Vec<String>,
     pub snippets: BTreeMap<String, String>,
@@ -74,6 +76,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            microphone: "always".into(),
+            input_device: None,
             log_transcripts: false,
             dictionary: Vec::new(),
             snippets: BTreeMap::new(),
@@ -87,6 +91,10 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn on_demand(&self) -> bool {
+        self.microphone == "on-demand"
+    }
+
     /// Never fails: a missing or malformed file yields defaults, so a typo in
     /// config.toml degrades to stock behaviour instead of bricking the daemon.
     /// A malformed file is still reported on stderr — degrading is fine, doing

@@ -129,7 +129,7 @@ unlinked() {
 }
 ready() {
     [[ $("$ctl" status) == Idle ]] || return 1
-    [[ $name == on-demand ]] || { linked && grep -qF 'parlad: capturing' "$log"; }
+    [[ ${name:-} == on-demand ]] || { linked && grep -qF 'parlad: capturing' "$log"; }
 }
 boot() {
     env "$@" "$daemon" >"$log" 2>&1 & daemon_pid=$!
@@ -138,7 +138,7 @@ boot() {
         cat "$log" >&2
         exit 1
     fi
-    [[ $name == on-demand ]] || grep -F 'parlad: capturing' "$log"
+    [[ ${name:-} == on-demand ]] || grep -F 'parlad: capturing' "$log"
 }
 expect() {
     local actual
@@ -263,14 +263,14 @@ for rate in 44100 48000; do
     finish
 done
 report "$verdict"
+reopened() { ready && [[ $(grep -c 'parlad: capturing' "$log") == 2 ]]; }
 mic_replug() {
     dictate || return 1
     stop_jobs "${audio_jobs[-1]}"
     unset 'audio_jobs[-1]'
     until_ready 10 grep -F 'parlad: microphone disconnected' "$log" || return 1
     microphone || return 1
-    until_ready 20 ready && kill -0 "$daemon_pid" &&
-        [[ $(grep -c 'parlad: capturing' "$log") == 2 ]] && dictate
+    until_ready 20 reopened && kill -0 "$daemon_pid" && dictate
 }
 on_demand() {
     unlinked && dictate && until_ready 5 unlinked

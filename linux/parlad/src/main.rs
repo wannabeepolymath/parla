@@ -398,9 +398,99 @@ fn private_hook(log_transcripts: bool) -> Option<fn(&std::panic::PanicHookInfo<'
     (!log_transcripts).then_some(|info| eprintln!("{}", panic_line(info.location())))
 }
 
+// A single mutex owns the session and the stream whose mark it authorises.
+struct Recorder {
+    session: Session,
+    capture: Option<audio::Capture>,
+    on_demand: bool,
+    warned: bool,
+}
+
+impl Recorder {
+    fn new(watchdog: Duration, on_demand: bool) -> Self {
+        Self {
+            session: Session::new(watchdog),
+            capture: None,
+            on_demand,
+            warned: false,
+        }
+    }
+
+    // None is the background retry, never a reason to open an idle on-demand mic.
+    fn should_open(&self, cmd: Option<Command>) -> bool {
+        self.capture.is_none()
+            && match cmd {
+                None => !self.on_demand,
+                Some(cmd) => self.on_demand && matches!(cmd, Command::Start | Command::Toggle),
+            }
+    }
+
+    fn edge(&mut self, cmd: Command, now: Instant) -> Result<Edge, &'static str> {
+        if self.capture.is_none() && matches!(cmd, Command::Start | Command::Toggle) {
+            return Err("error: no microphone available");
+        }
+        Ok(self.session.handle(cmd, now))
+    }
+
+    fn disconnect(&mut self) -> Option<(audio::Capture, bool)> {
+        if !self.capture.as_ref()?.lost() {
+            return None;
+        }
+        let discarded = self.session.handle(Command::Cancel, Instant::now()) == Edge::Cancelled;
+        Some((self.capture.take()?, discarded))
+    }
+
+    fn release(&mut self) -> Option<audio::Capture> {
+        if self.on_demand && self.session.state() == session::State::Idle {
+            return self.capture.take();
+        }
+        None
+    }
+}
+
+// Only the watchdog opens an always-on stream. Only a serialised key-down
+// opens an on-demand one. Neither holds the session lock during device I/O.
+async fn open(recorder: &Mutex<Recorder>, cfg: &Config) {
+    let device = cfg.input_device.clone();
+    let watchdog = Duration::from_secs(cfg.watchdog_secs);
+    let result = tokio::task::spawn_blocking(move || audio::Capture::start(watchdog, device.as_deref())).await;
+    let mut r = recorder.lock().await;
+    match result.map_err(anyhow::Error::from).and_then(|v| v) {
+        Ok(mic) => {
+            r.capture = Some(mic);
+            r.warned = false;
+        }
+        Err(e) if !r.warned => {
+            r.warned = true;
+            drop(r);
+            eprintln!("parlad: microphone unavailable: {e}");
+        }
+        Err(_) => {}
+    }
+}
+
+async fn close(lost: Option<(audio::Capture, bool)>, released: Option<audio::Capture>) {
+    if let Some((_, discarded)) = &lost {
+        eprintln!("parlad: microphone disconnected");
+        if *discarded {
+            deliver::notify("Parla", "Microphone disconnected — recording discarded", TOAST);
+        }
+    }
+    if let Some(mic) = released.or_else(|| lost.map(|(mic, _)| mic)) {
+        // cpal can join a driver thread in Drop.
+        let _ = tokio::task::spawn_blocking(move || drop(mic)).await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("list-devices") {
+        return audio::list_devices();
+    }
     let cfg = Config::load(&config_path());
+    if !matches!(cfg.microphone.as_str(), "always" | "on-demand") {
+        eprintln!("parlad: unknown microphone {:?}, using \"always\"", cfg.microphone);
+    }
     if let Some(hook) = private_hook(cfg.log_transcripts) {
         std::panic::set_hook(Box::new(hook));
     }
@@ -432,18 +522,17 @@ async fn main() -> anyhow::Result<()> {
     // "whisper model not found at …", the one startup message that names both a
     // path and a fix.
     let transcriber = whisper::Transcriber::new(&whisper::model_path(&cfg), cfg.language.as_deref())?;
-    // Opened once, here, and never closed: `mark()` only stamps a position in
-    // an already-running ring, because opening the mic on key-down clips the
-    // first syllable.
     let watchdog = Duration::from_secs(cfg.watchdog_secs);
-    let capture = Arc::new(audio::Capture::start(watchdog)?);
+    let sess = Arc::new(Mutex::new(Recorder::new(watchdog, cfg.on_demand())));
+    // Preserve press/release order across a cold open, without locking out
+    // the watchdog or queries. A release must never overtake its press.
+    let keys = Arc::new(Mutex::new(()));
 
     let app = Arc::new(App {
         cfg,
         transcriber,
         ledger: Arc::default(),
     });
-    let sess = Arc::new(Mutex::new(Session::new(watchdog)));
 
     let (jobs, rx) = unbounded_channel::<Job>();
     let worker = app.clone();
@@ -461,27 +550,29 @@ async fn main() -> anyhow::Result<()> {
     // Watchdog: sway drops the --release edge if another key is pressed while
     // the hotkey is held (sway#6456), so a stop may never arrive.
     let watch = sess.clone();
-    let watch_capture = capture.clone();
+    let owner = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut retry = Instant::now();
         loop {
             tick.tick().await;
-            // Scoped so the guard is DROPPED before anything slow runs below.
-            // Holding the session lock across a notification would let a wedged
-            // D-Bus daemon stall every hotkey press, since the socket handler
-            // needs this same lock.
-            let expired = {
-                let mut s = watch.lock().await;
-                let e = s.watchdog_expired(Instant::now());
-                if e {
-                    s.handle(Command::Cancel, Instant::now());
-                    // Inside the guard, like every other ring operation: a take
-                    // out here races the `mark` of whatever dictation the user
-                    // starts the instant this one is cancelled.
-                    watch_capture.take_since_mark(); // drop the abandoned audio
-                }
-                e
+            let mut r = watch.lock().await;
+            let lost = r.disconnect();
+            let expired = r.session.watchdog_expired(Instant::now());
+            let released = if expired {
+                r.session.handle(Command::Cancel, Instant::now());
+                r.capture.as_ref().unwrap().take_since_mark();
+                r.release()
+            } else {
+                None
             };
+            let reopen = r.should_open(None) && Instant::now() >= retry;
+            drop(r);
+            close(lost, released).await;
+            if reopen {
+                retry = Instant::now() + Duration::from_secs(2);
+                open(&watch, &owner.cfg).await;
+            }
             if expired {
                 eprintln!("parlad: watchdog fired, discarding recording");
                 deliver::notify("Parla", "Recording timed out — discarded", TOAST);
@@ -494,7 +585,7 @@ async fn main() -> anyhow::Result<()> {
     socket::serve(&path, move |line| {
         let sess = sess.clone();
         let app = app.clone();
-        let capture = capture.clone();
+        let keys = keys.clone();
         let jobs = jobs.clone();
         async move {
             // The `error:` prefix is the wire contract parlactl keys off to exit
@@ -502,10 +593,17 @@ async fn main() -> anyhow::Result<()> {
             let Ok(cmd) = line.trim().parse::<Command>() else {
                 return format!("error: unknown command {:?}", line.trim());
             };
-            let mut s = sess.lock().await;
             if cmd == Command::Status {
-                return format!("{:?}", s.state());
+                return format!("{:?}", sess.lock().await.session.state());
             }
+            let _key = keys.lock().await;
+            let mut r = sess.lock().await;
+            if r.should_open(Some(cmd)) {
+                drop(r);
+                open(&sess, &app.cfg).await;
+                r = sess.lock().await;
+            }
+            let lost = r.disconnect();
             // The ring operations happen under the same lock that authorised
             // them. The session mutex serialises the state *transitions*, and
             // the ring is the state those transitions are about — released in
@@ -518,33 +616,42 @@ async fn main() -> anyhow::Result<()> {
             // Nothing below awaits: `mark` is one store, `take_since_mark` is a
             // memcpy, and an unbounded `send` never waits. The watchdog waits
             // for that copy and nothing more — never for whisper.
-            let reply = match s.handle(cmd, Instant::now()) {
-                Edge::Began => {
-                    capture.mark();
+            let edge = r.edge(cmd, Instant::now());
+            let capture = || r.capture.as_ref().expect("recording without a microphone");
+            let reply = match edge {
+                Err(reason) => reason,
+                Ok(Edge::Began) => {
+                    capture().mark();
                     "recording"
                 }
-                Edge::Finished => {
+                Ok(Edge::Finished) => {
                     // Reply immediately so parlactl (and the compositor) never
                     // block on whisper; do the work behind it, on the samples
                     // taken here rather than on whatever the ring happens to
                     // hold once that task is scheduled.
                     let job = Job {
                         epoch: lock(&app.ledger).enqueue(),
-                        recording: capture.take_since_mark(),
+                        recording: capture().take_since_mark(),
                     };
                     // The worker task owns the receiver for the daemon's life.
                     jobs.send(job).expect("job worker stopped");
                     "processing"
                 }
-                Edge::Cancelled => {
-                    capture.take_since_mark(); // discard
+                Ok(Edge::Cancelled) => {
+                    capture().take_since_mark(); // discard
                     "cancelled"
                 }
                 // Pending jobs need a cancel of their own while idle; a cancel
                 // while recording discards only the recording.
-                Edge::Ignored if cmd == Command::Cancel => cancel_idle(&app.ledger),
-                Edge::Ignored => "ignored",
+                Ok(Edge::Ignored) if cmd == Command::Cancel => cancel_idle(&app.ledger),
+                Ok(Edge::Ignored) => "ignored",
             };
+            let released = r.release();
+            drop(r);
+            close(lost, released).await;
+            if edge.is_err() {
+                deliver::notify("Parla", "No microphone available", TOAST);
+            }
             reply.into()
         }
     })
