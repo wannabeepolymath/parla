@@ -3,7 +3,7 @@ import Carbon.HIToolbox // IsSecureEventInputEnabled
 import NaturalLanguage
 import ParlaCore
 import ScreenCaptureKit
-import Vision
+@preconcurrency import Vision // a request may be canceled from another thread
 
 /// Names from the window being dictated into, for that one local Whisper dictation.
 /// Recording and the final pass never wait for this: late or doubtful means no names.
@@ -52,6 +52,7 @@ final class ScreenVocabulary {
 
     @discardableResult func observe(_ effect: DictationSession.Effect) -> Task<Void, Never>? {
         switch effect {
+        case .abortOperation(let operation) where operation != current?.operation: return nil // an earlier dictation was discarded
         case .captureAccepted, .stopCapture, .stopOwnedCapture, .abortOperation:
             current?.operation.recordingEnded(); current?.job.cancel(); current = nil
             return nil
@@ -78,9 +79,12 @@ final class ScreenVocabulary {
             let security = port.security()
             return security.focus == .editable && !security.secureInput && live()
         }
-        /// The front app's front window, when that is also the one with the keyboard focus.
+        /// The front app's front window, when it is also the only one that can have the keyboard focus.
         func focused(in front: Front?) -> Window? {
-            front.flatMap { front in front.windows.first { $0.pid == front.pid && $0.layer == 0 }.flatMap { $0.frame == front.focusedFrame ? $0 : nil } }
+            guard let front else { return nil }
+            let windows = front.windows.filter { $0.pid == front.pid && $0.layer == 0 }
+            guard windows.filter({ $0.frame == front.focusedFrame }).count == 1 else { return nil }
+            return windows.first.flatMap { $0.frame == front.focusedFrame ? $0 : nil }
         }
         guard live(), port.hasPermission(), safe(), let front = port.front(),
               SurroundingTextPort.allowsApp(front.bundle), !port.opensHTTPS(front.bundle),
@@ -98,7 +102,7 @@ extension ScreenVocabulary.Port {
     static let live = Self(
         hasPermission: { CGPreflightScreenCaptureAccess() },
         requestPermission: { CGRequestScreenCaptureAccess() },
-        security: { (focus(), IsSecureEventInputEnabled()) },
+        security: { (focus(), DispatchQueue.main.sync { IsSecureEventInputEnabled() }) }, // main thread only; nothing there waits for a read
         front: front,
         opensHTTPS: { bundle in
             let apps = NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!)
@@ -130,6 +134,8 @@ extension ScreenVocabulary.Port {
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
               let field = child(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute),
               let role = attribute(field, kAXRoleAttribute) as? String else { return .unknown }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(field, &owner) == .success, owner == app.processIdentifier else { return .unknown }
         // Only a field that says it has no subrole has none: a failed read could be hiding a password field.
         var subrole: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
@@ -176,7 +182,7 @@ extension ScreenVocabulary.Port {
         return await withTaskCancellationHandler {
             guard !Task.isCancelled, (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return [] }
             return (request.results ?? []).compactMap { $0.topCandidates(1).first }.filter { $0.confidence >= 0.5 }.map(\.string)
-        } onCancel: { request.cancel() }
+        } onCancel: { DispatchQueue.global(qos: .utility).async { request.cancel() } } // letting go of the key never waits for Vision
     }
 
     /// Ordinary words, from the system's on-device word lists. Not NSSpellChecker: it belongs to the main thread, where

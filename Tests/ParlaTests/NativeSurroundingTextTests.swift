@@ -472,6 +472,7 @@ final class ScreenVocabularyTests: XCTestCase {
     @MainActor func testAmbiguousOrMismatchedWindowsNeverReadEvenIfAnotherWindowMatches() async throws {
         let cases: [(SyntheticScreen) -> Void] = [
             { $0.front.windows = [] }, { $0.front.pid = 8 }, { $0.front.focusedFrame = $0.front.windows[2].frame },
+            { $0.front.windows[2].frame = $0.front.windows[1].frame }, // two windows exactly on top of each other
             { $0.sources = [(41, 9)] }, { $0.sources = [(42, 7)] }, { $0.sources = [(41, 7), (41, 7)] }
         ]
         for (index, change) in cases.enumerated() {
@@ -516,6 +517,17 @@ final class ScreenVocabularyTests: XCTestCase {
                 XCTAssertEqual(d.screen.reads, kept || phase == "read" ? ["read 41"] : [], "\(phase) \(index)")
                 XCTAssertEqual(s.operation.temporaryTerms, kept ? ["Kaelith"] : [], "\(phase) \(index)")
             }
+        }
+    }
+
+    @MainActor func testDiscardingAnEarlierDictationKeepsThisOnesNames() async throws {
+        for own in [false, true] {
+            let d = WindowDictation(), earlier = PendingOperation(name: "Dictation")
+            var recording: PendingOperation?
+            d.screen.duringRead = { _ in await MainActor.run { _ = d.vocabulary.observe(.abortOperation(own ? recording! : earlier)) } }
+            let s = try d.start(); recording = s.operation; await d.job?.value
+            XCTAssertEqual(d.screen.reads, ["read 41"])
+            XCTAssertEqual(s.operation.temporaryTerms, own ? [] : ["Kaelith"])
         }
     }
 
