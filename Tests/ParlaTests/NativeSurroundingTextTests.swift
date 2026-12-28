@@ -313,20 +313,117 @@ final class ScreenVocabularyTests: XCTestCase {
         d.vocabulary.setEnabled(true, in: &d.rig.settings)
         XCTAssertTrue(d.rig.settings.screenVocabularyEnabled)
         XCTAssertEqual(d.screen.calls.filter { $0 == "request" }.count, 1)
+        d.vocabulary.setEnabled(true, in: &d.rig.settings) // already granted
+        d.screen.permitted = false
         d.vocabulary.setEnabled(false, in: &d.rig.settings)
         XCTAssertFalse(d.rig.settings.screenVocabularyEnabled)
         XCTAssertEqual(d.screen.calls.filter { $0 == "request" }.count, 1)
         XCTAssertFalse(d.screen.calls.contains("front"))
     }
 
+    @MainActor func testWindowReadNeedsWhisperInBothGlobalAndAppSettings() async throws {
+        let pairs: [(RecognitionEngine, RecognitionEngine)] = [(.appleSpeech, .whisper), (.whisper, .appleSpeech), (.whisper, .whisper)]
+        for (main, chosen) in pairs {
+            let d = WindowDictation(engine: main)
+            var profile = DictationProfile()
+            profile.name = "Notes"; profile.target = "com.apple.Notes"; profile.recognitionEngine = chosen
+            d.rig.settings.profiles = [profile]
+            d.rig.send(.startDictation(settings: d.rig.settings, cleanupConfigured: false, live: false,
+                                       recognitionDestination: .init(bundleID: profile.target)))
+            let s = try XCTUnwrap(d.rig.accepted)
+            XCTAssertEqual(s.recognition.selection.engine, chosen)
+            await d.job?.value
+            if main == .whisper && chosen == .whisper { XCTAssertEqual(s.operation.temporaryTerms, ["Kaelith"]) }
+            else { XCTAssertTrue(d.screen.calls.isEmpty) }
+        }
+    }
+
+    @MainActor func testRevokedOrExpiredLookupSkipsTheNextStep() async {
+        for phase in ["before", "front", "lookup", "cancel", "valid"] {
+            let d = WindowDictation(), screen = d.screen
+            let s = DictationSession.Session(gen: 1, mode: .dictation, settings: d.rig.settings, cleanupConfigured: false)
+            var port = screen.port
+            if phase == "before" { s.operation.revoke() }
+            if phase == "front" { port.front = { screen.clock.set(2); return screen.front } }
+            if phase == "lookup" { d.screen.duringLookup = { _ in s.operation.revoke() } }
+            if phase == "cancel" { d.screen.duringLookup = { _ in withUnsafeCurrentTask { $0?.cancel() } } }
+            let reader = ScreenVocabulary(port: port)
+            await reader.observe(.captureAcknowledged(s))?.value
+            if phase == "before" { XCTAssertTrue(d.screen.calls.isEmpty) }
+            if phase == "front" { XCTAssertFalse(d.screen.calls.contains("lookup")) }
+            XCTAssertEqual(d.screen.reads, phase == "valid" ? ["read 41"] : [], phase)
+        }
+    }
+
+    @MainActor func testRecordingEndsBeforeLateWritesAndCancelsWork() async throws {
+        for end in ["stop", "owned", "abort", "next"] {
+            let d = WindowDictation(), release = RecognitionTestLatch()
+            let entered = expectation(description: "read started")
+            d.screen.duringRead = { _ in entered.fulfill(); await release.wait() }
+            let s = try d.start(), job = try XCTUnwrap(d.job)
+            await fulfillment(of: [entered], timeout: 4)
+            switch end {
+            case "stop": d.vocabulary.observe(.stopCapture(discard: false))
+            case "owned": d.vocabulary.observe(.stopOwnedCapture(generation: s.gen, discard: true))
+            case "abort": d.vocabulary.observe(.abortOperation(s.operation))
+            default:
+                let next = DictationSession.Session(gen: s.gen + 1, mode: .dictation, settings: d.rig.settings, cleanupConfigured: false)
+                d.vocabulary.observe(.captureAccepted(next))
+            }
+            XCTAssertTrue(job.isCancelled, end)
+            s.operation.acceptTemporaryTerms(["Late"])
+            XCTAssertTrue(s.operation.temporaryTerms.isEmpty, end)
+            release.signal(); await job.value
+        }
+    }
+
+    @MainActor func testStalledRecognizerGetsCancellationAtTheDeadline() async throws {
+        let d = WindowDictation(), release = RecognitionTestLatch()
+        let canceled = expectation(description: "recognizer canceled")
+        d.screen.duringRead = { _ in
+            await withTaskCancellationHandler { await release.wait() } onCancel: { canceled.fulfill() }
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        let s = try d.start()
+        await fulfillment(of: [canceled], timeout: 6)
+        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 1.9)
+        release.signal(); await d.job?.value
+        XCTAssertTrue(s.operation.temporaryTerms.isEmpty)
+    }
+
+    func testCompletionAndRevocationIndependentlySealTemporaryWords() {
+        for complete in [false, true] {
+            let operation = PendingOperation(name: "Dictation")
+            operation.acceptTemporaryTerms(["Sinead"])
+            XCTAssertEqual(operation.temporaryTerms, ["Sinead"])
+            if complete { operation.finish() } else { operation.revoke() }
+            operation.acceptTemporaryTerms(["Kaelith"])
+            XCTAssertTrue(operation.temporaryTerms.isEmpty)
+        }
+    }
+
+    @MainActor func testStoppedReaderReleasesItsOperation() async {
+        let d = WindowDictation()
+        weak var pending: PendingOperation?
+        do {
+            let s = DictationSession.Session(gen: 1, mode: .dictation, settings: d.rig.settings, cleanupConfigured: false)
+            pending = s.operation
+            await d.vocabulary.observe(.captureAcknowledged(s))?.value
+            XCTAssertEqual(s.operation.temporaryTerms, ["Kaelith"])
+        }
+        d.vocabulary.observe(.stopCapture(discard: false))
+        XCTAssertNil(pending)
+    }
+
     @MainActor func testNoWorkUntilAcknowledgedAndOnlyTheFrontNotesWindowReachesWhisper() async throws {
         let d = WindowDictation()
         d.rig.settings.outputMode = .cleanup; d.rig.settings.cleanupEnabled = true
+        d.screen.duringLookup = { _ in XCTAssertEqual(Task.basePriority, .utility) }
         d.rig.acknowledge = false; d.rig.keyboard()
         XCTAssertNil(d.job); XCTAssertTrue(d.screen.calls.isEmpty)
         d.rig.send(.recorderStarted(gen: d.rig.machine.gen))
         guard case .recording(let s) = d.rig.machine.state else { return XCTFail("Expected recording") }
-        await d.job?.value
+        await (try XCTUnwrap(d.job)).value
         XCTAssertEqual(d.screen.reads, ["read 41"])
         XCTAssertTrue(d.screen.calls.contains("check")); XCTAssertFalse(d.screen.calls.contains("request"))
         XCTAssertEqual(s.operation.temporaryTerms, ["Kaelith"])
@@ -423,7 +520,7 @@ final class ScreenVocabularyTests: XCTestCase {
     }
 
     @MainActor func testTwoSecondsIncludesWindowLookup() async throws {
-        for elapsed in [1.99, 2.01] {
+        for elapsed in [1.99, 2.0, 2.01] {
             let d = WindowDictation()
             d.screen.clock.set(100)
             d.screen.duringLookup = { $0.clock.set(101) }
@@ -483,9 +580,12 @@ final class ScreenVocabularyTests: XCTestCase {
         let head = await DictationProcessing.stream(operation: s.operation, handle: handle, samples: audio,
             pass: .streamHead(""), sampleRange: audio.indices, capturing: { true })
         let window = handle.window(confirmedText: try XCTUnwrap(head), cutSample: audio.count)
+        _ = await DictationProcessing.stream(operation: s.operation, handle: handle, samples: audio,
+            pass: .streamTail(window.confirmedText), capturing: { true })
         try await d.finish(s, using: handle, window: window)
-        XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla, Kaelith", "Sinead, Parla, Kaelith native original"])
-        XCTAssertEqual(d.whisper.sampleCounts, [audio.count, 8_000])
+        let prompt = "Sinead, Parla, Kaelith", tail = prompt + " native original"
+        XCTAssertEqual(d.whisper.calls.map(\.prompt), [prompt, tail, tail])
+        XCTAssertEqual(d.whisper.sampleCounts, [audio.count, audio.count, 8_000])
         d.screen.lines = ["Raghavan"]
         let next = try d.start(); await d.job?.value; try await d.finish(next)
         XCTAssertEqual(d.whisper.calls.last?.prompt, "Sinead, Parla, Raghavan")
@@ -505,7 +605,9 @@ final class ScreenVocabularyTests: XCTestCase {
             var uploads: [URLRequest] = []
             d.factory.cloudKey = { _ in "fixture" }
             d.factory.cloudHTTP = B21AppHTTP { request in uploads.append(request); return b21Response(request, status: 503) }
-            let s = try d.start(); await d.job?.value; try await d.finish(s)
+            let s = try d.start(); await d.job?.value
+            if enabled { s.operation.acceptTemporaryTerms(["Kaelith"]) } // independently exercise the upload guard
+            try await d.finish(s)
             XCTAssertTrue(d.screen.calls.isEmpty); XCTAssertEqual(uploads.count, 1)
             let request = try XCTUnwrap(uploads.first)
             XCTAssertEqual(request.url?.absoluteString, "https://api.groq.com/openai/v1/audio/transcriptions")
@@ -531,7 +633,9 @@ final class ScreenVocabularyTests: XCTestCase {
         d.factory.appleBottom = .init(available: {}, session: { _ in apple })
         d.factory.appleInstalledUse = { _, operation in .init(operation: try XCTUnwrap(operation), retirement: {}) }
         d.factory.appleClock = .init(now: { 0 }, wait: { _ in })
-        let s = try d.start(); await d.job?.value; try await d.finish(s)
+        let s = try d.start(); await d.job?.value
+        s.operation.acceptTemporaryTerms(["Kaelith"]) // even a populated operation must not affect the second engine
+        try await d.finish(s)
         XCTAssertEqual(apple.calls, 1); XCTAssertTrue(d.screen.calls.isEmpty)
         XCTAssertEqual(d.whisper.calls.map(\.prompt), ["Sinead, Parla"])
     }

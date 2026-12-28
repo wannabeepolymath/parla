@@ -22,6 +22,28 @@ final class HubVocabularyTests: XCTestCase {
         try FileManager.default.removeItem(at: directory)
     }
 
+    @MainActor func testWindowNamesAskOnceAndSaveWithoutRestartingTheMic() {
+        let hub = HubModel(store: store, history: self.hub.history, recordings: self.hub.recordings)
+        XCTAssertFalse(hub.screenGranted)
+        var granted = false, requests = 0, passive = 0, general = 0
+        var port = ScreenVocabulary.Port.live
+        port.hasPermission = { granted }
+        port.requestPermission = { requests += 1; granted = true; return true }
+        hub.screenVocabulary = ScreenVocabulary(port: port)
+        hub.refresh()
+        XCTAssertFalse(hub.screenGranted)
+        hub.settings.historyEnabled = false; hub.flushPendingSave()
+        hub.onSaved = { general += 1 }; hub.onMouseBindingSaved = { passive += 1 }
+        for enabled in [true, false] {
+            hub.setScreenVocabulary(enabled)
+            XCTAssertTrue(hub.screenGranted)
+            hub.flushPendingSave()
+            XCTAssertFalse(store.load().historyEnabled)
+            XCTAssertEqual(store.load().screenVocabularyEnabled, enabled)
+        }
+        XCTAssertEqual(requests, 1); XCTAssertEqual(passive, 2); XCTAssertEqual(general, 0)
+    }
+
     func testManualPriorityReplacementSaveAndStalePreview() throws {
         hub.words = [.init(text: "first"), .init(text: "second")]
         hub.moveWord(hub.words[1].id, by: -1)
