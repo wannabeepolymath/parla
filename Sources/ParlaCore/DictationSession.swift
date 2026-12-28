@@ -1004,7 +1004,9 @@ public final class DictationSession {
             let settings = s.effectiveSettings
             let local = settings.replacements.isEmpty && settings.snippets.isEmpty
                 ? landed.raw : LocalVocabulary.finalize(landed.raw, settings: settings)
-            if let reason = cleanupMeaningFailure(source: local, cleaned: text, language: s.recognition.language) {
+            let localOutputs = Array(settings.snippets.values) + settings.replacements.map(\.replacement)
+            if let reason = cleanupMeaningFailure(source: local, cleaned: text, language: s.recognition.language,
+                                                  localOutputs: localOutputs) {
                 text = local
                 failure = reason
                 s.surroundingTextRun.discardAcceptedOutput()

@@ -113,7 +113,7 @@ final class DictationSessionTests: XCTestCase {
 
     func testChangedNumberKeepsTranscriptOnceAndRecordsFailedCleanup() {
         let s = startDictation()
-        let landed = pending(s, raw: "send fifteen")
+        let landed = pending(s, raw: "send 15")
         let fx = m.handle(.cleanReady(s, landed, text: "Send 50.", failure: nil, focus: .editable))
         XCTAssertEqual(fx.filter { if case .insertText = $0 { return true }; return false },
                        [.insertText(landed.raw, original: original(s, landed.raw))])
@@ -121,6 +121,26 @@ final class DictationSessionTests: XCTestCase {
                        [.hud(.rawFallback("cleanup changed a number"))])
         XCTAssertTrue(fx.contains(.appendHistory(raw: landed.raw, cleaned: nil, appName: "Chrome")))
         XCTAssertTrue(fx.contains(.finalResult(s, .text(landed.raw, .localFallback))))
+    }
+
+    func testMeaningRejectionsLeaveTheProviderFailureStreakAlone() throws {
+        var streak: (reason: String, count: Int)?
+        let timeout = HUDState.rawFallback("cleanup timed out")
+        timeout.updateCleanupFailures(&streak)
+        timeout.updateCleanupFailures(&streak)
+        for (raw, cleaned) in [("15", "50"), ("don't push", "push")] {
+            let s = startDictation()
+            let landed = pending(s, raw: raw)
+            let fx = m.handle(.cleanReady(s, landed, text: cleaned, failure: nil, focus: .editable))
+            let hud = try XCTUnwrap(fx.compactMap { if case .hud(let state) = $0 { return state }; return nil }.first)
+            hud.updateCleanupFailures(&streak)
+            XCTAssertEqual(streak?.reason, "cleanup timed out")
+            XCTAssertEqual(streak?.count, 2)
+        }
+        timeout.updateCleanupFailures(&streak)
+        XCTAssertEqual(streak?.count, 3)
+        HUDState.done.updateCleanupFailures(&streak)
+        XCTAssertNil(streak)
     }
 
     func testLostNegationDoesNotReplaceAlreadyTypedText() throws {
