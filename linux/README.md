@@ -41,13 +41,16 @@ stderr rather than refusing to start.
 
     dictionary = ["Kubernetes", "wlroots"]   # names whisper keeps mangling
     watchdog_secs = 30                       # see "If a recording never stops"
+    log_transcripts = false                  # keep dictated text out of the journal
     # whisper_model = "/path/to/ggml-medium.en.bin"
     # language = "auto"                     # see "Language"
 
+Cleanup is off by default. To enable Anthropic, add this table and export
+`ANTHROPIC_API_KEY` in the session that starts `parlad`. Only Anthropic uses
+that variable by default.
+
     [cleanup]
-    provider = "anthropic"          # or "openai-compatible", or "none"
-    model = "claude-sonnet-5"
-    api_key_env = "ANTHROPIC_API_KEY"
+    provider = "anthropic"
 
 For Groq or any OpenAI-compatible endpoint:
 
@@ -62,13 +65,30 @@ Spoken shorthand is expanded by the same cleanup pass, so it needs a provider:
     [snippets]
     "my work email" = "daksh@example.com"
 
-Set `provider = "none"` to skip cleanup entirely and get the raw transcript.
+Set `provider = "none"` or omit `provider` to get the raw transcript.
 Cleanup failing is never fatal: if the LLM errors out or the key is missing, the
 raw transcript goes to the clipboard and the notification says so.
 
 `api_key_env` names an environment variable — the key is read from `parlad`'s
 own environment, so it has to be exported in the session that starts the daemon.
 An inline `api_key` works too, at the cost of putting the key in a file.
+
+## Privacy
+
+Transcription always runs on-device. Cleanup stays off until you choose a
+provider. With cleanup enabled, Parla sends each transcript, your dictionary
+and all snippet triggers and expansions to that provider. At startup,
+`parlad` reports the destination host or says cleanup is off.
+
+By default, stderr and the systemd journal show the outcome and character
+count. Notifications still show a preview. Set `log_transcripts = true` above
+all tables to log the preview too, or the **full text** if copying fails.
+Clipboard managers can keep a history of everything you copy.
+
+If copying fails, Parla shows the full text until dismissed. With logging
+off, it also replaces `$XDG_RUNTIME_DIR/parla/last-dictation.txt` with a
+private copy. If the runtime directory is unavailable, the notification
+is the only copy. A successful copy leaves the recovery file alone.
 
 ## Language
 
@@ -158,5 +178,5 @@ with the default 30 s, about 58 MB at 300 s. Each recording is resampled to
   `parlad`.
 - No pill overlay and no live partial transcript; notifications are the only
   feedback while it works.
-- Unless `provider = "none"`, the transcript is sent to whichever LLM endpoint
-  you configured. Transcription itself is always on-device.
+- If you opt into cleanup, the provider receives your dictionary and all
+  snippets even when you don't say any of those words.

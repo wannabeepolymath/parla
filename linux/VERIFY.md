@@ -116,7 +116,7 @@ If you can provoke a clipboard failure — running `parlad` with
 `WAYLAND_DISPLAY` unset is the easiest way — check that **`Parla — clipboard
 failed` does not auto-dismiss**. That toast carries your entire untruncated
 dictation and is set to `Timeout::Never`, but some notifiers override that with
-their own default. If yours does, the text is still in the log.
+their own default. If yours does, check the recovery path shown in the notification.
 
 - [ ] **3a. `Copied: …` notification appears**
 
@@ -128,7 +128,7 @@ mark; parlactl start; sleep 3; parlactl stop; delivered
 ```
 
 Expect: a `Parla` notification with `Copied: <preview>`, and the log line
-`parlad: Parla — Copied: …`.
+`parlad: Parla — Copied — N chars` without the preview.
 
 Result:
 
@@ -165,8 +165,9 @@ parlactl start; sleep 3; parlactl stop
 Afterwards: `pkill parlad; start_parlad` to get a normal daemon back.
 
 Expect: a `Parla — clipboard failed` notification with the whole dictation and
-`(also in the log)`, which does not auto-dismiss; the log shows
-`parlad: clipboard failed: …`. If your notifier dismisses it anyway, note the
+a path to `$XDG_RUNTIME_DIR/parla/last-dictation.txt` (or only the text if no
+runtime directory is available). It should stay up and the log should show
+the failure and character count only. If your notifier dismisses it anyway, note the
 notifier and its timeout setting.
 
 Result:
@@ -437,7 +438,7 @@ mark; parlactl start; sleep 2; parlactl stop; parlactl start; sleep 2; parlactl 
 delivered 2; wl-paste
 ```
 
-Expected: the clipboard ends with B; the log shows A's `parlad: Parla — Copied: …`
+Expected: the clipboard ends with B; the log shows A's `parlad: Parla — Copied — N chars`
 line before B's.
 
 Result:
