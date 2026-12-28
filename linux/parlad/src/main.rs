@@ -120,25 +120,22 @@ async fn work<F: Future<Output = ()>>(mut rx: UnboundedReceiver<Job>, mut run: i
 /// The ownership checks around the pipeline's two slow steps, which are
 /// injected so tests can run them without a model or a clipboard. `produce`
 /// is lazy: it does not start unless the job is still owned.
-async fn owned<D: Future<Output = anyhow::Result<()>>>(
+async fn owned<R, D: Future<Output = R>>(
     stale: impl Fn() -> bool,
     commit: impl FnOnce() -> bool,
     produce: impl Future<Output = Result<Outcome, &'static str>>,
     deliver: impl FnOnce(String) -> D,
-) -> Message {
+) -> Result<(R, Outcome), &'static str> {
     if stale() {
-        return ("Parla", CANCELLED.into(), TOAST);
+        return Err(CANCELLED);
     }
-    let out = match produce.await {
-        Ok(out) => out,
-        Err(refusal) => return ("Parla", refusal.into(), TOAST),
-    };
+    let out = produce.await?;
     // The last check: nothing reaches the clipboard for a revoked job, and a
     // `cancel` from here on does not claim this one.
     if !commit() {
-        return ("Parla", CANCELLED.into(), TOAST);
+        return Err(CANCELLED);
     }
-    delivered(deliver(out.text.clone()).await, out)
+    Ok((deliver(out.text.clone()).await, out))
 }
 
 impl App {
@@ -152,22 +149,20 @@ impl App {
     /// The whole pipeline's single notification is sent from here, and it is the
     /// only `notify` on this path.
     async fn finish(self: Arc<Self>, job: Job) {
-        let (summary, body, timeout) = self.dictate(job).await;
-        // Journalled as well as shown. A notification the user looked away from
-        // — or that a dead notification daemon swallowed — is otherwise the only
-        // record that the dictation happened at all.
-        eprintln!("parlad: {summary} — {body}");
+        let log_transcripts = self.cfg.log_transcripts;
+        let ((summary, body, timeout), log) = match self.dictate(job).await {
+            Ok((result, out)) => {
+                let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+                delivered(result, out, log_transcripts, runtime.as_deref())
+            }
+            Err(reason) => (("Parla", reason.into(), TOAST), format!("Parla — {reason}")),
+        };
+        eprintln!("parlad: {log}");
         deliver::notify(summary, &body, timeout);
     }
 
-    /// Transcribe, clean, deliver — and *return* what the user should be told
-    /// rather than showing it, so that a new early return with nothing to say
-    /// is `error[E0069]` rather than a dictation that quietly evaporates.
-    ///
-    /// That is a guard rail, not a proof: the type says a message exists, not
-    /// that it is meaningful (`return ("Parla", String::new(), TOAST)` compiles
-    /// fine), and it says nothing about `finish` actually showing it. Deleting
-    /// the `notify` call above passes every test in this file.
+    /// Return the full result so `finish` can keep the notification and the
+    /// journal separate, including when nothing reached the clipboard.
     ///
     /// Takes `Arc<Self>` rather than `&self` so the whisper pass can be moved
     /// onto a blocking thread. `transcribe` is CPU-bound C code that runs for
@@ -176,7 +171,7 @@ impl App {
     /// starves everything sharing that runtime — including the once-a-second
     /// watchdog tick, which is the one thing guaranteed to be needed if a
     /// dictation goes wrong.
-    async fn dictate(self: Arc<Self>, job: Job) -> Message {
+    async fn dictate(self: Arc<Self>, job: Job) -> Result<(anyhow::Result<()>, Outcome), &'static str> {
         let mine = job.epoch;
         let stale = {
             let l = self.ledger.clone();
@@ -213,7 +208,7 @@ impl App {
             me.transcriber.transcribe(&samples, &me.cfg.dictionary, abort)
         };
         let done = tokio::task::spawn_blocking(pass).await;
-        let raw = transcript(stale(), done)?;
+        let raw = transcript(stale(), done, self.cfg.log_transcripts)?;
 
         let ctx = Context {
             dictionary: self.cfg.dictionary.clone(),
@@ -248,7 +243,11 @@ fn worth_transcribing(samples: Vec<f32>) -> Result<Vec<f32>, &'static str> {
 ///
 /// `stale` is checked first: a pass aborted by `cancel` comes back as `Err`
 /// and must never read as a broken whisper.
-fn transcript(stale: bool, done: Result<anyhow::Result<String>, JoinError>) -> Result<String, &'static str> {
+fn transcript(
+    stale: bool,
+    done: Result<anyhow::Result<String>, JoinError>,
+    log_transcripts: bool,
+) -> Result<String, &'static str> {
     if stale {
         return Err(CANCELLED);
     }
@@ -263,7 +262,7 @@ fn transcript(stale: bool, done: Result<anyhow::Result<String>, JoinError>) -> R
         // The blocking task panicked. Same user-facing message, different log
         // line, and never silence.
         Err(e) => {
-            eprintln!("parlad: transcription task panicked: {e}");
+            eprintln!("{}", task_panic("transcription", &e, log_transcripts));
             Err(TRANSCRIPTION_FAILED)
         }
     }
@@ -273,35 +272,71 @@ fn transcript(stale: bool, done: Result<anyhow::Result<String>, JoinError>) -> R
 /// clipboard's own `Result` as an argument so both halves can be asserted here
 /// — including the half that only happens when there is no Wayland clipboard to
 /// write to, which is the one path where the user's words exist nowhere else.
-fn delivered(copied: anyhow::Result<()>, out: Outcome) -> Message {
-    match copied {
-        // `Outcome.failure` is surfaced rather than dropped: cleanup failing
-        // means what landed on the clipboard is the raw transcript, and a user
-        // who is not told will not know why their text reads like speech.
-        Ok(()) => match out.failure {
-            Some(why) => (
-                "Parla",
-                format!("Copied (raw — {why}): {}", preview(&out.text)),
-                TOAST,
-            ),
-            None => ("Parla", format!("Copied: {}", preview(&out.text)), TOAST),
-        },
-        Err(e) => {
-            eprintln!("parlad: clipboard failed: {e}");
-            // Nothing landed anywhere, so this notification is the last copy of
-            // the user's words: the whole text rather than a preview, and it
-            // stays up until dismissed. Four seconds is not enough to read a
-            // paragraph, let alone retype one — and the log line above is the
-            // only other place it survives, so the body says where. "log", the
-            // same word `TRANSCRIPTION_FAILED` uses: one place, one name, and
-            // it is true whether that is journald or a terminal.
-            (
-                "Parla — clipboard failed",
-                format!("{} (also in the log)", out.text),
-                deliver::Timeout::Never,
-            )
+fn delivered(
+    copied: anyhow::Result<()>,
+    out: Outcome,
+    log_transcripts: bool,
+    runtime: Option<&std::ffi::OsStr>,
+) -> (Message, String) {
+    let (message, status) = match copied {
+        Ok(()) => {
+            let preview = preview(&out.text);
+            match out.failure {
+                Some(why) => (("Parla", format!("Copied (raw — {why}): {preview}"), TOAST), "Copied (raw)"),
+                None => (("Parla", format!("Copied: {preview}"), TOAST), "Copied"),
+            }
         }
+        Err(e) => {
+            let recovery = if log_transcripts {
+                eprintln!("parlad: clipboard failed: {e}");
+                "also in the log".into()
+            } else if let Some(path) = keep_words(runtime, &out.text) {
+                format!("also in {}", path.display())
+            } else {
+                "shown only here".into()
+            };
+            let body = format!("{} ({recovery})", out.text);
+            (("Parla — clipboard failed", body, deliver::Timeout::Never), "clipboard failed")
+        }
+    };
+    let log = delivery_log(&message, status, &out.text, log_transcripts);
+    (message, log)
+}
+
+fn delivery_log(message: &Message, status: &str, text: &str, log_transcripts: bool) -> String {
+    if log_transcripts {
+        format!("{} — {}", message.0, message.1)
+    } else {
+        format!("Parla — {status} — {} chars", text.chars().count())
     }
+}
+
+/// Never write through a previous file (which could be a symlink or readable
+/// by others). Publish the private replacement only once it is complete.
+fn keep_words(runtime: Option<&std::ffi::OsStr>, text: &str) -> Option<std::path::PathBuf> {
+    use std::fs;
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    let dir = std::path::Path::new(runtime?);
+    if !dir.is_absolute() {
+        return None;
+    }
+    let dir = dir.join("parla");
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir) {
+        if e.kind() != ErrorKind::AlreadyExists || !dir.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).ok()?;
+    }
+    let path = dir.join("last-dictation.txt");
+    let tmp = dir.join(format!(".last-dictation-{}", std::process::id()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).ok()?;
+    if file.write_all(text.as_bytes()).and_then(|_| fs::rename(&tmp, &path)).is_err() {
+        let _ = fs::remove_file(tmp);
+        return None;
+    }
+    Some(path)
 }
 
 /// One line, length-capped. Counted in `char`s, not bytes: a byte-indexed
@@ -321,9 +356,30 @@ fn preview(text: &str) -> String {
     )
 }
 
+fn task_panic(task: &str, e: &JoinError, log_transcripts: bool) -> String {
+    let detail = if log_transcripts { format!(": {e}") } else { String::new() };
+    format!("parlad: {task} task panicked{detail}")
+}
+
+fn panic_line(location: Option<&std::panic::Location<'_>>) -> String {
+    match location {
+        Some(l) => format!("parlad: panic at {}:{}", l.file(), l.line()),
+        None => "parlad: panic at unknown location".into(),
+    }
+}
+
+// The default hook prints the payload before Tokio can return a JoinError.
+fn private_hook(log_transcripts: bool) -> Option<fn(&std::panic::PanicHookInfo<'_>)> {
+    (!log_transcripts).then_some(|info| eprintln!("{}", panic_line(info.location())))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cfg = Config::load(&config_path());
+    if let Some(hook) = private_hook(cfg.log_transcripts) {
+        std::panic::set_hook(Box::new(hook));
+    }
+    eprintln!("parlad: {}", cleanup::destination(&cfg.cleanup));
     if cfg.watchdog_secs == 0 {
         // Session::new clamps it. Say so rather than silently rewriting the
         // user's config — that is the same silent degradation Config::load
@@ -368,7 +424,7 @@ async fn main() -> anyhow::Result<()> {
         async move {
             // Spawned and awaited: a panic ends this job, not the queue.
             if let Err(e) = tokio::spawn(app.clone().finish(job)).await {
-                eprintln!("parlad: dictation task panicked: {e}");
+                eprintln!("{}", task_panic("dictation", &e, app.cfg.log_transcripts));
             }
             lock(&app.ledger).done();
         }
@@ -480,12 +536,12 @@ mod tests {
 
     #[test]
     fn a_transcript_with_speech_in_it_is_passed_through() {
-        assert_eq!(transcript(false, Ok(Ok("hello there".into()))), Ok("hello there".into()));
+        assert_eq!(transcript(false, Ok(Ok("hello there".into())), false), Ok("hello there".into()));
     }
 
     #[test]
     fn an_empty_transcript_is_the_only_nothing_heard() {
-        assert_eq!(transcript(false, Ok(Ok(String::new()))), Err("Nothing heard"));
+        assert_eq!(transcript(false, Ok(Ok(String::new())), false), Err("Nothing heard"));
     }
 
     #[test]
@@ -494,7 +550,7 @@ mod tests {
         // the user their microphone was silent; if the model actually errored,
         // they would spend the evening in their audio settings. The message
         // names where the detail is, because the notification cannot carry it.
-        let e = transcript(false, Ok(Err(anyhow::anyhow!("failed to decode the recording"))));
+        let e = transcript(false, Ok(Err(anyhow::anyhow!("failed to decode the recording"))), false);
         assert_eq!(e, Err("Transcription failed — see log"));
         assert_ne!(e, Err("Nothing heard"));
     }
@@ -508,15 +564,22 @@ mod tests {
             panic!("whisper segfaulted in spirit")
         })
         .await;
-        assert!(panicked.is_err(), "the test needs a genuine JoinError");
-        assert_eq!(transcript(false, panicked), Err("Transcription failed — see log"));
+        let e = panicked.as_ref().unwrap_err();
+        assert_eq!(task_panic("dictation", e, false), "parlad: dictation task panicked");
+        assert!(task_panic("dictation", e, true).contains("whisper segfaulted in spirit"));
+        let l = std::panic::Location::caller();
+        assert_eq!(panic_line(Some(l)), format!("parlad: panic at {}:{}", file!(), l.line()));
+        assert_eq!(panic_line(None), "parlad: panic at unknown location");
+        assert!(private_hook(false).is_some());
+        assert!(private_hook(true).is_none());
+        assert_eq!(transcript(false, panicked, false), Err("Transcription failed — see log"));
     }
 
     #[test]
     fn an_aborted_pass_is_cancelled_not_failed() {
-        let aborted = transcript(true, Ok(Err(anyhow::anyhow!("aborted"))));
+        let aborted = transcript(true, Ok(Err(anyhow::anyhow!("aborted"))), false);
         assert_eq!(aborted, Err(CANCELLED));
-        assert_eq!(transcript(true, Ok(Ok("late text".into()))), Err(CANCELLED));
+        assert_eq!(transcript(true, Ok(Ok("late text".into())), false), Err(CANCELLED));
     }
 
     #[test]
@@ -549,11 +612,12 @@ mod tests {
             |_| async {
                 tokio::task::yield_now().await;
                 reply.set(cancel_idle(&ledger));
-                Ok(())
+                anyhow::Ok(())
             },
         )
         .await;
-        assert_eq!(msg.1, "Copied: kept");
+        let (copied, out) = msg.unwrap();
+        assert_eq!(delivered(copied, out, false, None).0.1, "Copied: kept");
         assert_eq!(reply.get(), "ignored");
         lock(&ledger).done();
         assert_eq!(cancel_idle(&ledger), "ignored", "nothing left pending");
@@ -593,10 +657,10 @@ mod tests {
                 };
                 let deliver = |t: String| async move {
                     copied.lock().unwrap().push(t);
-                    Ok(())
+                    anyhow::Ok(())
                 };
                 let stale = || is_stale(mine, lock(&ledger).epoch);
-                owned(stale, || lock(&ledger).commit(mine), produce, deliver).await;
+                let _ = owned(stale, || lock(&ledger).commit(mine), produce, deliver).await;
             }
         })
         .await;
@@ -634,14 +698,14 @@ mod tests {
             |_| async { panic!("delivered a revoked job") },
         )
         .await;
-        assert_eq!(msg, ("Parla", CANCELLED.to_string(), TOAST));
+        assert_eq!(msg.unwrap_err(), CANCELLED);
         assert!(!ran.get());
     }
 
     #[test]
     fn a_clean_result_is_announced_as_copied() {
         assert_eq!(
-            delivered(Ok(()), outcome("Ship it on Friday.", None)),
+            delivered(Ok(()), outcome("Ship it on Friday.", None), false, None).0,
             ("Parla", "Copied: Ship it on Friday.".to_string(), TOAST)
         );
     }
@@ -652,7 +716,7 @@ mod tests {
         // reason. Dropping the reason leaves the user with unpunctuated speech
         // on the clipboard and no idea that cleanup is misconfigured.
         assert_eq!(
-            delivered(Ok(()), outcome("ship it friday", Some("no API key"))),
+            delivered(Ok(()), outcome("ship it friday", Some("no API key")), false, None).0,
             (
                 "Parla",
                 "Copied (raw — no API key): ship it friday".to_string(),
@@ -662,16 +726,79 @@ mod tests {
     }
 
     #[test]
+    fn delivered_logs_count_the_full_text_without_the_preview_unless_requested() {
+        let text = "é".repeat(80);
+        let ((_, body, _), log) = delivered(Ok(()), outcome(&text, None), false, None);
+        assert_eq!(log, "Parla — Copied — 80 chars");
+        assert_eq!(body, format!("Copied: {}", preview(&text)));
+        let (_, log) = delivered(Ok(()), outcome(&text, None), true, None);
+        assert_eq!(log, format!("Parla — {body}"));
+        let (_, log) = delivered(Ok(()), outcome(&text, Some("no API key")), false, None);
+        assert_eq!(log, "Parla — Copied (raw) — 80 chars");
+    }
+
+    #[test]
+    fn delivered_recovers_only_failed_copies_and_replaces_the_private_file() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!("parla-recovery-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let runtime = Some(root.as_os_str());
+        let dir = root.join("parla");
+        let path = dir.join("last-dictation.txt");
+        let failed = || Err(anyhow::anyhow!("clipboard error"));
+        let text = "Private address\n".repeat(8);
+        let out = || outcome(&text, None);
+        delivered(Ok(()), out(), false, runtime);
+        delivered(failed(), out(), true, runtime);
+        assert!(!dir.exists());
+        let ((_, body, timeout), log) = delivered(failed(), out(), false, runtime);
+        assert_eq!(body, format!("{text} (also in {})", path.display()));
+        assert_eq!(timeout, deliver::Timeout::Never);
+        assert_eq!(log, "Parla — clipboard failed — 128 chars");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let old = root.join("old");
+        fs::rename(&path, &old).unwrap();
+        symlink(&old, &path).unwrap();
+        let tmp = dir.join(format!(".last-dictation-{}", std::process::id()));
+        symlink(&old, &tmp).unwrap();
+        assert_eq!(keep_words(runtime, "occupied"), None);
+        fs::remove_file(tmp).unwrap();
+        assert_eq!(keep_words(runtime, "new"), Some(path.clone()));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&old).unwrap(), text);
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(keep_words(runtime, "cannot replace a directory"), None);
+        assert_eq!(dir.read_dir().unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+        symlink(&root, &dir).unwrap();
+        for base in [None, Some("".as_ref()), runtime] {
+            let ((_, body, _), _) = delivered(failed(), out(), false, base);
+            assert_eq!(body, format!("{text} (shown only here)"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_failed_clipboard_is_loud_and_hands_back_the_whole_text() {
         // The worst case in the pipeline: the words exist nowhere else, so the
         // notification is the last copy. A preview here would truncate the
         // user's dictation into oblivion, and silence would lose it outright.
         let long = "one two three four five six seven eight nine ten eleven twelve";
         assert!(long.chars().count() > PREVIEW_CHARS);
-        let (summary, body, timeout) = delivered(
+        let ((summary, body, timeout), log) = delivered(
             Err(anyhow::anyhow!("no wayland display")),
             outcome(long, None),
+            true,
+            None,
         );
+        assert_eq!(log, format!("Parla — clipboard failed — {long} (also in the log)"));
         assert_eq!(summary, "Parla — clipboard failed");
         assert!(body.starts_with(long), "the untruncated text is the only copy left: {body}");
         assert!(body.contains("log"), "no recovery route offered: {body}");

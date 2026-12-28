@@ -87,14 +87,15 @@ pub fn notify(summary: &str, body: &str, timeout: Timeout) {
     let (summary, body) = (summary.to_string(), body.to_string());
     tokio::task::spawn_blocking(move || {
         // A missing notification daemon must never take down a dictation.
-        if let Err(e) = notify_rust::Notification::new()
+        if notify_rust::Notification::new()
             .summary(&summary)
             .body(&body)
             .appname("Parla")
             .timeout(timeout)
             .show()
+            .is_err()
         {
-            eprintln!("parlad: notify failed: {e}");
+            eprintln!("parlad: notify failed: D-Bus notification unavailable");
         }
     });
 }
