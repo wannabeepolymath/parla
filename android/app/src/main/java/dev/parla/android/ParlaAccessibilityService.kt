@@ -172,7 +172,7 @@ class ParlaAccessibilityService : AccessibilityService() {
                 log.reject("unsafe")
                 return null
             }
-            if (requireSelection && editor.selectionStart == editor.selectionEnd) {
+            if (requireSelection && !editor.canChangeSelection) {
                 log.reject("noSelection")
                 return null
             }
@@ -186,6 +186,16 @@ class ParlaAccessibilityService : AccessibilityService() {
                 .also { activeAnchor = it; log.accept("privateEditor=$privateEditor nearbyLength=${context.length}") }
         }.onFailure { log.failure(it) }.getOrNull()
     }
+
+    /**
+     * Whether the captured field was turned into a password field while the person spoke; an empty one can do that without
+     * any event. A field that is gone is not: its lease already decides what happens to the speech.
+     */
+    fun turnedSensitive(anchor: EditorAnchor): Boolean = runCatching {
+        val node = anchor.node
+        node.refresh() && InsertionPolicy.turnedSensitive(node.inputType, node.isPassword,
+            Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
+    }.getOrDefault(false)
 
     /** [learn]: the dictionary for a short correction watch (never for private editors or nearby-text results). */
     suspend fun insert(anchor: EditorAnchor?, text: String, authorizeWrite: () -> Boolean = { true },
@@ -378,7 +388,8 @@ class ParlaAccessibilityService : AccessibilityService() {
         log.consent = hasConsent()
         if (log.consent != true) { log.reject("consent"); return null }
         // Password/sensitive metadata is checked before reading the node's text.
-        val metadata = EditorSnapshot(
+        val info = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
+        val metadata = InsertionPolicy.resolveInputType(EditorSnapshot(
             packageName = node.packageName?.toString().orEmpty(),
             windowId = node.windowId,
             viewId = node.viewIdResourceName,
@@ -389,7 +400,7 @@ class ParlaAccessibilityService : AccessibilityService() {
             visible = node.isVisibleToUser, inputType = node.inputType, password = node.isPassword,
             dataSensitive = Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive,
             maxTextLength = node.maxTextLength,
-        )
+        ), info?.packageName, info?.inputType)
         log.editor = metadata
         log.textRead = false
         if (InsertionPolicy.sensitive(metadata) || !metadata.editable || !metadata.enabled || !metadata.focused || !metadata.visible) {

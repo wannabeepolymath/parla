@@ -20,7 +20,11 @@ data class EditorSnapshot(
     val password: Boolean,
     val dataSensitive: Boolean = false,
     val maxTextLength: Int = -1,
+    val inputTypeFromIme: Boolean = false,
 ) {
+    /** Command and Preset send the selected text to the AI provider, so they need a field that reports its own type. */
+    internal val canChangeSelection: Boolean get() = !inputTypeFromIme && selectionStart != selectionEnd
+
     internal fun withTextAndSelection(text: String, start: Int, end: Int): EditorSnapshot {
         // An empty editor has only one possible cursor position, even when Android reports -1.
         val emptyUnknownSelection = text.isEmpty() && (start < 0 || end < 0)
@@ -32,24 +36,38 @@ data class EditorSnapshot(
 object InsertionPolicy {
     const val MAX_EDITOR_CHARS = 100_000
 
+    /**
+     * Compose and some web fields report no type (0) to accessibility. The keyboard's type is used instead when it comes
+     * from the same app and is ordinary text. It can't prove the field isn't a password: the node's own password and
+     * sensitive flags still decide, and such a field is always private.
+     */
+    internal fun resolveInputType(editor: EditorSnapshot, infoPackage: String?, infoInputType: Int?): EditorSnapshot =
+        if (editor.inputType == 0 && infoPackage == editor.packageName && infoInputType != null && !sensitiveType(infoInputType))
+            editor.copy(inputType = infoInputType, inputTypeFromIme = true) else editor
+
     /** Non-text classes and password variations, from input type alone. */
     fun sensitiveType(inputType: Int): Boolean = inputType and 0x0f != 1 || inputType and 0x0ff0 in setOf(0x80, 0x90, 0xe0)
     fun sensitive(editor: EditorSnapshot): Boolean = editor.password || editor.dataSensitive || sensitiveType(editor.inputType)
+
+    /** Whether an accepted field now says it is a password or sensitive. No type (0) says nothing. */
+    fun turnedSensitive(inputType: Int, password: Boolean, dataSensitive: Boolean): Boolean =
+        password || dataSensitive || inputType != 0 && sensitiveType(inputType)
 
     fun safe(editor: EditorSnapshot): Boolean = editor.packageName.isNotBlank() &&
         editor.windowId >= 0 && editor.editable && editor.enabled && editor.focused &&
         editor.visible && !sensitive(editor) && editor.text.length <= MAX_EDITOR_CHARS &&
         editor.selectionStart in 0..editor.text.length && editor.selectionEnd in 0..editor.text.length
 
-    /** Private when IME metadata can't be tied to this editor, or the app asks keyboards not to learn from it. */
+    /** Private when only the IME knows the type, its metadata can't be tied to this editor, or the app asks keyboards not to learn from it. */
     fun privateEditor(editor: EditorSnapshot, infoPackage: String?, infoInputType: Int?, imeOptions: Int): Boolean =
-        infoPackage == null || infoPackage != editor.packageName || infoInputType != editor.inputType ||
+        editor.inputTypeFromIme || infoPackage == null || infoPackage != editor.packageName || infoInputType != editor.inputType ||
             imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
 
     fun sameIdentity(original: EditorSnapshot, current: EditorSnapshot): Boolean =
         original.packageName == current.packageName && original.windowId == current.windowId &&
             original.viewId == current.viewId && original.uniqueId == current.uniqueId &&
-            original.className == current.className && original.inputType == current.inputType
+            original.className == current.className && original.inputType == current.inputType &&
+            original.inputTypeFromIme == current.inputTypeFromIme
 
     fun allows(original: EditorSnapshot, current: EditorSnapshot, sameNode: Boolean, valid: Boolean): Boolean =
         valid && sameNode && safe(original) && safe(current) && sameIdentity(original, current) &&

@@ -171,7 +171,7 @@ class ParlaService : Service() {
     /** The anchor for a capture, or null after reporting why. Selected-text changes need a non-empty selection. */
     private fun capture(owner: ParlaAccessibilityService, selected: Boolean): EditorAnchor? {
         val anchor = owner.captureAnchor({ pkg -> !selected && NearbyText.granted(store.data.value, pkg) }, selected) { fieldLost(selected) }
-        if (anchor == null) fail(if (selected) "Select text in a non-sensitive field, keep your keyboard open, then try again."
+        if (anchor == null) fail(if (selected) "Select some text, keep your keyboard open, then try again. parla can't change text in passwords, number fields and fields it can't check."
             else "parla can't dictate here. It skips passwords, number fields and fields it can't check. Tap a text field, keep your keyboard open, then try again.")
         return anchor
     }
@@ -344,6 +344,12 @@ class ParlaService : Service() {
                     }
                 }
                 ensureActive()
+                // Checked before anything is kept, recognized or sent to a provider.
+                if (owner.turnedSensitive(anchor)) {
+                    cancelSession()
+                    fail("This field now hides what you type, so parla threw the recording away. Nothing was kept or sent.")
+                }
+                ensureActive()
                 // A spoken command is an instruction, not dictation: its audio is never kept for recovery.
                 recovery.prepare(file,anchor.privateEditor || command) { op.revoked }
                 ensureActive()
@@ -421,7 +427,7 @@ class ParlaService : Service() {
         capturedAnchor?.let { anchorOwner?.release(it) }
         capturedAnchor = null; anchorOwner = null
         recorder?.stop(); session?.cancel()
-        val message = DictationFlow.cancellationMessage(attempted)
+        val message = DictationFlow.cancellationMessage(attempted, ready = op?.prepared != null)
         if(op != null) RecoveryVault.outcome(op.id,message)
         if(attempted) entryID?.let { id -> store.update { local -> local.copy(history = local.history.map { if(it.id == id) it.copy(note = message) else it }) } }
         mutableStatus.value = DictationStatus(Phase.IDLE,message)
