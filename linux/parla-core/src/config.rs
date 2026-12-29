@@ -54,6 +54,7 @@ impl Default for Cleanup {
 pub struct Config {
     pub microphone: String,
     pub input_device: Option<String>,
+    pub recording_notice: bool,
     pub log_transcripts: bool,
     pub dictionary: Vec<String>,
     pub snippets: BTreeMap<String, String>,
@@ -78,6 +79,7 @@ impl Default for Config {
         Self {
             microphone: "always".into(),
             input_device: None,
+            recording_notice: true,
             log_transcripts: false,
             dictionary: Vec::new(),
             snippets: BTreeMap::new(),
@@ -190,6 +192,9 @@ mod tests {
     fn microphone_is_warm_by_default_and_device_selection_is_optional() {
         let c: Config = toml::from_str("").unwrap();
         assert_eq!((c.microphone.as_str(), c.input_device), ("always", None));
+        assert!(c.recording_notice);
+        let quiet: Config = toml::from_str("recording_notice = false").unwrap();
+        assert!(!quiet.recording_notice);
         let c: Config = toml::from_str("microphone = 'on-demand'\ninput_device = 'Jabra'").unwrap();
         assert_eq!(c.input_device.as_deref(), Some("Jabra"));
         assert!(c.on_demand());

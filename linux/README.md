@@ -72,10 +72,14 @@ stderr rather than refusing to start.
     dictionary = ["Kubernetes", "wlroots"]   # names whisper keeps mangling
     watchdog_secs = 30                       # see "If a recording never stops"
     microphone = "always"                    # or "on-demand"
+    recording_notice = true
     # input_device = "jabra"                 # omit for the system default
     log_transcripts = false                  # keep dictated text out of the journal
     # whisper_model = "/path/to/ggml-medium.en.bin"
     # language = "auto"                     # see "Language"
+
+Parla shows “Recording” during a take and “Processing” until the result is ready.
+Set `recording_notice = false` to keep only the usual outcome notifications.
 
 The default keeps the microphone open so you can speak as soon as you press
 the key. With `microphone = "on-demand"`, Parla opens it on press and releases

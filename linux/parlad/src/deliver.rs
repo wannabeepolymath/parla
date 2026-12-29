@@ -1,3 +1,5 @@
+use crate::Message;
+use notify_rust::NotificationHandle;
 use parla_core::text::flatten_newlines;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 use wl_clipboard_rs::copy::{Error as CopyError, MimeType, Options, Source};
 
 /// Re-exported so the pipeline can say how long a notification stays up without
@@ -227,32 +231,105 @@ async fn handoff<P>(
     }
 }
 
-/// Fire-and-forget. `notify_rust::show()` is a BLOCKING D-Bus round trip, so it
-/// runs on a blocking thread rather than inline: a wedged notification daemon
-/// must never stall the hotkey path or occupy a tokio worker. Handling that here
-/// rather than at each call site means no caller can get it wrong.
-/// Requires a tokio runtime context — both call sites are async.
-pub fn notify(summary: &str, body: &str, timeout: Timeout) {
-    let (summary, body) = (summary.to_string(), body.to_string());
-    tokio::task::spawn_blocking(move || {
-        // A missing notification daemon must never take down a dictation.
-        if notify_rust::Notification::new()
-            .summary(&summary)
-            .body(&body)
-            .appname("Parla")
-            .timeout(timeout)
-            .show()
-            .is_err()
-        {
-            eprintln!("parlad: notify failed: D-Bus notification unavailable");
+const BUS_LIMIT: Duration = Duration::from_secs(2);
+const UNAVAILABLE: &str = "parlad: notify failed: D-Bus notification unavailable";
+
+async fn replace(old: Option<NotificationHandle>, message: Option<Message>) -> Option<NotificationHandle> {
+    if let Some((summary, body, expiry)) = message {
+        let mut note = notify_rust::Notification::new();
+        note.appname("Parla").summary(summary).body(&body).timeout(expiry);
+        note.id(old.as_ref().map_or(0, NotificationHandle::id));
+        if let Ok(Ok(handle)) = timeout(BUS_LIMIT, note.show_async()).await {
+            return Some(handle);
         }
-    });
+        eprintln!("{UNAVAILABLE}");
+    }
+    if let Some(handle) = old {
+        if timeout(BUS_LIMIT, handle.close_async()).await.is_err() {
+            eprintln!("{UNAVAILABLE}");
+        }
+    }
+    None
+}
+
+pub type OutcomeNotice = oneshot::Sender<Message>;
+
+pub fn notify(message: Message, pending: Option<OutcomeNotice>) {
+    if let Some(tx) = pending {
+        let _ = tx.send(message);
+    } else {
+        tokio::spawn(replace(None, Some(message)));
+    }
+}
+
+// Order a new Recording after the previous close or replacement, never after
+// transcription. Only the job for that take can replace its Processing notice.
+#[derive(Default)]
+pub struct RecordingNotice {
+    active: Option<oneshot::Sender<(Message, Option<oneshot::Receiver<Message>>)>>,
+    previous: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl RecordingNotice {
+    pub fn begin(&mut self, expiry: Duration) {
+        let (tx, rx) = oneshot::channel();
+        self.active = Some(tx);
+        let previous = self.previous.take();
+        self.previous = Some(tokio::spawn(async move {
+            if let Some(task) = previous {
+                let _ = task.await;
+            }
+            let handle = replace(None, Some(("Parla", "Recording".into(), expiry.into()))).await;
+            let (message, result) = rx.await.map(|(m, r)| (Some(m), r)).unwrap_or_default();
+            let handle = replace(handle, message).await;
+            if let Some(result) = result {
+                tokio::spawn(async move { replace(handle, result.await.ok()).await });
+            }
+        }));
+    }
+
+    pub fn processing(&mut self) -> Option<OutcomeNotice> {
+        let active = self.active.take()?;
+        let (tx, rx) = oneshot::channel();
+        let message = ("Parla", "Processing".into(), Timeout::Never);
+        active.send((message, Some(rx))).ok()?;
+        Some(tx)
+    }
+
+    pub fn end(&mut self, reason: Option<&str>) {
+        let active = self.active.take();
+        if let Some(reason) = reason {
+            let message = ("Parla", reason.to_owned(), crate::TOAST);
+            if let Some(tx) = active {
+                let _ = tx.send((message, None));
+            } else {
+                notify(message, None);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn only_a_finished_take_hands_its_notice_to_the_job() {
+        let mut notice = RecordingNotice::default();
+        assert!(notice.processing().is_none());
+        let (tx, mut rx) = oneshot::channel();
+        notice.active = Some(tx);
+        let job = notice.processing().unwrap();
+        let (message, outcome) = rx.try_recv().unwrap();
+        assert_eq!(message, ("Parla", "Processing".into(), Timeout::Never));
+        notify(("Parla", "Nothing heard".into(), crate::TOAST), Some(job));
+        assert_eq!(outcome.unwrap().try_recv().unwrap().1, "Nothing heard");
+        let (tx, mut rx) = oneshot::channel();
+        notice.active = Some(tx);
+        notice.end(None);
+        assert_eq!(rx.try_recv().unwrap_err(), oneshot::error::TryRecvError::Closed);
+    }
 
     const WORDS: &str = "Café at six?\n\n  See you there. 😊";
 
