@@ -57,6 +57,26 @@ jobs:
           # Avoid -march=native. On x86-64 ggml still requires SSE4.2, AVX, AVX2, BMI2, FMA and F16C.
           GGML_NATIVE: "OFF"
       - run: cargo deb -p parlad --locked --no-build
+
+      # Install the package and dictate through it on each desktop's compositor.
+      # scripts/container-test.sh does the same on a clean Ubuntu.
+      - run: |
+          sudo apt-get install -y --no-install-recommends ./target/debian/parla_*.deb \
+            dbus kwin-wayland libglib2.0-bin mutter pipewire-bin pipewire-pulse \
+            python3-dbus sway wayland-utils wireplumber
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/parla
+          key: whisper-tiny.en-jfk
+      - run: |
+          model=~/.local/share/parla/models/ggml-tiny.en.bin
+          test -s "$model" || parlad fetch-model tiny.en
+          test -s ~/.local/share/parla/jfk.wav || curl -fsSLo ~/.local/share/parla/jfk.wav \
+            https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.7.6/samples/jfk.wav
+          for compositor in sway kwin mutter; do
+            PARLA_COMPOSITOR=$compositor scripts/e2e.sh /usr/bin/parlad /usr/bin/parlactl \
+              "$model" ~/.local/share/parla/jfk.wav
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: parla-linux

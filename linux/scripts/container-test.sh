@@ -22,11 +22,14 @@ run -v "$PWD/..:/src:ro" -v "parla-target-$tag:/target" -v "parla-registry-$tag:
         rm -rf /target/debian
         cargo deb -p parlad --locked --no-build'
 
-run -v "$PWD/scripts/e2e.sh:/e2e.sh:ro" -v "parla-target-$tag:/target:ro" -v "parla-models:/models" \
+# kwin_wayland carries the sys_resource file capability and won't exec without it.
+run --cap-add SYS_RESOURCE -v "$PWD/scripts/e2e.sh:/e2e.sh:ro" -v "parla-target-$tag:/target:ro" -v "parla-models:/models" \
     "parla-run:$tag" bash -euxc '
         apt-get update
         apt-get install -y /target/debian/parla_*.deb
         chown tester /models
+        # Mutter waits several seconds on a missing system bus before starting.
+        mkdir -p /run/dbus && dbus-daemon --system --fork
         exec runuser -u tester -- env XDG_DATA_HOME=/models bash -euxc "
             test -s /models/parla/models/ggml-tiny.en.bin || parlad fetch-model tiny.en
             test -s /models/jfk.wav || curl -fsSLo /models/jfk.wav \
