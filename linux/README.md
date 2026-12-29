@@ -228,8 +228,12 @@ from the Linux workspace. The package installs it for you.
 
 With `parlad` running, run `parlactl bind-key` and approve the shortcut if
 prompted. Hold the key it prints (suggested key **F9**) while speaking and
-release to transcribe. Change the key in your desktop’s shortcut settings.
-Parla restores it at startup. If that fails, run `parlactl bind-key` again.
+release to transcribe. Change the key in **Settings > Apps > Parla > Global
+Shortcuts** on GNOME (opening Parla from the app grid takes you there) or in
+**System Settings > Shortcuts** on KDE. The new key works immediately; changing
+or clearing it during a hold discards that recording. Parla restores the key at
+startup unless you cleared it while `parlad` was running. If restoring fails, or
+to turn it back on after a restart, run `parlactl bind-key` again.
 On Plasma before 6.8, releasing another key during a hold can end the recording
 early. Use toggle mode if this affects you or the shortcut service is unavailable.
 

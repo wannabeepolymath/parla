@@ -3,21 +3,23 @@ use crate::session::Command;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::future::{poll_fn, Future};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
 use zbus::export::futures_core::Stream;
 use zbus::proxy::{OwnerChangedStream, SignalStream};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
-use zbus::{Connection, Proxy};
+use zbus::{Connection, Message, Proxy};
 
 const APP: &str = "io.github.wannabeepolymath.parla";
 const ID: &str = "hold-to-talk";
 type Fields = HashMap<String, OwnedValue>;
 type Shortcuts = Vec<(String, Fields)>;
+// None while the user has no key assigned in the desktop's settings.
+type Key = watch::Sender<Option<String>>;
 
 struct Listener {
     session: OwnedObjectPath,
@@ -26,7 +28,7 @@ struct Listener {
     owner: OwnerChangedStream<'static>,
 }
 
-async fn connect() -> Result<(Listener, Shortcuts)> {
+async fn connect(restore: bool) -> Result<(Listener, Shortcuts)> {
     // Register before even constructing a portal proxy (it can fetch properties).
     let bus = Connection::session().await?;
     bus.call_method(
@@ -45,16 +47,29 @@ async fn connect() -> Result<(Listener, Shortcuts)> {
         .context("cannot open a global shortcuts session")?;
     // One stream preserves press/release order, including across a slow microphone open.
     let signals = remote.receive_all_signals().await?;
-    let shortcuts = vec![(
-        ID,
-        HashMap::from([
-            ("description", Value::from("Hold to dictate")),
-            ("preferred_trigger", Value::from("F9")),
-        ]),
-    )];
-    let options = HashMap::from([("handle_token", Value::from("BindShortcuts"))]);
-    let mut reply = portal::request(&remote, "BindShortcuts", (&session, shortcuts, "", options)).await?;
-    let bound = Shortcuts::try_from(reply.remove("shortcuts").context("desktop returned no shortcuts")?)?;
+    let options = |token| HashMap::from([("handle_token", Value::from(token))]);
+    let reported = |mut reply: Fields| -> Result<Shortcuts> {
+        let shortcuts = reply.remove("shortcuts").map(Shortcuts::try_from).transpose()?;
+        Ok(shortcuts.unwrap_or_default())
+    };
+    let mut bound = Shortcuts::new();
+    if restore {
+        let args = (&session, options("ListShortcuts"));
+        bound = reported(portal::request(&remote, "ListShortcuts", args).await?)?;
+    }
+    // KDE opens Settings on every bind, so keep what the session already loaded.
+    // That includes a cleared key: only parlactl bind-key may ask for another.
+    if !bound.iter().any(|(id, _)| id == ID) {
+        let shortcuts = vec![(
+            ID,
+            HashMap::from([
+                ("description", Value::from("Hold to dictate")),
+                ("preferred_trigger", Value::from("F9")),
+            ]),
+        )];
+        let args = (&session, shortcuts, "", options("BindShortcuts"));
+        bound = reported(portal::request(&remote, "BindShortcuts", args).await?)?;
+    }
     Ok((
         Listener {
             session,
@@ -64,6 +79,20 @@ async fn connect() -> Result<(Listener, Shortcuts)> {
         },
         bound,
     ))
+}
+
+fn assigned_key(shortcuts: Shortcuts) -> Result<String> {
+    let (_, mut fields) = shortcuts
+        .into_iter()
+        .find(|(id, _)| id == ID)
+        .context("desktop did not bind the shortcut")?;
+    let key = String::try_from(
+        fields
+            .remove("trigger_description")
+            .context("desktop reported no key")?,
+    )?;
+    anyhow::ensure!(!key.trim().is_empty(), "desktop reported no key");
+    Ok(key)
 }
 
 #[derive(Default)]
@@ -89,6 +118,33 @@ impl Hold {
         }
     }
 
+    fn receive(&mut self, ours: &str, msg: &Message, key: &Key, path: &Path) -> Option<Command> {
+        let header = msg.header();
+        let member = header.member()?.as_str();
+        let body = msg.body();
+        if member != "ShortcutsChanged" {
+            let (session, id, _, _) = body.deserialize::<(ObjectPath, &str, u64, Fields)>().ok()?;
+            let bound = key.borrow().is_some();
+            return bound.then(|| self.signal(ours, session.as_str(), id, member))?;
+        }
+        let (session, shortcuts) = body.deserialize::<(ObjectPath, Shortcuts)>().ok()?;
+        let new = assigned_key(shortcuts).ok();
+        // GNOME also reports the unchanged key after every bind.
+        if session.as_str() != ours || *key.borrow() == new {
+            return None;
+        }
+        let saved = match new {
+            Some(_) => portal::save(path, ID),
+            None => std::fs::remove_file(path),
+        };
+        key.send_replace(new);
+        if let Err(e) = saved {
+            eprintln!("parlad: could not update shortcut preference: {e}");
+        }
+        // The old key's release may never arrive, or arrive late.
+        std::mem::take(self).closed()
+    }
+
     fn closed(self) -> Option<Command> {
         self.down.then_some(Command::Cancel)
     }
@@ -99,7 +155,7 @@ async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
 }
 
 impl Listener {
-    async fn listen<F: Future<Output = String>>(mut self, dispatch: impl Fn(Command) -> F) {
+    async fn listen<F: Future<Output = String>>(mut self, key: Key, path: PathBuf, dispatch: impl Fn(Command) -> F) {
         let mut hold = Hold::default();
         loop {
             let msg = tokio::select! {
@@ -111,13 +167,7 @@ impl Listener {
                     None => break,
                 },
             };
-            let header = msg.header();
-            let Some(member) = header.member() else { continue };
-            let body = msg.body();
-            let Ok((session, id, _, _)) = body.deserialize::<(ObjectPath, &str, u64, Fields)>() else {
-                continue;
-            };
-            if let Some(cmd) = hold.signal(self.session.as_str(), session.as_str(), id, member.as_str()) {
+            if let Some(cmd) = hold.receive(self.session.as_str(), &msg, &key, &path) {
                 dispatch(cmd).await;
             }
         }
@@ -129,7 +179,7 @@ impl Listener {
 }
 
 pub struct Binding {
-    trigger: String,
+    key: watch::Receiver<Option<String>>,
     task: JoinHandle<()>,
 }
 
@@ -143,34 +193,29 @@ async fn bind_at<T>(path: &Path, request: impl Future<Output = Result<(T, Shortc
     let (session, bound) = tokio::time::timeout(Duration::from_secs(120), request)
         .await
         .context("shortcut request timed out")??;
-    let (_, mut fields) = bound
-        .into_iter()
-        .find(|(id, _)| id == ID)
-        .context("desktop did not bind the shortcut")?;
-    let trigger = String::try_from(
-        fields
-            .remove("trigger_description")
-            .context("desktop reported no key")?,
-    )?;
-    anyhow::ensure!(!trigger.trim().is_empty(), "desktop reported no key");
+    let key = assigned_key(bound)?;
     portal::save(path, ID).context("could not save shortcut preference")?;
-    Ok((session, trigger))
+    Ok((session, key))
 }
 
 async fn enable<F: Future<Output = String> + Send + 'static>(
     path: &Path,
     slot: &mut Option<Binding>,
+    restore: bool,
     dispatch: impl Fn(Command) -> F + Send + 'static,
 ) -> Result<String> {
     if let Some(active) = slot.as_ref().filter(|b| !b.task.is_finished()) {
-        return Ok(active.trigger.clone());
+        // The listener picks up a new key, so a second session is never needed.
+        let key = active.key.borrow().clone();
+        return key.context("no key set, choose one for Parla in your desktop settings");
     }
-    let (listener, trigger) = bind_at(path, connect()).await?;
+    let (listener, key) = bind_at(path, connect(restore)).await?;
+    let (sender, receiver) = watch::channel(Some(key.clone()));
     *slot = Some(Binding {
-        trigger: trigger.clone(),
-        task: tokio::spawn(listener.listen(dispatch)),
+        key: receiver,
+        task: tokio::spawn(listener.listen(sender, path.to_owned(), dispatch)),
     });
-    Ok(trigger)
+    Ok(key)
 }
 
 fn unavailable(e: anyhow::Error) -> String {
@@ -184,7 +229,7 @@ pub fn restore<F: Future<Output = String> + Send + 'static>(dispatch: impl Fn(Co
         if path.is_file() {
             let mut slot = binding.clone().try_lock_owned().expect("new shortcut slot");
             tokio::spawn(async move {
-                if let Err(e) = enable(&path, &mut slot, dispatch).await {
+                if let Err(e) = enable(&path, &mut slot, true, dispatch).await {
                     eprintln!("parlad: {}", unavailable(e));
                 }
             });
@@ -201,11 +246,12 @@ pub async fn bind<F: Future<Output = String> + Send + 'static>(
         return "error: shortcut request in progress, try again shortly".into();
     };
     let result = match portal::state_dir() {
-        Ok(dir) => enable(&dir.join(ID), &mut slot, dispatch).await,
+        Ok(dir) => enable(&dir.join(ID), &mut slot, false, dispatch).await,
         Err(e) => Err(e),
     };
     match result {
-        Ok(trigger) => format!("Hold {trigger} to dictate"),
+        // GNOME describes the key as "Press F9".
+        Ok(key) => format!("Hold {} to dictate", key.strip_prefix("Press ").unwrap_or(&key)),
         Err(e) => format!("error: {}", unavailable(e)),
     }
 }
@@ -239,15 +285,62 @@ mod tests {
         assert_eq!(hold.closed(), Some(Command::Cancel));
     }
 
+    fn key(id: &str, name: &'static str) -> (String, Fields) {
+        let trigger = OwnedValue::from(zbus::zvariant::Str::from(name));
+        (id.to_owned(), HashMap::from([("trigger_description".into(), trigger)]))
+    }
+
+    #[test]
+    fn a_changed_or_cleared_key_ends_the_hold_and_only_an_assigned_key_starts_one() {
+        let dir = std::env::temp_dir().join(format!("parla-shortcut-change-{}", std::process::id()));
+        let path = dir.join(ID);
+        portal::save(&path, ID).unwrap();
+        let current = watch::Sender::new(Some("F9".to_owned()));
+        let signal = |member| Message::signal(ROOT, "org.freedesktop.portal.GlobalShortcuts", member).unwrap();
+        let session = |path| ObjectPath::try_from(path).unwrap();
+        let mut hold = Hold::default();
+        let edge = |hold: &mut Hold, member| {
+            let msg = signal(member)
+                .build(&(session("/ours"), ID, 0u64, Fields::new()))
+                .unwrap();
+            hold.receive("/ours", &msg, &current, &path)
+        };
+        let change = |hold: &mut Hold, from, shortcuts: Shortcuts| {
+            let msg = signal("ShortcutsChanged").build(&(session(from), shortcuts)).unwrap();
+            hold.receive("/ours", &msg, &current, &path)
+        };
+        for expected in [Some("F10"), None] {
+            let shortcuts = || expected.map(|name| key(ID, name)).into_iter().collect();
+            assert_eq!(edge(&mut hold, "Activated"), Some(Command::Start));
+            let same = current.borrow().clone();
+            assert_eq!(change(&mut hold, "/other", shortcuts()), None);
+            assert_eq!(*current.borrow(), same);
+            assert_eq!(change(&mut hold, "/ours", shortcuts()), Some(Command::Cancel));
+            assert_eq!(current.borrow().as_deref(), expected);
+            assert_eq!(path.exists(), expected.is_some());
+            assert_eq!(edge(&mut hold, "Deactivated"), None);
+            assert_eq!(change(&mut hold, "/ours", shortcuts()), None);
+        }
+        assert_eq!(edge(&mut hold, "Activated"), None);
+        assert_eq!(change(&mut hold, "/ours", vec![key(ID, "Press F11")]), None);
+        assert!(path.is_file());
+        assert_eq!(edge(&mut hold, "Activated"), Some(Command::Start));
+        assert_eq!(edge(&mut hold, "Deactivated"), Some(Command::Stop));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn only_a_bound_key_is_restored_and_a_failed_restore_clears_it() {
         let dir = std::env::temp_dir().join(format!("parla-shortcut-{}", std::process::id()));
         let path = dir.join(ID);
-        let key = |id: &str, name: &'static str| {
-            let trigger = OwnedValue::from(zbus::zvariant::Str::from(name));
-            (id.to_owned(), HashMap::from([("trigger_description".into(), trigger)]))
-        };
-        for bound in [vec![], vec![key("other", "F9")], vec![key(ID, "")]] {
+        let no_key = vec![(ID.to_owned(), Fields::new())];
+        for bound in [
+            vec![],
+            no_key,
+            vec![key("other", "F9")],
+            vec![key(ID, "")],
+            vec![key(ID, " ")],
+        ] {
             let err = bind_at(&path, async { Ok(((), bound)) }).await.unwrap_err();
             assert!(unavailable(err).contains("parlactl toggle"));
             assert!(!path.exists());
