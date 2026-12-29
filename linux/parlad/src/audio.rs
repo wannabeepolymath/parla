@@ -327,8 +327,17 @@ const _: () = {
 
 impl Capture {
     pub fn start(max_recording: Duration, name: Option<&str>) -> anyhow::Result<Self> {
+        // cpal caches even a missing PipeWire socket. Don't probe it before the first open.
         let host = cpal::default_host();
         let device = if let Some(text) = name {
+            if host.id() != cpal::HostId::PipeWire {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    eprintln!(
+                        "parlad: without native PipeWire, a brief disconnect may let the system switch microphones"
+                    );
+                });
+            }
             let mut devices = inputs(&host)?;
             let Some(i) = select(&devices, text) else {
                 let names: Vec<_> = devices.iter().map(|(name, _)| name.as_str()).collect();
