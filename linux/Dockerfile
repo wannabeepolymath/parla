@@ -15,4 +15,5 @@ FROM ubuntu:24.04 AS run
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl dbus kwin-wayland libglib2.0-bin mutter pipewire-bin \
         pipewire-pulse python3 python3-dbus sway wayland-utils wireplumber \
+        xdg-desktop-portal xdg-desktop-portal-gnome python3-gi gir1.2-gtk-3.0 fonts-dejavu-core \
     && useradd -m tester

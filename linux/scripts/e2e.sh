@@ -183,8 +183,8 @@ expect() {
 play() {
     expect start recording && until_ready 5 linked && timeout 25 pw-play --target speech "$1" && sleep .25
 }
-paste() { timeout 2 wl-paste --no-newline; }
-has_marker() { [[ $(paste) == unchanged ]]; }
+read_clipboard() { timeout 2 wl-paste --no-newline; }
+has_marker() { [[ $(read_clipboard) == unchanged ]]; }
 marker() {
     if [[ ${PARLA_COMPOSITOR:-sway} == mutter ]]; then
         # Both helpers need focus. Let the writer claim the selection before reading.
@@ -202,7 +202,7 @@ words() {
 }
 ms() { date +%s%3N; }
 changed() {
-    clip=$(paste) && [[ -n $clip && $clip != unchanged ]]
+    clip=$(read_clipboard) && [[ -n $clip && $clip != unchanged ]]
 }
 private_log() {
     # Only check after parlad has logged the outcome. A read error also fails.
@@ -226,7 +226,7 @@ cancel_recording() {
 }
 unchanged() {
     local actual
-    actual=$(paste) || return 1
+    actual=$(read_clipboard) || return 1
     echo "clipboard: $actual"
     [[ $actual == unchanged ]]
 }
@@ -235,13 +235,16 @@ silence() {
         until_ready 10 grep -F 'parlad: Parla — Nothing heard' "$log" && unchanged
 }
 status() {
+    local refusal
+    refusal=$("$ctl" allow-paste 2>&1) && return 1
+    [[ $refusal == *'set output = "paste"'* ]] || return 1
     expect status Idle && expect stop ignored && expect start recording &&
         expect status Recording && expect cancel cancelled && expect status Idle
 }
 two_copies() { [[ $(grep -c 'parlad: Parla — Copied' "$log") == 2 ]]; }
 # "country" only: this case checks which audio the second take got, not how
 # well a tiny model hears it under load.
-second_ready() { clip=$(paste) && words "$clip" country; }
+second_ready() { clip=$(read_clipboard) && words "$clip" country; }
 second_dictation() {
     local clip
     play "$dir/a.wav" && expect stop processing &&
@@ -349,4 +352,61 @@ stop_jobs "$pin_pid"
 configure "$dir/model.bin"
 sed -i '1i microphone = "on-demand"' "$XDG_CONFIG_HOME/parla/config.toml"
 run on-demand
+# Only in the isolated Mutter session. Give D-Bus activated desktop services
+# the same display and environment as the test clients.
+paste() {
+    local grant
+    export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland GSK_RENDERER=cairo LANG=C.UTF-8
+    dbus-update-activation-environment --all || return 1
+    timeout 15 gdbus introspect --session --dest org.freedesktop.portal.Desktop \
+        --object-path /org/freedesktop/portal/desktop | grep -F 'interface org.freedesktop.portal.RemoteDesktop' || return 1
+    timeout 15 "$ctl" allow-paste & grant=$!
+    # GNOME 46 defaults to Remember. Alt+I enables interaction, Alt+S shares.
+    python3 - <<'PYTHON' || return 1
+import dbus, time
+bus = dbus.SessionBus()
+name = 'org.gnome.Mutter.RemoteDesktop'
+desktop = dbus.Interface(bus.get_object(name, '/org/gnome/Mutter/RemoteDesktop'), name)
+keyboard = dbus.Interface(bus.get_object(name, desktop.CreateSession()), name + '.Session')
+keyboard.Start()
+time.sleep(2)
+for key in (23, 31):
+    for code, down in [(56, True), (key, True), (key, False), (56, False)]:
+        keyboard.NotifyKeyboardKeycode(code, down)
+    time.sleep(.5)
+keyboard.Stop()
+PYTHON
+    wait "$grant" || return 1
+    [[ $(stat -c %a "$XDG_STATE_HOME/parla/paste-token") == 600 ]] || return 1
+    expect allow-paste "Paste already enabled" || return 1
+    # Dictate after a restart, without interacting with a second dialog.
+    finish
+    boot
+    python3 - "$dir" <<'PYTHON' &
+import gi, sys
+from pathlib import Path
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+root = Path(sys.argv[1])
+window = Gtk.Window()
+entry = Gtk.Entry()
+window.add(entry)
+entry.connect('focus-in-event', lambda *_: (root / 'focused').touch())
+entry.connect('changed', lambda e: (root / 'entry').write_text(e.get_text()))
+window.show_all()
+entry.grab_focus()
+Gtk.main()
+PYTHON
+    until_ready 10 test -e "$dir/focused" && play "$wav" && expect stop processing &&
+        until_ready "$transcription_secs" grep -F 'parlad: Parla — ' "$log" &&
+        grep -qF 'parlad: Parla — Pasted' "$log" &&
+        until_ready 5 test -s "$dir/entry" && read_clipboard > "$dir/expected" &&
+        words "$(cat "$dir/expected")" fellow americans country &&
+        cmp "$dir/expected" "$dir/entry" && private_log
+}
+if [[ ${PARLA_COMPOSITOR:-sway} == mutter ]]; then
+    configure "$dir/model.bin"
+    sed -i 's/output = "clipboard"/output = "paste"/' "$XDG_CONFIG_HOME/parla/config.toml"
+    run paste
+fi
 exit "$failed"
