@@ -582,6 +582,19 @@ lifetime (1–2), visible notifications (3a, 3c), hotkeys (6) and physical mics
 (7, L11.2–3) on a real desktop. Checks 4, 5, 8b and the remaining baseline,
 language, cancellation and endurance checks are separate.
 
+2026-12-29, same VM and sample, release binaries. Set `PARLA_COMPOSITOR=kwin`
+or `mutter` for these runs (both need `wayland-info`). KWin 5.27.11 passed
+8/8. Mutter 46.2 passed 3/8 (status, no-model, no-compositor). Its headless
+seat lacked a keyboard, so four cases failed to set the clipboard marker.
+Both copies failed in second-dictation.
+
+In separate checks, a focused GTK entry read a clipboard marker on both
+desktops after Mutter's RemoteDesktop API supplied its missing keyboard.
+`wtype` failed on both. KWin copied in both modes. On Mutter, Parla left
+the clipboard unchanged, saved each transcript in
+`last-dictation.txt` (0600) and returned to Idle. Check physical shortcuts,
+visible notifications and clipboard history in real Plasma and GNOME sessions.
+
 ## Sign-off
 
 | Field | Value |
