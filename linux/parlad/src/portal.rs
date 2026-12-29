@@ -169,6 +169,13 @@ async fn grant_at<T>(
         }
         Some(saved)
     } else {
+        // A fresh permission request supersedes any earlier grant, even if
+        // the user cancels it. Do not ask again at the next login.
+        if let Err(e) = fs::remove_file(path) {
+            if e.kind() != ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
         None
     };
     let token = saved.as_deref().filter(|s| *s != KDE5);
@@ -177,8 +184,6 @@ async fn grant_at<T>(
         .context("keyboard permission timed out")??;
     if let Some(value) = next.as_deref().or(kde5.then_some(KDE5)) {
         save(path, value).context("could not save paste permission")?;
-    } else if !restore && path.exists() {
-        fs::remove_file(path)?;
     }
     Ok(Some(keyboard))
 }
@@ -221,12 +226,13 @@ mod tests {
             (PasteKeys::CtrlShiftV, vec![0xffe3, 0xffe1, 0x76]),
         ] {
             for fail_at in 0..=expected.len() * 2 {
-                let mut events = vec![];
+                let events = std::cell::RefCell::new(vec![]);
                 let result = chord(keys, |key, state| {
-                    events.push((key, state));
-                    let count = events.len();
+                    let events = &events;
                     async move {
-                        ensure!(count != fail_at);
+                        let mut events = events.borrow_mut();
+                        events.push((key, state));
+                        ensure!(events.len() != fail_at);
                         Ok(())
                     }
                 })
@@ -241,9 +247,30 @@ mod tests {
                     .iter()
                     .map(|&k| (k, 1))
                     .chain(pressed.iter().rev().map(|&k| (k, 0)));
-                assert_eq!(events, sequence.collect::<Vec<_>>());
+                assert_eq!(events.into_inner(), sequence.collect::<Vec<_>>());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn explicit_grant_replaces_or_clears_prior_permission() {
+        let dir = std::env::temp_dir().join(format!("parla-explicit-{}", std::process::id()));
+        let path = dir.join("paste-token");
+        save(&path, "old-token").unwrap();
+        grant_at(&path, false, false, async |_| Ok(((), Some("new-token".into()))))
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new-token");
+        for kde in [false, true] {
+            if kde {
+                save(&path, KDE5).unwrap();
+            }
+            assert!(grant_at::<()>(&path, false, kde, async |_| anyhow::bail!("denied"))
+                .await
+                .is_err());
+            assert!(!path.exists());
+        }
+        fs::remove_dir(dir).unwrap();
     }
 
     #[tokio::test]
