@@ -2,7 +2,30 @@ use anyhow::Context;
 use parla_core::config::Config;
 use parla_core::text::{select_prompt_terms, strip_non_speech};
 use std::path::{Path, PathBuf};
-use whisper_rs::{get_lang_id, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{get_lang_id, FullParams, GGMLLogLevel, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+// whisper-rs-sys sets WHISPER_DEBUG in dev builds. The decoder then logs
+// each prompt and output token even with print_realtime disabled.
+fn diagnostic(level: GGMLLogLevel) -> bool {
+    matches!(level, GGMLLogLevel::Warn | GGMLLogLevel::Error)
+}
+
+pub fn install_private_logging() {
+    use std::ffi::{c_char, c_uint, c_void, CStr};
+    use std::io::Write;
+
+    unsafe extern "C" fn log(level: c_uint, text: *const c_char, _: *mut c_void) {
+        if diagnostic(level.into()) && !text.is_null() {
+            // SAFETY: whisper.cpp and ggml pass a NUL-terminated message valid during this call.
+            let bytes = unsafe { CStr::from_ptr(text) }.to_bytes();
+            let _ = std::io::stderr().write_all(bytes);
+        }
+    }
+
+    // SAFETY: installed once before creating any context. No borrowed user
+    // data, UTF-8 conversion or panic on a failed write across the C boundary.
+    unsafe { whisper_rs::set_log_callback(Some(log), std::ptr::null_mut()) }
+}
 
 /// Whisper's own default (`whisper.cpp:5953`), re-asserted explicitly rather
 /// than left to omission so that changing it is a visible diff instead of an
@@ -227,6 +250,16 @@ impl Transcriber {
 mod tests {
     use super::*;
     use parla_core::config::Config;
+
+    #[test]
+    fn private_logging_keeps_only_native_warnings_and_errors() {
+        use GGMLLogLevel::*;
+        assert!(diagnostic(Warn));
+        assert!(diagnostic(Error));
+        for level in [Debug, Info, Cont, None, Unknown(99)] {
+            assert!(!diagnostic(level));
+        }
+    }
 
     #[test]
     fn model_path_prefers_the_configured_value() {
