@@ -1,11 +1,11 @@
-# Parla for Linux (wlroots)
+# Parla for Linux
 
 Push-to-talk dictation for sway, Hyprland and river. Hold a key, speak, release —
 Parla transcribes your speech on-device with whisper.cpp, optionally cleans it
 up with an LLM, and copies the result for you to paste.
 
-**Milestone 1** also supports optional typing into the focused window with
-`wtype` and clipboard fallback.
+GNOME and KDE support toggle recording and optional paste at the cursor.
+On wlroots desktops you can also type into the focused window with `wtype`.
 
 ## Install
 
@@ -169,6 +169,11 @@ headers. Restart `parlad` after making changes.
 
 - `output = "clipboard"` (default) preserves paragraph breaks. Paste the text
   yourself. Copying replaces the previous clipboard contents.
+- `output = "paste"` on GNOME and KDE copies a single line, then sends
+  Ctrl+V to the focused window. It replaces control characters just like
+  typing and keeps the text on the clipboard. Keep the target field focused.
+  For terminals, set `paste_keys = "ctrl+shift+v"` instead of the default
+  `"ctrl+v"`. This setting applies to every window.
 - `output = "type"` uses `wtype` on the daemon's PATH and your
   compositor's Wayland virtual keyboard protocol. Keep the target field
   focused until typing finishes. Parla replaces runs of control characters
@@ -176,6 +181,16 @@ headers. Restart `parlad` after making changes.
   form, switch fields or erase text mid-dictation.
   Speed depends on the compositor and tops out around 250 characters per
   second with `wtype` 0.4. A long dictation can take several seconds to appear.
+
+After enabling paste and restarting `parlad`, run `parlactl allow-paste`.
+If the Remote Desktop dialog appears, allow keyboard control and choose
+to remember the selection. Parla requests no screen or clipboard access
+through the portal. The desktop may ask again at login if you revoked
+permission. While waiting for access or after a refusal, Parla copies the
+original text for you to paste. Run `parlactl allow-paste` to try again.
+If the shortcut fails, check the field before pasting manually.
+Copying something else after Parla checks the clipboard or during GNOME's
+250 ms focus delay can paste that new content instead.
 
 Typing is opt-in because text can arrive late, incomplete or with repeated
 characters even when `wtype` reports success. In a headless sway VM, the
@@ -187,15 +202,16 @@ exited. Copying avoids these keystroke errors.
 
 If `wtype` is missing, fails or times out, Parla copies the entire dictation
 with its original line breaks and tells you why. Check for any text already
-typed before pasting. On GNOME and KDE, use clipboard mode. Their Wayland
+typed before pasting. On GNOME and KDE, use clipboard or paste mode. Their Wayland
 compositors lack the virtual keyboard protocol that `wtype` needs.
 
 Parla normally serves the clipboard itself, including on sway and KDE.
 On GNOME and other compositors without Wayland data-control, install
 `wl-clipboard` so Parla can send the text to `wl-copy` over stdin. This can
-briefly move focus away from your editor. The helper can keep serving the
-text after Parla exits. If it fails or takes over five seconds to start
-serving, check the notification for your recovery copy.
+briefly move focus away from your editor. Parla waits 250 ms for focus to
+return before sending the paste shortcut. A slow desktop can still miss it.
+The helper can keep serving the text after Parla exits. If it fails or takes
+over five seconds to start serving, check the notification for your recovery copy.
 
 ## Hotkey
 
@@ -206,8 +222,9 @@ This prints instructions without changing your settings. It works even if
 
 **GNOME and KDE Plasma on Wayland:** Run the printed commands in a terminal.
 The shortcut runs `parlactl toggle`. Press Super+Shift+T once to start, speak,
-press it again to stop, then paste. Choose a different combination if that
-one is taken. On KDE, sign out and back in to load the shortcut.
+press it again to stop, then paste unless automatic paste is on. Choose a
+different combination if that one is taken. On KDE, sign out and back in to
+load the shortcut.
 
 **sway, Hyprland and river-classic:** Paste the printed snippet into your config
 (`~/.config/sway/config`, `~/.config/hypr/hyprland.conf`,
@@ -234,9 +251,10 @@ one ordinary shortcut running `parlactl toggle` is sufficient for toggle mode.
 
 It logs to stderr and must run inside your Wayland session — it needs
 `WAYLAND_DISPLAY` for typing and clipboard access. A notification daemon
-(mako, dunst, …) shows whether Parla typed or copied your words. Without one,
-dictation still works, but you won't see the fallback warning. Focus a text
-field, hold your hotkey, speak and release. Paste if Parla copied the result.
+(mako, dunst, …) shows whether Parla typed, pasted or copied your words.
+Without one, dictation still works, but you won't see the fallback warning.
+Focus a text field, hold your hotkey, speak and release. Paste if Parla
+copied the result.
 
 Dictations are transcribed one at a time, in the order you released the key,
 so one finishes typing or copying before the next starts. `parlactl cancel` while
@@ -294,7 +312,7 @@ with the default 30 s, about 58 MB at 300 s. Each recording is resampled to
 - Holding a modifier while Parla types can trigger shortcuts. With the default
   hold-to-talk binding, Right Ctrl is already up when typing starts.
 - No password-field protection. Parla cannot tell if the focused field is a
-  password prompt and can type into it. Don't dictate secrets.
+  password prompt and can type or paste into it. Don't dictate secrets.
 - Parla reads the input format each time it opens the microphone. A rate
   change that leaves the stream running may go unnoticed until it reopens.
 - No pill overlay and no live partial transcript; notifications are the only

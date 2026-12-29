@@ -1,11 +1,12 @@
 mod audio;
 mod deliver;
+mod portal;
 mod session;
 mod socket;
 mod whisper;
 
 use parla_core::cleanup::{self, Outcome};
-use parla_core::config::{config_path, Config};
+use parla_core::config::{config_path, Config, Output};
 use parla_core::prompt::Context;
 use parla_core::text::{audio_worth_transcribing, flatten_newlines, rms};
 use session::{Command, Edge, Session};
@@ -40,6 +41,7 @@ const TOAST: deliver::Timeout = deliver::Timeout::Milliseconds(4_000);
 /// race the handoff removes. Absent field, `error[E0609]`.
 struct App {
     cfg: Config,
+    keyboard: Arc<Mutex<Option<portal::Keyboard>>>,
     transcriber: whisper::Transcriber,
     ledger: Arc<StdMutex<Ledger>>,
 }
@@ -181,9 +183,9 @@ impl App {
         };
         let commit = || lock(&self.ledger).commit(mine);
         let produce = self.clone().produce(job.recording, stale.clone());
-        let output = &self.cfg.output;
+        let app = self.clone();
         owned(stale, commit, produce, |text| async move {
-            deliver::send(output, &text).await
+            deliver::send(&app.cfg, &text, &app.keyboard).await
         })
         .await
     }
@@ -289,6 +291,9 @@ fn delivered(
     let fallback = |why: Option<&str>| why.map(|s| format!(" (could not type — {s})")).unwrap_or_default();
     let action = match result {
         Typed => "Typed".to_string(),
+        Pasted => "Pasted".to_string(),
+        PasteSkipped => "Copied (not pasted — clipboard unconfirmed)".to_string(),
+        PasteFallback(reason) => format!("Copied to clipboard ({reason})"),
         Copied(why) => format!("Copied{}", fallback(why)),
         Failed(e, why) => {
             // This notification may be the last complete copy of the user's
@@ -562,9 +567,6 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         whisper::install_private_logging();
     }
     eprintln!("parlad: {}", cleanup::destination(&cfg.cleanup));
-    if !matches!(cfg.output.as_str(), "type" | "clipboard") {
-        eprintln!("parlad: unknown output {:?}, using \"clipboard\"", cfg.output);
-    }
     if cfg.watchdog_secs == 0 {
         // Session::new clamps it. Say so rather than silently rewriting the
         // user's config — that is the same silent degradation Config::load
@@ -596,8 +598,20 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     let keys = Arc::new(Mutex::new(()));
     let (initial, ready) = watch::channel(cfg.on_demand());
 
+    let keyboard = Arc::new(Mutex::new(None));
+    if cfg.output == Output::Paste {
+        // Reserve before spawning so an immediate allow-paste cannot race restoration.
+        let mut slot = keyboard.clone().try_lock_owned().expect("new keyboard slot");
+        tokio::spawn(async move {
+            match portal::grant(true).await {
+                Ok(session) => *slot = session,
+                Err(e) => eprintln!("parlad: could not restore paste permission: {e}"),
+            }
+        });
+    }
     let app = Arc::new(App {
         cfg,
+        keyboard,
         transcriber,
         ledger: Arc::default(),
     });
@@ -656,6 +670,24 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         async move {
             // The `error:` prefix is the wire contract parlactl keys off to exit
             // non-zero; keep the two in step.
+            if line.trim() == "allow-paste" {
+                if app.cfg.output != Output::Paste {
+                    return r#"error: set output = "paste" and restart parlad first"#.into();
+                }
+                let Ok(mut slot) = app.keyboard.try_lock() else {
+                    return "error: paste is busy, try again shortly".into();
+                };
+                if portal::Keyboard::active(&mut slot).is_some() {
+                    return "Paste already enabled".into();
+                }
+                return match portal::grant(false).await {
+                    Ok(session) => {
+                        *slot = session;
+                        "Paste enabled".into()
+                    }
+                    Err(e) => format!("error: could not enable paste: {e}"),
+                };
+            }
             let Ok(cmd) = line.trim().parse::<Command>() else {
                 return format!("error: unknown command {:?}", line.trim());
             };
@@ -1058,6 +1090,11 @@ mod tests {
         use deliver::Delivery::*;
         let text = "Café at six?";
         let message = |result, why| delivered(result, outcome(text, why), false, None).0 .1;
+        assert_eq!(message(Pasted, None), "Pasted: Café at six?");
+        assert_eq!(
+            message(PasteFallback("paste failed"), None),
+            "Copied to clipboard (paste failed): Café at six?"
+        );
         assert_eq!(message(Typed, None), "Typed: Café at six?");
         assert_eq!(message(Typed, Some("offline")), "Typed (raw — offline): Café at six?");
         assert_eq!(

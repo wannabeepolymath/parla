@@ -1434,6 +1434,7 @@ dependencies = [
  "tokio",
  "whisper-rs",
  "wl-clipboard-rs",
+ "zbus",
 ]
 
 [[package]]

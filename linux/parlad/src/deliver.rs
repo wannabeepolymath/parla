@@ -1,6 +1,8 @@
-use crate::Message;
+use crate::{portal::Keyboard, Message};
 use notify_rust::NotificationHandle;
+use parla_core::config::{Config, Output};
 use parla_core::text::flatten_newlines;
+use std::future::Future;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -37,6 +39,9 @@ impl std::fmt::Display for WlCopyFailed {
 /// retry could duplicate the part that reached the focused window.
 pub enum Delivery {
     Typed,
+    Pasted,
+    PasteSkipped,
+    PasteFallback(&'static str),
     Copied(Option<&'static str>),
     Failed(anyhow::Error, Option<&'static str>),
 }
@@ -61,24 +66,106 @@ const TYPE_MS_PER_CHAR: u64 = 50;
 // 100 ms left one sample empty. A successful exit cannot guarantee delivery.
 const WTYPE_DELAY_MS: &str = "20";
 
-pub async fn send(output: &str, text: &str) -> Delivery {
+// wl-copy can exit before its popup gives keyboard focus back. On headless
+// Mutter 46, 60 copies each in GTK and foot took up to 22.3 ms to refocus.
+// One real dictation took 107 ms. Allow extra time under load, never retry.
+const WL_COPY_REFOCUS: Duration = Duration::from_millis(250);
+
+#[derive(Debug, PartialEq)]
+enum Publisher {
+    Native,
+    WlCopy,
+}
+
+fn single_line(text: &str) -> String {
+    // Controls could submit a form or switch fields. Keep printable spacing.
+    flatten_newlines(&text.replace(char::is_control, "\n"))
+}
+
+pub async fn send(cfg: &Config, text: &str, keyboard: &tokio::sync::Mutex<Option<Keyboard>>) -> Delivery {
+    if cfg.output == Output::Paste {
+        // Never wait for a permission dialog on the delivery path.
+        let mut slot = keyboard.try_lock().ok();
+        let paste = slot
+            .as_deref_mut()
+            .and_then(Keyboard::active)
+            .map(|k| k.paste(cfg.paste_keys));
+        let result = paste_with(text, paste, publish, read_selection).await;
+        if let (Some(mut slot), Delivery::PasteFallback(_)) = (slot, &result) {
+            *slot = None;
+        }
+        return result;
+    }
     let limit = TYPE_BASE + Duration::from_millis(text.chars().count() as u64 * TYPE_MS_PER_CHAR);
-    send_with(output, text, Command::new("wtype"), limit, to_clipboard).await
+    send_with(cfg.output, text, Command::new("wtype"), limit, to_clipboard).await
+}
+
+async fn paste_with(
+    text: &str,
+    paste: Option<impl Future<Output = anyhow::Result<()>>>,
+    copy: impl AsyncFnOnce(&str) -> anyhow::Result<Publisher>,
+    mut read: impl AsyncFnMut(usize) -> Option<Vec<u8>>,
+) -> Delivery {
+    let line;
+    let contents = if paste.is_some() {
+        line = single_line(text);
+        &line
+    } else {
+        text
+    };
+    let publisher = match copy(contents).await {
+        Ok(publisher) => publisher,
+        Err(e) => return Delivery::Failed(e, None),
+    };
+    let Some(paste) = paste else {
+        return Delivery::PasteFallback("run parlactl allow-paste");
+    };
+    if publisher == Publisher::WlCopy {
+        tokio::time::sleep(WL_COPY_REFOCUS).await;
+    } else {
+        // The native handoff can complete before serve() flushes the selection.
+        // Read one extra byte so a matching prefix never counts as a match.
+        let ready = async {
+            while read(contents.len() + 1).await.as_deref() != Some(contents.as_bytes()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        if timeout(Duration::from_secs(1), ready).await.is_err() {
+            return Delivery::PasteSkipped;
+        }
+    }
+    match paste.await {
+        Ok(()) => Delivery::Pasted,
+        Err(_) => Delivery::PasteFallback("paste failed, check before pasting"),
+    }
+}
+
+async fn read_selection(limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
+
+    tokio::task::spawn_blocking(move || {
+        let (pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
+        let mut bytes = Vec::new();
+        pipe.take(limit as u64).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn send_with(
-    output: &str,
+    output: Output,
     text: &str,
     command: Command,
     limit: Duration,
     copy: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
 ) -> Delivery {
-    let fallback = if output != "type" {
+    let fallback = if output != Output::Type {
         None
     } else {
-        // wtype maps controls to keys like Return, Tab and BackSpace.
-        // Treat them like line breaks so aligned printable spaces survive.
-        let line = flatten_newlines(&text.replace(char::is_control, "\n"));
+        let line = single_line(text);
         match type_text(command, &line, limit).await {
             Ok(()) => return Delivery::Typed,
             Err(why) => Some(why),
@@ -125,6 +212,10 @@ async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<
     }
 }
 
+async fn to_clipboard(text: &str) -> anyhow::Result<()> {
+    publish(text).await.map(drop)
+}
+
 /// Hands the text to the Wayland clipboard.
 ///
 /// Async because the Wayland handshake is not: opening the connection, binding
@@ -142,7 +233,7 @@ async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<
 ///
 /// The native selection lives in this process. Without data-control, wl-copy
 /// can briefly take focus and fork a separate process to serve the selection.
-pub async fn to_clipboard(text: &str) -> anyhow::Result<()> {
+async fn publish(text: &str) -> anyhow::Result<Publisher> {
     let bytes = text.as_bytes().to_vec().into_boxed_slice();
     let prepare = move || {
         let mut opts = Options::new();
@@ -159,8 +250,10 @@ async fn copy_fallback(
     text: &str,
     mut cmd: Command,
     limit: Duration,
-) -> anyhow::Result<()> {
-    let Err(error) = native else { return Ok(()) };
+) -> anyhow::Result<Publisher> {
+    let Err(error) = native else {
+        return Ok(Publisher::Native);
+    };
     if !matches!(
         error.downcast_ref::<CopyError>(),
         Some(CopyError::MissingProtocol {
@@ -191,7 +284,7 @@ async fn copy_fallback(
         child.wait().await
     };
     match tokio::time::timeout(limit, run).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) if status.success() => Ok(Publisher::WlCopy),
         Ok(_) => Err(anyhow::Error::msg(WlCopyFailed)),
         Err(_) => {
             let _ = child.kill().await;
@@ -392,16 +485,18 @@ mod tests {
   See you there. 😊.' ]"#,
         );
         cmd.arg("wl-copy"); // sh -c takes $0 before it starts counting arguments in $#.
-        copy_fallback(missing_control(), WORDS, cmd, HANDOVER_TIMEOUT)
+        let publisher = copy_fallback(missing_control(), WORDS, cmd, HANDOVER_TIMEOUT)
             .await
             .unwrap();
+        assert_eq!(publisher, Publisher::WlCopy);
     }
 
     #[tokio::test]
     async fn wl_copy_skips_native_success_and_unrelated_errors() {
-        copy_fallback(Ok(()), WORDS, script("exit 1"), HANDOVER_TIMEOUT)
+        let publisher = copy_fallback(Ok(()), WORDS, script("exit 1"), HANDOVER_TIMEOUT)
             .await
             .unwrap();
+        assert_eq!(publisher, Publisher::Native);
         for error in [
             CopyError::NoSeats,
             CopyError::MissingProtocol {
@@ -445,7 +540,7 @@ mod tests {
     #[tokio::test]
     async fn typing_sends_one_line_on_stdin_and_leaves_the_clipboard_alone() {
         let cmd = script(r#"[ "$0 $*" = '-s 20 -' ] && [ "$(cat)" = 'Café at six? See you there. 😊' ]"#);
-        let r = send_with("type", WORDS, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
+        let r = send_with(Output::Type, WORDS, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
         assert!(matches!(r, Delivery::Typed));
     }
 
@@ -462,14 +557,14 @@ mod tests {
     async fn typing_flattens_controls_but_keeps_printable_spacing() {
         let text = "Café  at six?\rMeet\tme \u{8}\u{1b}\u{7f} by\u{85}the\0door. 😊";
         let cmd = script(r#"[ "$(cat)" = 'Café  at six? Meet me by the door. 😊' ]"#);
-        let r = send_with("type", text, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
+        let r = send_with(Output::Type, text, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
         assert!(matches!(r, Delivery::Typed));
     }
 
     #[tokio::test]
     async fn clipboard_and_typing_fallback_keep_the_original_controls() {
         let text = "Monday\tCafé\rTuesday\tOffice\r\n";
-        for mode in ["clipboard", "type"] {
+        for mode in [Output::Clipboard, Output::Type] {
             let r = send_with(mode, text, script("exit 1"), HANDOVER_TIMEOUT, async |copied| {
                 assert_eq!(copied, text);
                 Ok(())
@@ -481,9 +576,99 @@ mod tests {
 
     #[tokio::test]
     async fn clipboard_mode_skips_typing_and_keeps_paragraphs() {
-        for mode in ["clipboard", "typo"] {
-            let r = send_with(mode, WORDS, script("cat >/dev/null"), HANDOVER_TIMEOUT, copied).await;
-            assert!(matches!(r, Delivery::Copied(None)));
+        let r = send_with(
+            Output::Clipboard,
+            WORDS,
+            script("cat >/dev/null"),
+            HANDOVER_TIMEOUT,
+            copied,
+        )
+        .await;
+        assert!(matches!(r, Delivery::Copied(None)));
+        let missing = None::<std::future::Ready<anyhow::Result<()>>>;
+        let r = paste_with(
+            WORDS,
+            missing,
+            async |text| {
+                copied(text).await?;
+                Ok(Publisher::WlCopy)
+            },
+            async |_| panic!("read without permission"),
+        )
+        .await;
+        assert!(matches!(r, Delivery::PasteFallback("run parlactl allow-paste")));
+    }
+
+    #[tokio::test]
+    async fn paste_checks_only_the_native_selection_before_sending_keys() {
+        for (publisher, matches) in [
+            (Publisher::Native, false),
+            (Publisher::Native, true),
+            (Publisher::WlCopy, true),
+        ] {
+            let native = publisher == Publisher::Native;
+            let mut sent = false;
+            let mut reads = 0;
+            let result = paste_with(
+                WORDS,
+                Some(async {
+                    sent = true;
+                    Ok(())
+                }),
+                async move |_| Ok(publisher),
+                async |limit| {
+                    assert!(native);
+                    reads += 1;
+                    let mut bytes = single_line(WORDS).into_bytes();
+                    assert_eq!(limit, bytes.len() + 1);
+                    if !matches || reads == 1 {
+                        bytes.push(b'!');
+                    }
+                    Some(bytes)
+                },
+            )
+            .await;
+            assert_eq!(sent, matches);
+            assert_eq!(reads >= 2, native);
+            assert!(matches!(
+                (matches, result),
+                (true, Delivery::Pasted) | (false, Delivery::PasteSkipped)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn paste_waits_for_copy_and_never_retries() {
+        let attempted = std::cell::Cell::new(0);
+        let published = std::cell::Cell::new(false);
+        for (copy_ok, chord_ok) in [(false, true), (true, false), (true, true)] {
+            published.set(false);
+            attempted.set(0);
+            let keys = async {
+                assert!(published.get());
+                attempted.set(attempted.get() + 1);
+                anyhow::ensure!(chord_ok);
+                Ok(())
+            };
+            let result = paste_with(
+                WORDS,
+                Some(keys),
+                async |text| {
+                    assert_eq!(text, "Café at six? See you there. 😊");
+                    anyhow::ensure!(copy_ok);
+                    published.set(true);
+                    Ok(Publisher::Native)
+                },
+                async |_| Some(single_line(WORDS).into_bytes()),
+            )
+            .await;
+            assert_eq!(attempted.get(), u8::from(copy_ok));
+            assert!(matches!(
+                (copy_ok, chord_ok, result),
+                (false, _, Delivery::Failed(_, None))
+                    | (true, false, Delivery::PasteFallback(_))
+                    | (true, true, Delivery::Pasted)
+            ));
         }
     }
 
@@ -497,14 +682,14 @@ mod tests {
                 "wtype failed, part may have been typed",
             ),
         ] {
-            let r = send_with("type", WORDS, cmd, HANDOVER_TIMEOUT, copied).await;
+            let r = send_with(Output::Type, WORDS, cmd, HANDOVER_TIMEOUT, copied).await;
             assert!(matches!(r, Delivery::Copied(Some(why)) if why == reason));
         }
     }
 
     #[tokio::test]
     async fn a_failed_clipboard_retains_the_typing_warning() {
-        let r = send_with("type", WORDS, script("exit 1"), HANDOVER_TIMEOUT, async |text| {
+        let r = send_with(Output::Type, WORDS, script("exit 1"), HANDOVER_TIMEOUT, async |text| {
             assert_eq!(text, WORDS);
             anyhow::bail!("no display")
         })
@@ -520,7 +705,7 @@ mod tests {
         let mut cmd = script("echo $$ > pid; exec sleep 5");
         cmd.current_dir(&dir);
         let text = WORDS.repeat(50_000);
-        let r = send_with("type", &text, cmd, Duration::from_millis(500), async |original| {
+        let r = send_with(Output::Type, &text, cmd, Duration::from_millis(500), async |original| {
             assert_eq!(original, text);
             let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
             assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());

@@ -49,6 +49,50 @@ impl Default for Cleanup {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", from = "String")]
+pub enum Output {
+    Clipboard,
+    Type,
+    Paste,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(from = "String")]
+pub enum PasteKeys {
+    #[serde(rename = "ctrl+v")]
+    CtrlV,
+    #[serde(rename = "ctrl+shift+v")]
+    CtrlShiftV,
+}
+
+impl From<String> for Output {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "clipboard" => Self::Clipboard,
+            "type" => Self::Type,
+            "paste" => Self::Paste,
+            _ => {
+                eprintln!("parla-core: unknown output, using clipboard");
+                Self::Clipboard
+            }
+        }
+    }
+}
+
+impl From<String> for PasteKeys {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "ctrl+v" => Self::CtrlV,
+            "ctrl+shift+v" => Self::CtrlShiftV,
+            _ => {
+                eprintln!("parla-core: unknown paste_keys, using ctrl+v");
+                Self::CtrlV
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -70,8 +114,8 @@ pub struct Config {
     /// spoken language (one extra encoder pass). A whisper code ("hi") =>
     /// pinned; a code the model lacks falls back to "en" with a stderr line.
     pub language: Option<String>,
-    /// "clipboard" (default) or "type" with clipboard fallback.
-    pub output: String,
+    pub output: Output,
+    pub paste_keys: PasteKeys,
 }
 
 impl Default for Config {
@@ -87,7 +131,8 @@ impl Default for Config {
             whisper_model: None,
             watchdog_secs: 30,
             language: None,
-            output: "clipboard".into(),
+            output: Output::Clipboard,
+            paste_keys: PasteKeys::CtrlV,
         }
     }
 }
@@ -183,9 +228,41 @@ mod tests {
     #[test]
     fn output_defaults_to_clipboard_and_accepts_typing() {
         let c: Config = toml::from_str("").unwrap();
-        assert_eq!(c.output, "clipboard");
+        assert_eq!(c.output, Output::Clipboard);
         let c: Config = toml::from_str(r#"output = "type""#).unwrap();
-        assert_eq!(c.output, "type");
+        assert_eq!(c.output, Output::Type);
+    }
+
+    #[test]
+    fn paste_accepts_only_the_two_shortcuts() {
+        let c: Config = toml::from_str("output = 'paste'").unwrap();
+        assert_eq!((c.output, c.paste_keys), (Output::Paste, PasteKeys::CtrlV));
+        for (keys, expected) in [("ctrl+v", PasteKeys::CtrlV), ("ctrl+shift+v", PasteKeys::CtrlShiftV)] {
+            let c: Config = toml::from_str(&format!("output = 'paste'\npaste_keys = '{keys}'")).unwrap();
+            assert_eq!(c.paste_keys, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_output_settings_keep_the_microphone_and_model() {
+        for (settings, output, keys) in [
+            (
+                "output = 'typo'\npaste_keys = 'ctrl+shift+v'",
+                Output::Clipboard,
+                PasteKeys::CtrlShiftV,
+            ),
+            (
+                "output = 'paste'\npaste_keys = 'ctrl+x'",
+                Output::Paste,
+                PasteKeys::CtrlV,
+            ),
+        ] {
+            let source = format!("microphone = 'on-demand'\nwhisper_model = '/models/large.bin'\n{settings}");
+            let cfg: Config = toml::from_str(&source).unwrap();
+            assert!(cfg.on_demand());
+            assert_eq!(cfg.whisper_model.as_deref(), Some(Path::new("/models/large.bin")));
+            assert_eq!((cfg.output, cfg.paste_keys), (output, keys));
+        }
     }
 
     #[test]

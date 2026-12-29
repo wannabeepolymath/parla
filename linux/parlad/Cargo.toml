@@ -29,3 +29,4 @@ cpal = { version = "0.18", features = ["pipewire", "pulseaudio"] }
 whisper-rs = { version = "0.16", default-features = false }
 wl-clipboard-rs = "0.9"
 notify-rust = "4.18"
+zbus = "5.18.0"
