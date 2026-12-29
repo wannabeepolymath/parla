@@ -235,15 +235,33 @@ fn pin_properties(selection: &mut Option<String>, existing: &str) -> Option<Stri
         *selection = None;
         return None;
     }
-    // PipeWire accepts either a bare property list or a braced object.
-    let props = existing.trim();
-    let props = props
-        .strip_prefix('{')
-        .and_then(|p| p.strip_suffix('}'))
-        .unwrap_or(props);
+    // Both a bare list and a braced object can end in a # comment.
+    // Put our keys inside the braces, on a fresh line of their own.
+    let mut props = existing.trim();
+    if let Some(body) = props.strip_prefix('{') {
+        // A trailing comment can itself contain a closing brace.
+        if let Some((end, _)) = body.match_indices('}').find(|(i, _)| {
+            body[i + 1..]
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+        }) {
+            props = &body[..end];
+        }
+    }
     Some(format!(
-        "{{ {props} node.dont-reconnect=true node.dont-fallback=true node.dont-move=true }}"
+        "{{ {props}\nnode.dont-reconnect=true node.dont-fallback=true node.dont-move=true }}"
     ))
+}
+
+fn sets_target(props: &str) -> bool {
+    props.lines().any(|line| {
+        let code = line.split('#').next().unwrap_or_default();
+        code.match_indices("target.object").any(|(i, key)| {
+            let before = code[..i].trim_end_matches('"');
+            let after = code[i + key.len()..].trim_start_matches('"').trim_start();
+            (before.is_empty() || before.ends_with([' ', '\t', '{', ','])) && after.starts_with(['=', ':'])
+        })
+    })
 }
 
 // Called on the main thread before Tokio or any audio worker starts. cpal
@@ -251,6 +269,9 @@ fn pin_properties(selection: &mut Option<String>, existing: &str) -> Option<Stri
 pub fn configure_input(selection: &mut Option<String>) {
     let existing = std::env::var("PIPEWIRE_PROPS").unwrap_or_default();
     if let Some(props) = pin_properties(selection, &existing) {
+        if sets_target(&existing) {
+            eprintln!("parlad: PIPEWIRE_PROPS sets a target that overrides input_device");
+        }
         std::env::set_var("PIPEWIRE_PROPS", props);
     }
 }
@@ -514,14 +535,37 @@ mod tests {
             assert_eq!(pin_properties(&mut selection, ""), None);
             assert_eq!(selection, None);
         }
-        for props in ["node.latency=256/48000", "{ node.latency=256/48000 }"] {
+        for props in [
+            "",
+            "node.latency=256/48000",
+            "{ node.latency=256/48000 }",
+            "node.latency=256/48000 # preserve latency",
+            "{\n # audio }\n node.latency=256/48000 # preserve latency\n}",
+            "{ node.latency=256/48000 } # keep the closing }\n\n# end",
+        ] {
             let mut selection = Some("Jabra".into());
             let value = pin_properties(&mut selection, props).unwrap();
             assert_eq!(selection.as_deref(), Some("Jabra"));
-            assert!(value.contains("node.latency=256/48000"));
-            assert!(value.contains("node.dont-reconnect=true node.dont-fallback=true node.dont-move=true"));
-            assert_eq!(value.matches('}').count(), 1);
+            assert_eq!(value.contains("node.latency=256/48000"), !props.is_empty());
+            let active: String = value.lines().map(|line| line.split('#').next().unwrap()).collect();
+            assert!(active.contains("node.dont-reconnect=true node.dont-fallback=true node.dont-move=true"));
+            assert_eq!(active.matches('{').count(), 1);
+            assert_eq!(active.matches('}').count(), 1);
         }
+    }
+
+    #[test]
+    fn only_an_explicit_pipewire_target_overrides_the_selected_input() {
+        let props = "target.object=parla_mic";
+        assert!(sets_target(props));
+        assert!(pin_properties(&mut Some("Jabra".into()), props)
+            .unwrap()
+            .contains(props));
+        assert!(sets_target("{\n target.object = 42\n}"));
+        assert!(sets_target(r#"{"target.object": "headset"}"#));
+        assert!(!sets_target("node.latency=256/48000 # target.object=42"));
+        assert!(!sets_target("my.target.object=42"));
+        assert!(!sets_target("target.objective=42"));
     }
 
     #[test]
