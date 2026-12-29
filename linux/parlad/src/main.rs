@@ -13,7 +13,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex, MutexGuard};
 use tokio::task::JoinError;
 
 /// The two refusals the pipeline can hand back instead of text. Named because
@@ -445,12 +445,40 @@ impl Recorder {
         Some((self.capture.take()?, discarded))
     }
 
+    fn expire(&mut self, now: Instant) -> (bool, Option<audio::Capture>) {
+        if !self.session.watchdog_expired(now) {
+            return (false, None);
+        }
+        self.session.handle(Command::Cancel, now);
+        self.capture.as_ref().unwrap().take_since_mark();
+        (true, self.release())
+    }
+
     fn release(&mut self) -> Option<audio::Capture> {
         if self.on_demand && self.session.state() == session::State::Idle {
             return self.capture.take();
         }
         None
     }
+}
+
+async fn at_key<'a>(
+    sess: &'a Mutex<Recorder>,
+    _cmd: Command,
+    _ready: watch::Receiver<bool>,
+) -> MutexGuard<'a, Recorder> {
+    sess.lock().await
+}
+
+async fn after_probe<'a>(
+    sess: &'a Mutex<Recorder>,
+    r: MutexGuard<'a, Recorder>,
+    _cmd: Command,
+    check: impl Future<Output = ()>,
+) -> Result<MutexGuard<'a, Recorder>, &'static str> {
+    drop(r);
+    check.await;
+    Ok(sess.lock().await)
 }
 
 // Only the watchdog opens an always-on stream. Only a serialised key-down
@@ -543,6 +571,7 @@ async fn main() -> anyhow::Result<()> {
     // Preserve press/release order across a cold open, without locking out
     // the watchdog or queries. A release must never overtake its press.
     let keys = Arc::new(Mutex::new(()));
+    let (initial, ready) = watch::channel(cfg.on_demand());
 
     let app = Arc::new(App {
         cfg,
@@ -575,14 +604,7 @@ async fn main() -> anyhow::Result<()> {
             retry = !retry;
             let mut r = watch.lock().await;
             let lost = r.disconnect();
-            let expired = r.session.watchdog_expired(Instant::now());
-            let released = if expired {
-                r.session.handle(Command::Cancel, Instant::now());
-                r.capture.as_ref().unwrap().take_since_mark();
-                r.release()
-            } else {
-                None
-            };
+            let (expired, released) = r.expire(Instant::now());
             let reopen = retry && lost.is_none() && r.should_open(None);
             let probe = r.capture.as_ref().and_then(audio::Capture::probe);
             drop(r);
@@ -592,6 +614,7 @@ async fn main() -> anyhow::Result<()> {
             close(lost, released).await;
             if reopen {
                 open(&watch, &owner.cfg).await;
+                initial.send_replace(true);
             }
             if expired {
                 eprintln!("parlad: watchdog fired, discarding recording");
@@ -606,6 +629,7 @@ async fn main() -> anyhow::Result<()> {
         let sess = sess.clone();
         let app = app.clone();
         let keys = keys.clone();
+        let ready = ready.clone();
         let jobs = jobs.clone();
         async move {
             // The `error:` prefix is the wire contract parlactl keys off to exit
@@ -617,16 +641,20 @@ async fn main() -> anyhow::Result<()> {
                 return format!("{:?}", sess.lock().await.session.state());
             }
             let _key = keys.lock().await;
-            let mut r = sess.lock().await;
+            let mut r = at_key(&sess, cmd, ready).await;
             let probe = r.capture.as_ref().and_then(audio::Capture::probe);
             if r.should_open(Some(cmd)) {
                 drop(r);
                 open(&sess, &app.cfg).await;
                 r = sess.lock().await;
             } else if let Some(probe) = probe.filter(|_| cmd != Command::Cancel) {
-                drop(r);
-                let _ = tokio::task::spawn_blocking(probe).await;
-                r = sess.lock().await;
+                let check = async {
+                    let _ = tokio::task::spawn_blocking(probe).await;
+                };
+                r = match after_probe(&sess, r, cmd, check).await {
+                    Ok(r) => r,
+                    Err(reply) => return reply.into(),
+                };
             }
             let lost = r.disconnect();
             // The ring operations happen under the same lock that authorised
@@ -686,6 +714,64 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn first_press_waits_for_the_open_and_a_missing_input_still_refuses() {
+        for cmd in [Command::Start, Command::Toggle] {
+            let sess = Mutex::new(Recorder::new(Duration::from_secs(30), false));
+            let (opened, ready) = watch::channel(false);
+            let press = at_key(&sess, cmd, ready.clone());
+            tokio::pin!(press);
+            tokio::select! {
+                biased;
+                _ = &mut press => panic!("start raced microphone startup"),
+                _ = std::future::ready(()) => {}
+            }
+            sess.lock().await.capture = Some(audio::Capture::fake());
+            opened.send_replace(true);
+            assert_eq!(press.await.edge(cmd, Instant::now()), Ok(Edge::Began));
+            let missing = Mutex::new(Recorder::new(Duration::from_secs(30), false));
+            assert!(at_key(&missing, cmd, ready).await.edge(cmd, Instant::now()).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn finishing_after_a_slow_probe_never_restarts_an_expired_take() {
+        for cmd in [Command::Toggle, Command::Stop] {
+            for expires in [false, true] {
+                let now = Instant::now();
+                let sess = Mutex::new(Recorder::new(Duration::from_secs(2), false));
+                let mut r = sess.lock().await;
+                r.capture = Some(audio::Capture::fake());
+                r.edge(Command::Start, now).unwrap();
+                let end = now + Duration::from_secs(if expires { 3 } else { 1 });
+                let check = async { assert_eq!(sess.lock().await.expire(end).0, expires) };
+                let edge = after_probe(&sess, r, cmd, check)
+                    .await
+                    .and_then(|mut r| r.edge(cmd, end));
+                assert_eq!(
+                    edge,
+                    if expires {
+                        Err("recording already ended")
+                    } else {
+                        Ok(Edge::Finished)
+                    }
+                );
+                assert_eq!(sess.lock().await.session.state(), session::State::Idle);
+            }
+        }
+    }
+
+    #[test]
+    fn on_demand_watchdog_releases_only_an_expired_recording() {
+        let now = Instant::now();
+        let mut r = Recorder::new(Duration::from_secs(2), true);
+        r.capture = Some(audio::Capture::fake());
+        r.edge(Command::Start, now).unwrap();
+        assert!(r.expire(now + Duration::from_secs(1)).1.is_none());
+        assert!(r.expire(now + Duration::from_secs(3)).1.is_some());
+        assert!(r.capture.is_none());
+    }
 
     #[test]
     fn missing_microphone_refuses_start_then_retries_and_records() {

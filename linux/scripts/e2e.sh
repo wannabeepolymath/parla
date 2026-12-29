@@ -156,7 +156,7 @@ microphone() {
     until_ready 10 mic_ready
 }
 
-linked() { timeout 2 pw-link -l | grep -F '<- parla_mic:capture_FL' >/dev/null; }
+linked() { timeout 2 pw-link -l | grep -F "<- ${source_name:-parla_mic}:capture_FL" >/dev/null; }
 unlinked() {
     local links
     links=$(timeout 2 pw-link -l) && [[ $links != *'<- parla_mic:capture_FL'* ]]
@@ -320,7 +320,30 @@ mic_replug() {
 on_demand() {
     unlinked && dictate && until_ready 5 unlinked
 }
+# A silent selected source, with the normal speech source available as a
+# fallback. Reuse the same node name after unplugging, before the next poll.
+headset() {
+    pw-loopback "$@" --playback-props='media.class=Audio/Source node.name=headset node.nick=Jabra priority.session=1' \
+        >"$dir/headset.log" 2>&1 & pin_pid=$!
+    until_ready 5 headset_ready
+}
+headset_ready() { timeout 2 pw-link -o | grep -F 'headset:capture_FL' >/dev/null; }
+pinned_replug() {
+    local player
+    marker && expect start recording || return 1
+    stop_jobs "$pin_pid"
+    timeout 10 pw-play --target speech "$dir/a.wav" & player=$!
+    sleep 1.1
+    headset -C speech --capture-props='stream.capture.sink=true' || return 1
+    wait "$player" && until_ready 10 reopened && expect stop ignored && unchanged &&
+        ! grep -q 'parlad: transcribing' "$log" && dictate
+}
 run mic-replug
+headset --capture-props='node.autoconnect=false'
+sed -i '1i input_device = "jabra"' "$XDG_CONFIG_HOME/parla/config.toml"
+source_name=headset run pinned-replug
+stop_jobs "$pin_pid"
+configure "$dir/model.bin"
 sed -i '1i microphone = "on-demand"' "$XDG_CONFIG_HOME/parla/config.toml"
 run on-demand
 exit "$failed"
