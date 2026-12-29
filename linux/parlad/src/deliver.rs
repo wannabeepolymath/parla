@@ -234,15 +234,38 @@ async fn handoff<P>(
 const BUS_LIMIT: Duration = Duration::from_secs(2);
 const UNAVAILABLE: &str = "parlad: notify failed: D-Bus notification unavailable";
 
-async fn replace(old: Option<NotificationHandle>, message: Option<Message>) -> Option<NotificationHandle> {
+async fn replace(
+    old: Option<NotificationHandle>,
+    message: Option<Message>,
+    outcome: bool,
+) -> Option<NotificationHandle> {
     if let Some((summary, body, expiry)) = message {
         let mut note = notify_rust::Notification::new();
         note.appname("Parla").summary(summary).body(&body).timeout(expiry);
-        note.id(old.as_ref().map_or(0, NotificationHandle::id));
-        if let Ok(Ok(handle)) = timeout(BUS_LIMIT, note.show_async()).await {
-            return Some(handle);
+        let original = old.as_ref().map_or(0, NotificationHandle::id);
+        let mut target = original;
+        loop {
+            note.id(target);
+            match timeout(BUS_LIMIT, note.show_async()).await {
+                Ok(Ok(handle)) => {
+                    if target != original && handle.id() != original {
+                        break; // The fresh outcome is visible. Now close the old notice.
+                    }
+                    return Some(handle);
+                }
+                // A late reply can mean the only copy of the dictation is
+                // already on screen. Neither close it nor send it again.
+                Err(_) => {
+                    eprintln!("{UNAVAILABLE}");
+                    return old;
+                }
+                Ok(Err(_)) if outcome && target != 0 => target = 0,
+                Ok(Err(_)) => {
+                    eprintln!("{UNAVAILABLE}");
+                    break;
+                }
+            }
         }
-        eprintln!("{UNAVAILABLE}");
     }
     if let Some(handle) = old {
         if timeout(BUS_LIMIT, handle.close_async()).await.is_err() {
@@ -258,7 +281,7 @@ pub fn notify(message: Message, pending: Option<OutcomeNotice>) {
     if let Some(tx) = pending {
         let _ = tx.send(message);
     } else {
-        tokio::spawn(replace(None, Some(message)));
+        tokio::spawn(replace(None, Some(message), true));
     }
 }
 
@@ -272,18 +295,25 @@ pub struct RecordingNotice {
 
 impl RecordingNotice {
     pub fn begin(&mut self, expiry: Duration) {
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         self.active = Some(tx);
         let previous = self.previous.take();
         self.previous = Some(tokio::spawn(async move {
             if let Some(task) = previous {
                 let _ = task.await;
             }
-            let handle = replace(None, Some(("Parla", "Recording".into(), expiry.into()))).await;
-            let (message, result) = rx.await.map(|(m, r)| (Some(m), r)).unwrap_or_default();
-            let handle = replace(handle, message).await;
+            // The take may have ended while the previous call was in flight.
+            let (handle, end) = match rx.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    let notice = ("Parla", "Recording".into(), expiry.into());
+                    (replace(None, Some(notice), false).await, rx.await.ok())
+                }
+                ready => (None, ready.ok()),
+            };
+            let (message, result) = end.map(|(m, r)| (Some(m), r)).unwrap_or_default();
+            let handle = replace(handle, message, result.is_none()).await;
             if let Some(result) = result {
-                tokio::spawn(async move { replace(handle, result.await.ok()).await });
+                tokio::spawn(async move { replace(handle, result.await.ok(), true).await });
             }
         }));
     }
@@ -291,7 +321,7 @@ impl RecordingNotice {
     pub fn processing(&mut self) -> Option<OutcomeNotice> {
         let active = self.active.take()?;
         let (tx, rx) = oneshot::channel();
-        let message = ("Parla", "Processing".into(), Timeout::Never);
+        let message = ("Parla", "Processing".into(), Timeout::Milliseconds(30_000));
         active.send((message, Some(rx))).ok()?;
         Some(tx)
     }
@@ -322,7 +352,7 @@ mod tests {
         notice.active = Some(tx);
         let job = notice.processing().unwrap();
         let (message, outcome) = rx.try_recv().unwrap();
-        assert_eq!(message, ("Parla", "Processing".into(), Timeout::Never));
+        assert_eq!(message, ("Parla", "Processing".into(), Timeout::Milliseconds(30_000)));
         notify(("Parla", "Nothing heard".into(), crate::TOAST), Some(job));
         assert_eq!(outcome.unwrap().try_recv().unwrap().1, "Nothing heard");
         let (tx, mut rx) = oneshot::channel();
