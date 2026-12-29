@@ -76,6 +76,14 @@ final class ProjectWordsTests: XCTestCase {
         XCTAssertEqual(ProjectWords.names(in: files.reversed()), names)
     }
 
+    func testNamesUsedMoreOftenComeFirst() {
+        let names = ProjectWords.names(in: [
+            ("main.swift", "class AlphaStore {}\nclass ZetaQueue {}"),
+            ("other.swift", "let queue = ZetaQueue()\nfunc drain(_ queue: ZetaQueue) {}")
+        ])
+        XCTAssertEqual(names, ["ZetaQueue", "AlphaStore"])
+    }
+
     func testAppendingRespectsExistingProfileSpellings() {
         var profile = DictationProfile()
         profile.dictionary = [" hubmodel ", "Parla"]

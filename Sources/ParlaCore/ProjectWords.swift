@@ -51,31 +51,35 @@ public enum ProjectWords {
         })
     }
 
+    private static let identifier = try! NSRegularExpression(pattern: #"[\p{L}_][\p{L}\p{N}_]*"#)
+
     static func names(in files: some Sequence<(String, String)>) -> [String] {
-        var counts: [String: Int] = [:]
-        func count(_ name: String) {
+        var candidates: Set<String> = []
+        var uses: [String: Int] = [:]
+        func admit(_ name: String) {
             guard (4...40).contains(name.count), !name.hasPrefix("_"),
                   name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
                   name.contains(where: \.isLetter), name.utf8.count <= VocabularyHints.maxHintBytes else { return }
             let mixedCase = name.contains(where: \.isLowercase) && name.dropFirst().contains(where: \.isUppercase)
-            if mixedCase || name.contains("_") || name.contains(where: \.isNumber) {
-                counts[name, default: 0] += 1
-            }
+            if mixedCase || name.contains("_") || name.contains(where: \.isNumber) { candidates.insert(name) }
         }
         for (fileName, text) in files {
             let file = fileName as NSString
             guard let pattern = declarations[file.pathExtension.lowercased()] else { continue }
-            count(file.deletingPathExtension)
+            admit(file.deletingPathExtension)
+            uses[file.deletingPathExtension, default: 0] += 1
             autoreleasepool {
                 let source = text as NSString
-                for match in pattern.matches(in: text, range: NSRange(location: 0, length: source.length)) {
-                    count(source.substring(with: match.range(at: 1)))
-                }
+                let whole = NSRange(location: 0, length: source.length)
+                for match in pattern.matches(in: text, range: whole) { admit(source.substring(with: match.range(at: 1))) }
+                // ponytail: counts every identifier-shaped word, comments and strings included. Enough to rank by how much a name is used.
+                for match in identifier.matches(in: text, range: whole) { uses[source.substring(with: match.range), default: 0] += 1 }
             }
         }
-        let ranked = counts.sorted { a, b in
-            a.value == b.value ? a.key < b.key : a.value > b.value
+        let ranked = candidates.sorted { a, b in
+            let (x, y) = (uses[a] ?? 0, uses[b] ?? 0)
+            return x == y ? a < b : x > y
         }
-        return ranked.prefix(40).map(\.key)
+        return Array(ranked.prefix(40))
     }
 }

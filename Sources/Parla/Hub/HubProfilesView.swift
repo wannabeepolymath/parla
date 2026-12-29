@@ -320,7 +320,7 @@ private struct ProfileEditor: View {
                             }
                         }
                     }
-                    HubSection("Extra dictionary words", footer: projectMessage ?? "Enter one word per line for this profile.",
+                    HubSection("Extra dictionary words", footer: projectMessage ?? "One per line. Added to your main dictionary in this app.",
                                accessory: {
                         Button("Add from a project folder…", action: chooseProject)
                             .buttonStyle(HubButtonStyle()).disabled(projectScan != nil)
