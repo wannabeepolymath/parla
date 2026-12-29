@@ -40,6 +40,7 @@ impl std::fmt::Display for WlCopyFailed {
 pub enum Delivery {
     Typed,
     Pasted,
+    PasteSkipped,
     PasteFallback(&'static str),
     Copied(Option<&'static str>),
     Failed(anyhow::Error, Option<&'static str>),
@@ -89,7 +90,7 @@ pub async fn send(cfg: &Config, text: &str, keyboard: &tokio::sync::Mutex<Option
             .as_deref_mut()
             .and_then(Keyboard::active)
             .map(|k| k.paste(cfg.paste_keys));
-        let result = paste_with(text, paste, publish).await;
+        let result = paste_with(text, paste, publish, read_selection).await;
         if let (Some(mut slot), Delivery::PasteFallback(_)) = (slot, &result) {
             *slot = None;
         }
@@ -103,6 +104,7 @@ async fn paste_with(
     text: &str,
     paste: Option<impl Future<Output = anyhow::Result<()>>>,
     copy: impl AsyncFnOnce(&str) -> anyhow::Result<Publisher>,
+    mut read: impl AsyncFnMut(usize) -> Option<Vec<u8>>,
 ) -> Delivery {
     let line;
     let contents = if paste.is_some() {
@@ -120,11 +122,37 @@ async fn paste_with(
     };
     if publisher == Publisher::WlCopy {
         tokio::time::sleep(WL_COPY_REFOCUS).await;
+    } else {
+        // The native handoff can complete before serve() flushes the selection.
+        // Read one extra byte so a matching prefix never counts as a match.
+        let ready = async {
+            while read(contents.len() + 1).await.as_deref() != Some(contents.as_bytes()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        if timeout(Duration::from_secs(1), ready).await.is_err() {
+            return Delivery::PasteSkipped;
+        }
     }
     match paste.await {
         Ok(()) => Delivery::Pasted,
         Err(_) => Delivery::PasteFallback("paste failed, check before pasting"),
     }
+}
+
+async fn read_selection(limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
+
+    tokio::task::spawn_blocking(move || {
+        let (pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
+        let mut bytes = Vec::new();
+        pipe.take(limit as u64).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn send_with(
@@ -558,12 +586,55 @@ mod tests {
         .await;
         assert!(matches!(r, Delivery::Copied(None)));
         let missing = None::<std::future::Ready<anyhow::Result<()>>>;
-        let r = paste_with(WORDS, missing, async |text| {
-            copied(text).await?;
-            Ok(Publisher::WlCopy)
-        })
+        let r = paste_with(
+            WORDS,
+            missing,
+            async |text| {
+                copied(text).await?;
+                Ok(Publisher::WlCopy)
+            },
+            async |_| panic!("read without permission"),
+        )
         .await;
         assert!(matches!(r, Delivery::PasteFallback("run parlactl allow-paste")));
+    }
+
+    #[tokio::test]
+    async fn paste_checks_only_the_native_selection_before_sending_keys() {
+        for (publisher, matches) in [
+            (Publisher::Native, false),
+            (Publisher::Native, true),
+            (Publisher::WlCopy, true),
+        ] {
+            let native = publisher == Publisher::Native;
+            let mut sent = false;
+            let mut reads = 0;
+            let result = paste_with(
+                WORDS,
+                Some(async {
+                    sent = true;
+                    Ok(())
+                }),
+                async move |_| Ok(publisher),
+                async |limit| {
+                    assert!(native);
+                    reads += 1;
+                    let mut bytes = single_line(WORDS).into_bytes();
+                    assert_eq!(limit, bytes.len() + 1);
+                    if !matches || reads == 1 {
+                        bytes.push(b'!');
+                    }
+                    Some(bytes)
+                },
+            )
+            .await;
+            assert_eq!(sent, matches);
+            assert_eq!(reads >= 2, native);
+            assert!(matches!(
+                (matches, result),
+                (true, Delivery::Pasted) | (false, Delivery::PasteSkipped)
+            ));
+        }
     }
 
     #[tokio::test]
@@ -579,12 +650,17 @@ mod tests {
                 anyhow::ensure!(chord_ok);
                 Ok(())
             };
-            let result = paste_with(WORDS, Some(keys), async |text| {
-                assert_eq!(text, "Café at six? See you there. 😊");
-                anyhow::ensure!(copy_ok);
-                published.set(true);
-                Ok(Publisher::Native)
-            })
+            let result = paste_with(
+                WORDS,
+                Some(keys),
+                async |text| {
+                    assert_eq!(text, "Café at six? See you there. 😊");
+                    anyhow::ensure!(copy_ok);
+                    published.set(true);
+                    Ok(Publisher::Native)
+                },
+                async |_| Some(single_line(WORDS).into_bytes()),
+            )
             .await;
             assert_eq!(attempted.get(), u8::from(copy_ok));
             assert!(matches!(

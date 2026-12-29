@@ -292,6 +292,7 @@ fn delivered(
     let action = match result {
         Typed => "Typed".to_string(),
         Pasted => "Pasted".to_string(),
+        PasteSkipped => "Copied (not pasted — clipboard unconfirmed)".to_string(),
         PasteFallback(reason) => format!("Copied to clipboard ({reason})"),
         Copied(why) => format!("Copied{}", fallback(why)),
         Failed(e, why) => {

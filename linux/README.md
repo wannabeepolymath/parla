@@ -189,6 +189,8 @@ through the portal. The desktop may ask again at login if you revoked
 permission. While waiting for access or after a refusal, Parla copies the
 original text for you to paste. Run `parlactl allow-paste` to try again.
 If the shortcut fails, check the field before pasting manually.
+Copying something else after Parla checks the clipboard or during GNOME's
+250 ms focus delay can paste that new content instead.
 
 Typing is opt-in because text can arrive late, incomplete or with repeated
 characters even when `wtype` reports success. In a headless sway VM, the
