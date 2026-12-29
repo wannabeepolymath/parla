@@ -91,10 +91,26 @@ display_ready() {
 
 dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" >"$dir/bus.log" 2>&1 &
 until_ready 10 test -S "$dir/bus"
-echo 'xwayland disable' > "$dir/sway.conf"
-WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
-    sway -c "$dir/sway.conf" >"$dir/sway.log" 2>&1 &
+case ${PARLA_COMPOSITOR:-sway} in
+    sway)
+        echo 'xwayland disable' > "$dir/sway.conf"
+        WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+            sway -c "$dir/sway.conf" >"$dir/sway.log" 2>&1 &
+        ;;
+    kwin)
+        KWIN_COMPOSE=Q LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software \
+            kwin_wayland --virtual --no-lockscreen --no-kactivities >"$dir/kwin.log" 2>&1 &
+        ;;
+    mutter)
+        mutter --headless --wayland --no-x11 --virtual-monitor 1280x720 >"$dir/mutter.log" 2>&1 &
+        ;;
+    *) echo "PARLA_COMPOSITOR must be sway, kwin or mutter" >&2; exit 2 ;;
+esac
 until_ready 10 display_ready
+# KWin can create the socket and then crash during renderer setup.
+if [[ ${PARLA_COMPOSITOR:-sway} != sway ]]; then
+    timeout 10 wayland-info >"$dir/wayland.log"
+fi
 
 sink_ready() { timeout 2 pw-link -o | grep -F 'speech:monitor_FL' >/dev/null; }
 mic_ready() {
