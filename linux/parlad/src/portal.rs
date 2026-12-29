@@ -15,8 +15,8 @@ use zbus::proxy::SignalStream;
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, Proxy};
 
-const DESKTOP: &str = "org.freedesktop.portal.Desktop";
-const ROOT: &str = "/org/freedesktop/portal/desktop";
+pub const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+pub const ROOT: &str = "/org/freedesktop/portal/desktop";
 const KDE5: &str = "kde5-no-token";
 
 pub struct Keyboard {
@@ -79,7 +79,7 @@ async fn chord<F: std::future::Future<Output = Result<()>>>(
 
 // Subscribe before making the call. A fast backend can send Response before
 // the method reply. Each grant has its own connection and one call per method.
-async fn request(
+pub async fn request(
     remote: &Proxy<'_>,
     method: &str,
     args: impl Serialize + DynamicType,
@@ -99,18 +99,29 @@ async fn request(
     Ok(fields)
 }
 
-async fn start(token: Option<&str>) -> Result<(Keyboard, Option<String>)> {
-    let bus = Connection::session().await?;
-    let remote = Proxy::new(&bus, DESKTOP, ROOT, "org.freedesktop.portal.RemoteDesktop").await?;
+pub async fn create_session(remote: &Proxy<'_>) -> Result<(OwnedObjectPath, SignalStream<'static>)> {
     let create = HashMap::from([
         ("handle_token", Value::from("CreateSession")),
         ("session_handle_token", Value::from("parla")),
     ]);
-    let created = request(&remote, "CreateSession", (create,)).await?;
+    let created = request(remote, "CreateSession", (create,)).await?;
     let handle = <&str>::try_from(created.get("session_handle").context("no portal session")?)?;
     let session = OwnedObjectPath::try_from(handle.to_owned())?;
-    let proxy = Proxy::new(&bus, DESKTOP, session.clone(), "org.freedesktop.portal.Session").await?;
+    let proxy = Proxy::new(
+        remote.connection(),
+        DESKTOP,
+        session.clone(),
+        "org.freedesktop.portal.Session",
+    )
+    .await?;
     let closed = proxy.receive_signal("Closed").await?;
+    Ok((session, closed))
+}
+
+async fn start(token: Option<&str>) -> Result<(Keyboard, Option<String>)> {
+    let bus = Connection::session().await?;
+    let remote = Proxy::new(&bus, DESKTOP, ROOT, "org.freedesktop.portal.RemoteDesktop").await?;
+    let (session, closed) = create_session(&remote).await?;
     let mut options = HashMap::from([
         ("handle_token", Value::from("SelectDevices")),
         ("types", Value::from(1u32)),
@@ -139,14 +150,18 @@ fn keyboard_token(mut granted: HashMap<String, OwnedValue>) -> Result<Option<Str
     Ok(granted.remove("restore_token").map(String::try_from).transpose()?)
 }
 
-pub async fn grant(restore: bool) -> Result<Option<Keyboard>> {
+pub fn state_dir() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
         .context("missing state directory")?;
+    Ok(base.join("parla"))
+}
+
+pub async fn grant(restore: bool) -> Result<Option<Keyboard>> {
     let kde5 = std::env::var("KDE_SESSION_VERSION").as_deref() == Ok("5");
-    grant_at(&base.join("parla/paste-token"), restore, kde5, start).await
+    grant_at(&state_dir()?.join("paste-token"), restore, kde5, start).await
 }
 
 async fn grant_at<T>(
@@ -188,7 +203,7 @@ async fn grant_at<T>(
     Ok(Some(keyboard))
 }
 
-fn save(path: &Path, token: &str) -> std::io::Result<()> {
+pub fn save(path: &Path, token: &str) -> std::io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

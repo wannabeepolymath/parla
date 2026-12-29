@@ -16,6 +16,7 @@ recommends = "wtype, wl-clipboard"
 assets = [
     ["target/release/parlad", "usr/bin/parlad", "755"],
     ["target/release/parlactl", "usr/bin/parlactl", "755"],
+    ["../dist/io.github.wannabeepolymath.parla.desktop", "usr/share/applications/", "644"],
     ["../dist/parlad.service", "usr/lib/systemd/user/parlad.service", "644"],
 ]
 

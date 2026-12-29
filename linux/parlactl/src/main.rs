@@ -96,6 +96,9 @@ const NO_RELEASE_BINDING: &str = "\
 ";
 
 const TOGGLE: &str = "\
+# For hold-to-talk on GNOME 48+ or Plasma 6.1+, start parlad and run parlactl bind-key.
+# Hold the key it prints while speaking. Change the key in your desktop shortcut settings.
+# For toggle mode, use the instructions below.
 # Toggle recording with Super+Shift+T. Press once to start and again to stop.
 # Holding the keys does not control recording. Paste after Parla copies your text.
 # For automatic paste, set output = \"paste\" in ~/.config/parla/config.toml,
@@ -175,7 +178,7 @@ fn setup_snippet_from(xdg_current_desktop: Option<&OsStr>) -> String {
 }
 
 fn reply_timeout(cmd: &str) -> Duration {
-    if cmd == "allow-paste" {
+    if matches!(cmd, "allow-paste" | "bind-key") {
         Duration::from_secs(125) // Two minutes for the desktop dialog.
     } else {
         IO_TIMEOUT
@@ -306,6 +309,7 @@ mod tests {
             ("KDE", "kglobalaccel", "gsettings"),
         ] {
             let text = snippet(desktop);
+            assert!(text.contains("parlactl bind-key"));
             assert!(text.contains(expected) && text.contains("parlactl toggle"), "{text}");
             assert!(!text.contains(other) && !text.contains("Control_R"), "{text}");
             assert!(text.contains("parlactl allow-paste") && text.contains("ctrl+shift+v"));

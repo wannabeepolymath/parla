@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Parla
+Comment=Change the hold-to-talk key
+Exec=gnome-control-center applications io.github.wannabeepolymath.parla.desktop
+Icon=microphone
+Categories=Utility;
+OnlyShowIn=GNOME;
