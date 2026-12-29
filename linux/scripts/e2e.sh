@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ubuntu, as a normal user. Needs bash, python3, dbus-daemon, sway,
-# wl-clipboard, pipewire-bin, pipewire-pulse and wireplumber.
+# wl-clipboard, pipewire-bin, pipewire-pulse, wireplumber, python3-dbus and python3-gi.
 # Use whisper.cpp's samples/jfk.wav and an English whisper.cpp model.
 set -euo pipefail
 if (( $# != 4 )); then
@@ -415,5 +415,154 @@ if [[ ${PARLA_COMPOSITOR:-sway} == mutter ]]; then
     configure "$dir/model.bin"
     sed -i 's/output = "clipboard"/output = "paste"/' "$XDG_CONFIG_HOME/parla/config.toml"
     run paste
+fi
+# Drive the real daemon and virtual mic from a private shortcut portal.
+if [[ ${PARLA_COMPOSITOR:-sway} == sway ]]; then
+    name=shortcuts began=$(ms) verdict=PASS
+    configure "$dir/model.bin"
+    timeout -k 5 90 dbus-run-session -- python3 - "$daemon" "$ctl" 2>"$log" <<'PY' || verdict=FAIL
+import dbus.service, pathlib, subprocess, sys, threading, time, unittest
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+daemon, client = sys.argv[1:]
+root = '/org/freedesktop/portal/desktop'
+interface = 'org.freedesktop.portal.GlobalShortcuts'
+key = 'hold-to-talk'
+marker = pathlib.Path.home() / 'state/parla' / key
+DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+
+def emit(path, iface, member, signature, *args):
+    signal = dbus.lowlevel.SignalMessage(path, iface, member)
+    signal.append(*args, signature=signature)
+    bus.send_message(signal)
+
+def shortcuts(trigger):
+    return dbus.Array([] if trigger is None else [(key, {'trigger_description': trigger})], signature='(sa{sv})')
+
+def respond(sender, options, **fields):
+    path = f"{root}/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
+    emit(path, 'org.freedesktop.portal.Request', 'Response', 'ua{sv}', 0, fields)
+    return path
+
+class Portal(dbus.service.Object):
+    @dbus.service.method('org.freedesktop.host.portal.Registry', 'sa{sv}', '')
+    def Register(self, app, options):
+        pass
+
+    @dbus.service.method(interface, 'a{sv}', 'o', sender_keyword='sender')
+    def CreateSession(self, options, sender):
+        self.session = f"{root}/session/{sender[1:].replace('.', '_')}/{options['session_handle_token']}"
+        return respond(sender, options, session_handle=self.session)
+
+    @dbus.service.method(interface, 'oa{sv}', 'o', sender_keyword='sender')
+    def ListShortcuts(self, session, options, sender):
+        self.calls.append('list')
+        return respond(sender, options, shortcuts=shortcuts(self.saved))
+
+    @dbus.service.method(interface, 'oa(sa{sv})sa{sv}', 'o', sender_keyword='sender')
+    def BindShortcuts(self, session, bindings, parent, options, sender):
+        self.calls.append('bind')
+        return respond(sender, options, shortcuts=shortcuts('F9'))
+
+portal = Portal(dbus.service.BusName('org.freedesktop.portal.Desktop', bus), root)
+threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+
+def change(trigger, session=None):
+    emit(root, interface, 'ShortcutsChanged', 'oa(sa{sv})', session or portal.session, shortcuts(trigger))
+
+def edge(member):
+    emit(root, interface, member, 'osta{sv}', portal.session, key, time.monotonic_ns() // 1000, {})
+
+def ctl(command):
+    result = subprocess.run([client, command], text=True, capture_output=True, timeout=5)
+    return (result.stderr if result.returncode else result.stdout).strip()
+
+class Shortcuts(unittest.TestCase):
+    def wait_for(self, read, expected):
+        deadline = time.monotonic() + 5
+        while (actual := read()) != expected:
+            if time.monotonic() >= deadline:
+                self.fail(f'expected {expected!r}, got {actual!r}')
+            time.sleep(.05)
+
+    def boot(self, saved=None):
+        portal.saved, portal.calls = saved, []
+        self.proc = subprocess.Popen([daemon])
+        self.wait_for(lambda: ctl('status'), 'Idle')
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=5)
+
+    def setUp(self):
+        marker.unlink(missing_ok=True)
+        self.addCleanup(self.stop)
+        self.boot()
+        self.assertEqual(ctl('bind-key'), 'Hold F9 to dictate')
+        self.assertEqual(portal.calls.count('bind'), 1)
+        self.assertTrue(marker.is_file())
+
+    def hold(self):
+        edge('Activated')
+        self.wait_for(lambda: ctl('status'), 'Recording')
+
+    def speak(self):
+        subprocess.run(['pw-play', '--target', 'speech', pathlib.Path.home() / 'a.wav'], check=True, timeout=10)
+        self.assertEqual(ctl('status'), 'Recording')
+
+    def test_unchanged_and_foreign(self):
+        self.hold()
+        change('F9')
+        change('F10', root + '/session/other')
+        self.speak()
+        self.assertEqual(ctl('bind-key'), 'Hold F9 to dictate')
+        edge('Deactivated')
+        self.wait_for(lambda: ctl('status'), 'Idle')
+
+    def test_changed_while_held(self):
+        self.hold()
+        self.speak()
+        change('F11')
+        self.wait_for(lambda: ctl('status'), 'Idle')
+        self.assertEqual(ctl('cancel'), 'ignored')  # No pending transcription.
+        self.wait_for(lambda: ctl('bind-key'), 'Hold F11 to dictate')
+
+    def test_gnome_edit(self):
+        session = portal.session
+        change(None, session)
+        change('Press F10', session)
+        self.wait_for(lambda: ctl('bind-key'), 'Hold F10 to dictate')
+        self.assertEqual(portal.session, session)
+        self.assertTrue(marker.is_file())
+        self.hold()
+
+    def test_cleared_while_held(self):
+        self.hold()
+        change('')
+        self.wait_for(lambda: ctl('status'), 'Idle')
+        self.wait_for(marker.exists, False)
+
+    def test_cli_take(self):
+        self.hold()
+        self.assertEqual(ctl('cancel'), 'cancelled')
+        self.assertEqual(ctl('start'), 'recording')
+        change('F11')
+        self.speak()
+
+    def test_restore(self):
+        for saved, calls in [('F10', ['list']), (None, ['list', 'bind'])]:
+            with self.subTest(saved=saved):
+                self.stop()
+                self.boot(saved)
+                self.wait_for(lambda: bool(portal.calls) and marker.is_file(), True)
+                self.assertEqual(portal.calls, calls)
+                self.hold()
+                self.wait_for(lambda: ctl('bind-key'), f'Hold {saved or "F9"} to dictate')
+
+unittest.main(argv=['shortcuts'], verbosity=2)
+PY
+    report "$verdict"
 fi
 exit "$failed"
