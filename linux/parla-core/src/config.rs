@@ -50,7 +50,7 @@ impl Default for Cleanup {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", expecting = "output must be clipboard, type or paste")]
+#[serde(rename_all = "lowercase", from = "String")]
 pub enum Output {
     Clipboard,
     Type,
@@ -58,12 +58,39 @@ pub enum Output {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(expecting = "paste_keys must be ctrl+v or ctrl+shift+v")]
+#[serde(from = "String")]
 pub enum PasteKeys {
     #[serde(rename = "ctrl+v")]
     CtrlV,
     #[serde(rename = "ctrl+shift+v")]
     CtrlShiftV,
+}
+
+impl From<String> for Output {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "clipboard" => Self::Clipboard,
+            "type" => Self::Type,
+            "paste" => Self::Paste,
+            _ => {
+                eprintln!("parla-core: unknown output, using clipboard");
+                Self::Clipboard
+            }
+        }
+    }
+}
+
+impl From<String> for PasteKeys {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "ctrl+v" => Self::CtrlV,
+            "ctrl+shift+v" => Self::CtrlShiftV,
+            _ => {
+                eprintln!("parla-core: unknown paste_keys, using ctrl+v");
+                Self::CtrlV
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,17 +158,7 @@ impl Config {
                 let line = e
                     .span()
                     .map_or(1, |s| 1 + text.bytes().take(s.start).filter(|b| *b == b'\n').count());
-                let hint = if e.message().contains("ctrl+shift+v") {
-                    " (paste_keys must be ctrl+v or ctrl+shift+v)"
-                } else if e.message().contains("clipboard") {
-                    " (output must be clipboard, type or paste)"
-                } else {
-                    ""
-                };
-                eprintln!(
-                    "parla-core: ignoring {}: invalid config at line {line}{hint}",
-                    path.display()
-                );
+                eprintln!("parla-core: ignoring {}: invalid config at line {line}", path.display());
                 Self::default()
             }
         }
@@ -224,11 +241,27 @@ mod tests {
             let c: Config = toml::from_str(&format!("output = 'paste'\npaste_keys = '{keys}'")).unwrap();
             assert_eq!(c.paste_keys, expected);
         }
-        for (source, hint) in [
-            ("paste_keys = 'ctrl+x'", "ctrl+shift+v"),
-            ("output = 'auto'", "clipboard"),
+    }
+
+    #[test]
+    fn unknown_output_settings_keep_the_microphone_and_model() {
+        for (settings, output, keys) in [
+            (
+                "output = 'typo'\npaste_keys = 'ctrl+shift+v'",
+                Output::Clipboard,
+                PasteKeys::CtrlShiftV,
+            ),
+            (
+                "output = 'paste'\npaste_keys = 'ctrl+x'",
+                Output::Paste,
+                PasteKeys::CtrlV,
+            ),
         ] {
-            assert!(toml::from_str::<Config>(source).unwrap_err().message().contains(hint));
+            let source = format!("microphone = 'on-demand'\nwhisper_model = '/models/large.bin'\n{settings}");
+            let cfg: Config = toml::from_str(&source).unwrap();
+            assert!(cfg.on_demand());
+            assert_eq!(cfg.whisper_model.as_deref(), Some(Path::new("/models/large.bin")));
+            assert_eq!((cfg.output, cfg.paste_keys), (output, keys));
         }
     }
 
