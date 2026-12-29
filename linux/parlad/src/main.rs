@@ -464,21 +464,31 @@ impl Recorder {
 
 async fn at_key<'a>(
     sess: &'a Mutex<Recorder>,
-    _cmd: Command,
-    _ready: watch::Receiver<bool>,
+    cmd: Command,
+    mut ready: watch::Receiver<bool>,
 ) -> MutexGuard<'a, Recorder> {
+    // Give the first open time to complete, inside parlactl's five-second deadline.
+    if matches!(cmd, Command::Start | Command::Toggle) {
+        let _ = tokio::time::timeout(Duration::from_secs(3), ready.wait_for(|opened| *opened)).await;
+    }
     sess.lock().await
 }
 
 async fn after_probe<'a>(
     sess: &'a Mutex<Recorder>,
     r: MutexGuard<'a, Recorder>,
-    _cmd: Command,
+    cmd: Command,
     check: impl Future<Output = ()>,
 ) -> Result<MutexGuard<'a, Recorder>, &'static str> {
+    // The key lock excludes a second press, but the watchdog can still end this take.
+    let finishing = matches!(cmd, Command::Stop | Command::Toggle) && r.session.state() == session::State::Recording;
     drop(r);
     check.await;
-    Ok(sess.lock().await)
+    let r = sess.lock().await;
+    if finishing && r.session.state() == session::State::Idle {
+        return Err("recording already ended");
+    }
+    Ok(r)
 }
 
 // Only the watchdog opens an always-on stream. Only a serialised key-down
