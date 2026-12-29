@@ -49,6 +49,23 @@ impl Default for Cleanup {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", expecting = "output must be clipboard, type or paste")]
+pub enum Output {
+    Clipboard,
+    Type,
+    Paste,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(expecting = "paste_keys must be ctrl+v or ctrl+shift+v")]
+pub enum PasteKeys {
+    #[serde(rename = "ctrl+v")]
+    CtrlV,
+    #[serde(rename = "ctrl+shift+v")]
+    CtrlShiftV,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -70,8 +87,8 @@ pub struct Config {
     /// spoken language (one extra encoder pass). A whisper code ("hi") =>
     /// pinned; a code the model lacks falls back to "en" with a stderr line.
     pub language: Option<String>,
-    /// "clipboard" (default) or "type" with clipboard fallback.
-    pub output: String,
+    pub output: Output,
+    pub paste_keys: PasteKeys,
 }
 
 impl Default for Config {
@@ -87,7 +104,8 @@ impl Default for Config {
             whisper_model: None,
             watchdog_secs: 30,
             language: None,
-            output: "clipboard".into(),
+            output: Output::Clipboard,
+            paste_keys: PasteKeys::CtrlV,
         }
     }
 }
@@ -113,7 +131,17 @@ impl Config {
                 let line = e
                     .span()
                     .map_or(1, |s| 1 + text.bytes().take(s.start).filter(|b| *b == b'\n').count());
-                eprintln!("parla-core: ignoring {}: invalid config at line {line}", path.display());
+                let hint = if e.message().contains("ctrl+shift+v") {
+                    " (paste_keys must be ctrl+v or ctrl+shift+v)"
+                } else if e.message().contains("clipboard") {
+                    " (output must be clipboard, type or paste)"
+                } else {
+                    ""
+                };
+                eprintln!(
+                    "parla-core: ignoring {}: invalid config at line {line}{hint}",
+                    path.display()
+                );
                 Self::default()
             }
         }
@@ -183,9 +211,25 @@ mod tests {
     #[test]
     fn output_defaults_to_clipboard_and_accepts_typing() {
         let c: Config = toml::from_str("").unwrap();
-        assert_eq!(c.output, "clipboard");
+        assert_eq!(c.output, Output::Clipboard);
         let c: Config = toml::from_str(r#"output = "type""#).unwrap();
-        assert_eq!(c.output, "type");
+        assert_eq!(c.output, Output::Type);
+    }
+
+    #[test]
+    fn paste_accepts_only_the_two_shortcuts() {
+        let c: Config = toml::from_str("output = 'paste'").unwrap();
+        assert_eq!((c.output, c.paste_keys), (Output::Paste, PasteKeys::CtrlV));
+        for (keys, expected) in [("ctrl+v", PasteKeys::CtrlV), ("ctrl+shift+v", PasteKeys::CtrlShiftV)] {
+            let c: Config = toml::from_str(&format!("output = 'paste'\npaste_keys = '{keys}'")).unwrap();
+            assert_eq!(c.paste_keys, expected);
+        }
+        for (source, hint) in [
+            ("paste_keys = 'ctrl+x'", "ctrl+shift+v"),
+            ("output = 'auto'", "clipboard"),
+        ] {
+            assert!(toml::from_str::<Config>(source).unwrap_err().message().contains(hint));
+        }
     }
 
     #[test]

@@ -98,7 +98,9 @@ const NO_RELEASE_BINDING: &str = "\
 const TOGGLE: &str = "\
 # Toggle recording with Super+Shift+T. Press once to start and again to stop.
 # Holding the keys does not control recording. Paste after Parla copies your text.
-# Typing into the focused window is unavailable on this desktop.
+# For automatic paste, set output = \"paste\" in ~/.config/parla/config.toml,
+# restart parlad and run parlactl allow-paste to grant keyboard access.
+# For terminals, also set paste_keys = \"ctrl+shift+v\".
 # Choose an unused shortcut and make sure parlactl is on your desktop's PATH.
 ";
 
@@ -172,6 +174,14 @@ fn setup_snippet_from(xdg_current_desktop: Option<&OsStr>) -> String {
     format!("{HEADER}{body}")
 }
 
+fn reply_timeout(cmd: &str) -> Duration {
+    if cmd == "allow-paste" {
+        Duration::from_secs(125) // Two minutes for the desktop dialog.
+    } else {
+        IO_TIMEOUT
+    }
+}
+
 /// One command, one reply, every step bounded in time.
 ///
 /// Blocking std sockets on purpose: no async runtime to start up.
@@ -183,7 +193,7 @@ fn ask(path: &Path, cmd: &str) -> std::io::Result<String> {
         ));
     }
     let mut stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_read_timeout(Some(reply_timeout(cmd)))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     stream.write_all(cmd.as_bytes())?;
     stream.write_all(b"\n")?;
@@ -229,7 +239,8 @@ fn main() {
             // SO_RCVTIMEO/SO_SNDTIMEO surface as WouldBlock on Linux and
             // TimedOut on some other unices; both mean the same thing here.
             ErrorKind::WouldBlock | ErrorKind::TimedOut => format!(
-                "parlad accepted the connection but went quiet for {IO_TIMEOUT:?} — wedged? ({})",
+                "parlad accepted the connection but went quiet for {:?} — wedged? ({})",
+                reply_timeout(&cmd),
                 path.display()
             ),
             _ => format!("talking to parlad at {} failed ({e})", path.display()),
@@ -297,7 +308,7 @@ mod tests {
             let text = snippet(desktop);
             assert!(text.contains(expected) && text.contains("parlactl toggle"), "{text}");
             assert!(!text.contains(other) && !text.contains("Control_R"), "{text}");
-            assert!(text.contains("Typing into the focused window is unavailable"));
+            assert!(text.contains("parlactl allow-paste") && text.contains("ctrl+shift+v"));
         }
     }
 
