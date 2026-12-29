@@ -254,10 +254,11 @@ async fn replace(
                     return Some(handle);
                 }
                 // A late reply can mean the only copy of the dictation is
-                // already on screen. Neither close it nor send it again.
+                // already on screen. Neither close it nor send it again, and
+                // forget the id: a late Processing must not replace the outcome.
                 Err(_) => {
                     eprintln!("{UNAVAILABLE}");
-                    return old;
+                    return None;
                 }
                 Ok(Err(_)) if outcome && target != 0 => target = 0,
                 Ok(Err(_)) => {
