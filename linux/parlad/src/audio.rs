@@ -269,8 +269,10 @@ impl Input {
             .store(self.opened.elapsed().as_millis() as u64 + 1, Relaxed);
     }
 
-    fn fail(&self) {
-        self.failed.store(true, Relaxed);
+    fn checked(&self, present: Result<bool, cpal::Error>) {
+        if !matches!(present, Ok(true)) {
+            self.failed.store(true, Relaxed);
+        }
     }
 
     fn stalled(&self, elapsed: Duration) -> bool {
@@ -280,13 +282,12 @@ impl Input {
 
 pub struct Capture {
     ring: Arc<Input>,
+    selected: Option<cpal::DeviceId>,
     // The stream must outlive the struct: dropping it stops capture.
     _stream: Option<cpal::Stream>,
 }
 
-// Task 8 shares `Capture` across tokio tasks inside an `Arc<App>`. cpal 0.18
-// made `Stream` `Send + Sync` on every backend; this stops that being a
-// discovery made two tasks later.
+// The socket handlers and watchdog share this through the recorder.
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Capture>();
@@ -348,6 +349,7 @@ impl Capture {
         // Only publish it once the driver has actually supplied samples.
         let mic = Self {
             ring,
+            selected: name.map(|_| device.id()).transpose()?,
             _stream: Some(stream),
         };
         while mic.ring.last_ms.load(Relaxed) == 0 {
@@ -367,17 +369,29 @@ impl Capture {
         self.ring.failed.load(Relaxed) || self.ring.stalled(self.ring.opened.elapsed())
     }
 
+    // Some backends silently reroute a pinned stream. A callback heartbeat
+    // alone cannot tell us whether the selected microphone still exists.
+    pub fn probe(&self) -> Option<impl FnOnce() + 'static> {
+        let id = self.selected.clone()?;
+        let ring = self.ring.clone();
+        Some(move || {
+            let devices = cpal::default_host().input_devices();
+            ring.checked(devices.map(|mut inputs| inputs.any(|d| d.id().ok().as_ref() == Some(&id))));
+        })
+    }
+
     #[cfg(test)]
     pub fn fake() -> Self {
         Self {
             ring: Arc::new(Input::new(32, TARGET_RATE)),
+            selected: None,
             _stream: None,
         }
     }
 
     #[cfg(test)]
-    pub fn fail(&self) {
-        self.ring.fail();
+    pub fn checked(&self, result: Result<bool, cpal::Error>) {
+        self.ring.checked(result);
     }
 
     /// Stamp the current buffer position as the start of a dictation.
@@ -444,7 +458,7 @@ where
                 r.push(&conv, channels);
             }
         },
-        move |_| errors.fail(),
+        move |err| errors.checked(Err(err)),
         None,
     )?)
 }
@@ -467,7 +481,8 @@ mod tests {
         mic.ring.received();
         assert!(!mic.lost());
         assert!(mic.ring.stalled(mic.ring.opened.elapsed() + Duration::from_secs(3)));
-        mic.ring.fail();
+        mic.ring
+            .checked(Err(cpal::Error::new(cpal::ErrorKind::StreamInvalidated)));
         assert!(mic.lost());
     }
 

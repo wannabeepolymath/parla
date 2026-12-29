@@ -553,9 +553,10 @@ async fn main() -> anyhow::Result<()> {
     let owner = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut retry = Instant::now();
+        let mut retry = false;
         loop {
             tick.tick().await;
+            retry = !retry;
             let mut r = watch.lock().await;
             let lost = r.disconnect();
             let expired = r.session.watchdog_expired(Instant::now());
@@ -566,11 +567,14 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 None
             };
-            let reopen = r.should_open(None) && Instant::now() >= retry;
+            let reopen = retry && lost.is_none() && r.should_open(None);
+            let probe = r.capture.as_ref().and_then(audio::Capture::probe);
             drop(r);
+            if let Some(probe) = probe.filter(|_| retry) {
+                tokio::task::spawn_blocking(probe);
+            }
             close(lost, released).await;
             if reopen {
-                retry = Instant::now() + Duration::from_secs(2);
                 open(&watch, &owner.cfg).await;
             }
             if expired {
@@ -598,9 +602,14 @@ async fn main() -> anyhow::Result<()> {
             }
             let _key = keys.lock().await;
             let mut r = sess.lock().await;
+            let probe = r.capture.as_ref().and_then(audio::Capture::probe);
             if r.should_open(Some(cmd)) {
                 drop(r);
                 open(&sess, &app.cfg).await;
+                r = sess.lock().await;
+            } else if let Some(probe) = probe.filter(|_| cmd != Command::Cancel) {
+                drop(r);
+                let _ = tokio::task::spawn_blocking(probe).await;
                 r = sess.lock().await;
             }
             let lost = r.disconnect();
@@ -681,14 +690,16 @@ mod tests {
 
     #[test]
     fn a_disconnect_discards_only_an_active_recording_and_only_once() {
-        for active in [false, true] {
+        let unavailable = Err(cpal::Error::new(cpal::ErrorKind::HostUnavailable));
+        for (active, result) in [(false, Ok(false)), (true, Ok(false)), (true, unavailable)] {
             let mut r = Recorder::new(Duration::from_secs(30), false);
             r.capture = Some(audio::Capture::fake());
             if active {
                 r.edge(Command::Start, Instant::now()).unwrap();
             }
+            r.capture.as_ref().unwrap().checked(Ok(true));
             assert!(r.disconnect().is_none());
-            r.capture.as_ref().unwrap().fail();
+            r.capture.as_ref().unwrap().checked(result);
             assert_eq!(r.disconnect().unwrap().1, active);
             assert!(r.disconnect().is_none());
             assert_eq!(r.session.state(), session::State::Idle);
