@@ -52,6 +52,8 @@ impl Default for Cleanup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub microphone: String,
+    pub input_device: Option<String>,
     pub log_transcripts: bool,
     pub dictionary: Vec<String>,
     pub snippets: BTreeMap<String, String>,
@@ -74,6 +76,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            microphone: "always".into(),
+            input_device: None,
             log_transcripts: false,
             dictionary: Vec::new(),
             snippets: BTreeMap::new(),
@@ -87,6 +91,10 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn on_demand(&self) -> bool {
+        self.microphone == "on-demand"
+    }
+
     /// Never fails: a missing or malformed file yields defaults, so a typo in
     /// config.toml degrades to stock behaviour instead of bricking the daemon.
     /// A malformed file is still reported on stderr — degrading is fine, doing
@@ -176,6 +184,19 @@ mod tests {
         assert_eq!(c.output, "clipboard");
         let c: Config = toml::from_str(r#"output = "type""#).unwrap();
         assert_eq!(c.output, "type");
+    }
+
+    #[test]
+    fn microphone_is_warm_by_default_and_device_selection_is_optional() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!((c.microphone.as_str(), c.input_device), ("always", None));
+        let c: Config = toml::from_str("microphone = 'on-demand'\ninput_device = 'Jabra'").unwrap();
+        assert_eq!(c.input_device.as_deref(), Some("Jabra"));
+        assert!(c.on_demand());
+        for mode in ["always", "sometimes"] {
+            let c: Config = toml::from_str(&format!("microphone = '{mode}'")).unwrap();
+            assert!(!c.on_demand());
+        }
     }
 
     #[test]
