@@ -308,9 +308,9 @@ struct OnboardingView: View {
             HubSection(nil) {
                 switch model.setupCleanup {
                 case .offer:
-                    HubRow("Apple Intelligence", detail: "Runs on this Mac. No API key needed.")
+                    HubRow("Apple Intelligence", detail: "Basic cleanup that runs on this Mac. No API key needed.")
                     HubDivider()
-                    HubNote("Apple Intelligence uses Dictation language from General or the active profile.").hubInset()
+                    HubNote("An online provider cleans up more reliably. You can add one later in AI Cleanup. Apple Intelligence uses Dictation language from General or the active profile.").hubInset()
                 case .configured:
                     HubRow("Cleanup is set up", detail: model.settings.usesAppleIntelligence
                            ? "Apple Intelligence runs on this Mac." : "The practice step skips online cleanup so your words stay here.")
