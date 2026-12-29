@@ -12,6 +12,10 @@ use std::time::Duration;
 /// it starts transcribing, so nothing on this path is ever slow by design.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Match parlad::socket::MAX_COMMAND_BYTES. Leaving even the newline unread
+// when parlad closes the socket resets the connection on Linux.
+const MAX_COMMAND_BYTES: usize = 256;
+
 /// Deliberately duplicated from `parlad::socket::socket_path_from` rather than
 /// shared: this crate takes no dependencies at all, because the compositor
 /// spawns it twice per dictation and startup cost is on the critical path. The
@@ -91,13 +95,56 @@ const NO_RELEASE_BINDING: &str = "\
 # run two separate commands.
 ";
 
+const TOGGLE: &str = "\
+# Toggle recording with Super+Shift+T. Press once to start and again to stop.
+# Holding the keys does not control recording. Paste after Parla copies your text.
+# Typing into the focused window is unavailable on this desktop.
+# Choose an unused shortcut and make sure parlactl is on your desktop's PATH.
+";
+
+const GNOME: &str = r#"# GNOME Wayland — install wl-clipboard for copying.
+# Run in a POSIX shell to add Parla alongside your existing custom shortcuts.
+(
+  set -e
+  schema=org.gnome.settings-daemon.plugins.media-keys
+  binding_path=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/parla/
+  key=$schema.custom-keybinding:$binding_path
+  gsettings set "$key" name 'Toggle Parla'
+  gsettings set "$key" command 'parlactl toggle'
+  gsettings set "$key" binding '<Super><Shift>t'
+  current=$(gsettings get "$schema" custom-keybindings)
+  case "$current" in
+    *"'$binding_path'"*) exit 0 ;;
+    '@as []'|'[]') list="['$binding_path']" ;;
+    *) list="${current%]}, '$binding_path']" ;;
+  esac
+  gsettings set "$schema" custom-keybindings "$list"
+)
+"#;
+
+const KDE: &str = r#"# KDE Plasma Wayland — Super is called Meta in KDE.
+# Run in a POSIX shell, then sign out and back in to load the shortcut.
+(
+  set -eC
+  data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+  mkdir -p "$data/kglobalaccel"
+  cat > "$data/kglobalaccel/parla-toggle.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Toggle Parla
+Exec=parlactl toggle
+X-KDE-Shortcuts=Meta+Shift+T
+EOF
+)
+"#;
+
 /// Split from the env lookup so the detection is testable without `set_var`,
 /// which races cargo's threaded harness — same shape as `socket_path_from`
 /// above and `parla_core::config::config_path_from`.
 ///
 /// sway and Hyprland both set `XDG_CURRENT_DESKTOP` (often colon-separated, and
 /// with inconsistent case); river-classic does not do so reliably. An
-/// unrecognised or absent value therefore prints everything rather than
+/// unrecognised or absent value therefore prints the wlroots snippets rather than
 /// guessing wrong or printing nothing.
 fn setup_snippet_from(xdg_current_desktop: Option<&OsStr>) -> String {
     let desktop = xdg_current_desktop
@@ -108,6 +155,12 @@ fn setup_snippet_from(xdg_current_desktop: Option<&OsStr>) -> String {
     // paste one and wonder why nothing happens.
     if desktop.contains("niri") {
         return NO_RELEASE_BINDING.to_string();
+    }
+    if desktop.contains("gnome") {
+        return format!("{TOGGLE}{GNOME}");
+    }
+    if desktop.contains("kde") {
+        return format!("{TOGGLE}{KDE}");
     }
     let body = if desktop.contains("hyprland") {
         HYPRLAND.to_string()
@@ -123,6 +176,12 @@ fn setup_snippet_from(xdg_current_desktop: Option<&OsStr>) -> String {
 ///
 /// Blocking std sockets on purpose: no async runtime to start up.
 fn ask(path: &Path, cmd: &str) -> std::io::Result<String> {
+    if cmd.len() >= MAX_COMMAND_BYTES {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "command too long (maximum 255 bytes)",
+        ));
+    }
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
@@ -153,7 +212,10 @@ fn main() {
     // Short-circuits before the socket on purpose: `parlactl setup` is what a
     // user runs *because* parlad is not running yet.
     if cmd == "setup" {
-        print!("{}", setup_snippet_from(std::env::var_os("XDG_CURRENT_DESKTOP").as_deref()));
+        print!(
+            "{}",
+            setup_snippet_from(std::env::var_os("XDG_CURRENT_DESKTOP").as_deref())
+        );
         return;
     }
 
@@ -183,7 +245,10 @@ fn main() {
     // could reply — a malformed line, or a crash mid-connection. Printing
     // nothing and exiting 0 would make that indistinguishable from success.
     if reply.trim().is_empty() {
-        die(format!("parlad closed the connection without replying ({})", path.display()));
+        die(format!(
+            "parlad closed the connection without replying ({})",
+            path.display()
+        ));
     }
     print!("{reply}");
 }
@@ -191,6 +256,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_limit_includes_the_newline() {
+        // A valid command reaches connect. An oversized one must never get
+        // that far, even if the daemon isn't running.
+        let path = std::env::temp_dir().join(format!("pctl-{}-missing.sock", std::process::id()));
+        for cmd in ["status", &"x".repeat(255)] {
+            assert_eq!(ask(&path, cmd).unwrap_err().kind(), ErrorKind::NotFound);
+        }
+        for cmd in ["x".repeat(256), "x".repeat(4096)] {
+            assert_eq!(ask(&path, &cmd).unwrap_err().kind(), ErrorKind::InvalidInput);
+        }
+    }
 
     #[test]
     fn an_unset_or_empty_runtime_dir_falls_back_to_tmp() {
@@ -207,6 +285,31 @@ mod tests {
 
     fn snippet(desktop: &str) -> String {
         setup_snippet_from(Some(OsStr::new(desktop)))
+    }
+
+    #[test]
+    fn gnome_and_kde_only_get_their_own_toggle_shortcut() {
+        for (desktop, expected, other) in [
+            ("GNOME", "gsettings", "kglobalaccel"),
+            ("ubuntu:GNOME", "gsettings", "kglobalaccel"),
+            ("KDE", "kglobalaccel", "gsettings"),
+        ] {
+            let text = snippet(desktop);
+            assert!(text.contains(expected) && text.contains("parlactl toggle"), "{text}");
+            assert!(!text.contains(other) && !text.contains("Control_R"), "{text}");
+            assert!(text.contains("Typing into the focused window is unavailable"));
+        }
+    }
+
+    #[test]
+    fn existing_shortcut_output_is_unchanged() {
+        assert_eq!(snippet("sway"), format!("{HEADER}{SWAY}"));
+        assert_eq!(snippet("Hyprland"), format!("{HEADER}{HYPRLAND}"));
+        assert_eq!(snippet("niri"), NO_RELEASE_BINDING);
+        assert_eq!(
+            setup_snippet_from(None),
+            format!("{HEADER}{SWAY}\n{HYPRLAND}\n{RIVER}\n{NO_RELEASE_BINDING}")
+        );
     }
 
     #[test]
@@ -233,7 +336,7 @@ mod tests {
             assert!(all.contains(needle), "no {needle} in\n{all}");
         }
         assert_eq!(snippet(""), all, "an exported-but-empty value is not a compositor");
-        assert_eq!(snippet("GNOME"), all);
+        assert_eq!(snippet("unknown"), all);
         // main uses print!, so a missing trailing newline eats the shell prompt.
         assert!(all.ends_with('\n'), "{all:?}");
     }
@@ -285,10 +388,11 @@ mod tests {
         // Nothing pasteable: a niri user given a binding would paste it, reload,
         // and get silence with no error anywhere.
         assert!(
-            niri.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')),
+            niri.lines()
+                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')),
             "{niri}"
         );
-        // The fallback also fires for GNOME, KDE and anything unrecognised, so
+        // The fallback also fires for anything unrecognised, so
         // the note has to name the supported set rather than only niri: three
         // wlroots snippets and no caveat reads as "one of these is for you".
         let all = setup_snippet_from(None);

@@ -102,11 +102,7 @@ where
     }
 }
 
-async fn handle_conn<F, Fut>(
-    stream: UnixStream,
-    handler: F,
-    read_timeout: Duration,
-) -> anyhow::Result<()>
+async fn handle_conn<F, Fut>(stream: UnixStream, handler: F, read_timeout: Duration) -> anyhow::Result<()>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = String>,
@@ -230,7 +226,10 @@ mod tests {
         // descriptor table burns a core and recovers no faster for it.
         assert_eq!(accept_retry_delay(&Error::from_raw_os_error(24)), Some(ACCEPT_BACKOFF));
         assert_eq!(accept_retry_delay(&Error::from_raw_os_error(23)), Some(ACCEPT_BACKOFF));
-        assert!(ACCEPT_BACKOFF > Duration::ZERO, "the fd-pressure backoff must actually pause");
+        assert!(
+            ACCEPT_BACKOFF > Duration::ZERO,
+            "the fd-pressure backoff must actually pause"
+        );
         // A genuinely broken listener must still take the daemon down, rather
         // than spin forever pretending to serve hotkeys.
         assert_eq!(accept_retry_delay(&Error::from(ErrorKind::InvalidInput)), None);
@@ -263,16 +262,17 @@ mod tests {
 
     #[tokio::test]
     async fn an_oversized_line_is_truncated_rather_than_buffered_forever() {
-        let path = scratch("bounded");
-        let listener = bind(&path).unwrap();
-        tokio::spawn(accept_loop(listener, |line: String| async move {
-            line.len().to_string()
-        }));
-
-        // No newline anywhere: an unbounded reader would sit here until the
-        // client hung up, having buffered the whole lot. Sized to fit the
-        // socket's send buffer so the client never blocks on the undrained tail.
-        let flood = "x".repeat(4096);
-        assert_eq!(ask(&path, &flood).await, format!("{MAX_COMMAND_BYTES}\n"));
+        // Leave the writer open without a newline. Check what the handler got:
+        // reading to EOF on the client would see ECONNRESET on Linux because
+        // the daemon deliberately closes with the rest of the flood unread.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&[b'x'; 4096]).await.unwrap();
+        let received = std::cell::Cell::new(String::new());
+        let handler = |line| {
+            received.set(line);
+            async { "ok".to_string() }
+        };
+        handle_conn(server, handler, COMMAND_READ_TIMEOUT).await.unwrap();
+        assert_eq!(received.into_inner(), "x".repeat(MAX_COMMAND_BYTES as usize));
     }
 }

@@ -2,7 +2,30 @@ use anyhow::Context;
 use parla_core::config::Config;
 use parla_core::text::{select_prompt_terms, strip_non_speech};
 use std::path::{Path, PathBuf};
-use whisper_rs::{get_lang_id, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{get_lang_id, FullParams, GGMLLogLevel, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+// whisper-rs-sys sets WHISPER_DEBUG in dev builds. The decoder then logs
+// each prompt and output token even with print_realtime disabled.
+fn diagnostic(level: GGMLLogLevel) -> bool {
+    matches!(level, GGMLLogLevel::Warn | GGMLLogLevel::Error)
+}
+
+pub fn install_private_logging() {
+    use std::ffi::{c_char, c_uint, c_void, CStr};
+    use std::io::Write;
+
+    unsafe extern "C" fn log(level: c_uint, text: *const c_char, _: *mut c_void) {
+        if diagnostic(level.into()) && !text.is_null() {
+            // SAFETY: whisper.cpp and ggml pass a NUL-terminated message valid during this call.
+            let bytes = unsafe { CStr::from_ptr(text) }.to_bytes();
+            let _ = std::io::stderr().write_all(bytes);
+        }
+    }
+
+    // SAFETY: installed once before creating any context. No borrowed user
+    // data, UTF-8 conversion or panic on a failed write across the C boundary.
+    unsafe { whisper_rs::set_log_callback(Some(log), std::ptr::null_mut()) }
+}
 
 /// Whisper's own default (`whisper.cpp:5953`), re-asserted explicitly rather
 /// than left to omission so that changing it is a visible diff instead of an
@@ -88,7 +111,12 @@ fn assemble(segments: &[String]) -> String {
 /// 51865-vocabulary model id 99 (`yue`) is the translate token. Anything
 /// unusable degrades loudly to the default, like `Config::load` does.
 /// `lang_id` is `get_lang_id(requested)`, looked up by the caller.
-pub fn resolve_language(multilingual: bool, requested: Option<&str>, lang_id: Option<i32>, language_count: i32) -> String {
+pub fn resolve_language(
+    multilingual: bool,
+    requested: Option<&str>,
+    lang_id: Option<i32>,
+    language_count: i32,
+) -> String {
     let fallback = |why: &str| {
         eprintln!("parlad: language = {requested:?} {why}; decoding as English");
         "en".to_string()
@@ -115,17 +143,31 @@ const _: () = {
     assert_send_sync::<Transcriber>();
 };
 
+fn missing_model_hint(model: &Path) -> &'static str {
+    if model == model_path(&Config::default()) {
+        "Run `parlad fetch-model` to download the default model."
+    } else {
+        "Fix or remove the `whisper_model` setting in your config."
+    }
+}
+
 impl Transcriber {
     pub fn new(model: &Path, language: Option<&str>) -> anyhow::Result<Self> {
         if !model.exists() {
-            anyhow::bail!("whisper model not found at {}", model.display());
+            anyhow::bail!(
+                "whisper model not found at {}\n{}",
+                model.display(),
+                missing_model_hint(model)
+            );
         }
         // `new_with_params` takes `AsRef<Path>`, so the path goes through as
         // bytes — no `to_string_lossy` to mangle a non-UTF-8 model path.
         let ctx = WhisperContext::new_with_params(model, WhisperContextParameters::default())?;
         // `get_lang_id` panics on an interior NUL; such a value is simply unknown.
         // `"auto"` is not a language, and whisper.cpp would log it as unknown.
-        let lang_id = language.filter(|l| *l != "auto" && !l.contains('\0')).and_then(get_lang_id);
+        let lang_id = language
+            .filter(|l| *l != "auto" && !l.contains('\0'))
+            .and_then(get_lang_id);
         let count = ctx.token_translate() - ctx.token_sot() - 1;
         let language = resolve_language(ctx.is_multilingual(), language, lang_id, count);
         Ok(Self { ctx, language })
@@ -141,7 +183,10 @@ impl Transcriber {
     /// A token consumes at least one byte, so this buffer always fits.
     /// `usize::MAX` on error means the term is never admitted.
     fn count_tokens(&self, text: &str) -> usize {
-        self.ctx.tokenize(text, text.len().max(1)).map(|t| t.len()).unwrap_or(usize::MAX)
+        self.ctx
+            .tokenize(text, text.len().max(1))
+            .map(|t| t.len())
+            .unwrap_or(usize::MAX)
     }
 
     pub fn initial_prompt(&self, dictionary: &[String]) -> Option<String> {
@@ -219,6 +264,16 @@ mod tests {
     use parla_core::config::Config;
 
     #[test]
+    fn private_logging_keeps_only_native_warnings_and_errors() {
+        use GGMLLogLevel::*;
+        assert!(diagnostic(Warn));
+        assert!(diagnostic(Error));
+        for level in [Debug, Info, Cont, None, Unknown(99)] {
+            assert!(!diagnostic(level));
+        }
+    }
+
+    #[test]
     fn model_path_prefers_the_configured_value() {
         let cfg = Config {
             whisper_model: Some("/models/custom.bin".into()),
@@ -233,13 +288,19 @@ mod tests {
         // runs tests on parallel threads, and mutating process env from one of
         // them races every other test that reads it.
         let p = default_model_path(Some("/tmp/xdgdata".as_ref()), "/home/u".as_ref());
-        assert_eq!(p, std::path::PathBuf::from("/tmp/xdgdata/parla/models/ggml-base.en.bin"));
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/tmp/xdgdata/parla/models/ggml-base.en.bin")
+        );
     }
 
     #[test]
     fn model_path_falls_back_to_home_local_share() {
         let p = default_model_path(None, "/home/u".as_ref());
-        assert_eq!(p, std::path::PathBuf::from("/home/u/.local/share/parla/models/ggml-base.en.bin"));
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/home/u/.local/share/parla/models/ggml-base.en.bin")
+        );
     }
 
     #[test]
@@ -253,7 +314,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_model_is_an_error_naming_the_path_it_looked_in() {
+    fn missing_model_at_default_path_suggests_fetching_it() {
+        let path = model_path(&Config::default());
+        assert!(missing_model_hint(&path).contains("parlad fetch-model"));
+    }
+
+    #[test]
+    fn missing_model_at_custom_path_points_to_the_setting() {
         // whisper-rs already errors on a missing file, so the guard exists only
         // for the message: "Failed to create WhisperContext" leaves a user with
         // no idea *where* to put the model, and this is a daemon that refuses
@@ -266,6 +333,8 @@ mod tests {
             .expect("a missing model must fail, not load")
             .to_string();
         assert!(err.contains("/nonexistent/model.bin"), "unhelpful error: {err}");
+        assert!(err.contains("whisper_model"), "{err}");
+        assert!(!err.contains("parlad fetch-model"));
     }
 
     #[test]

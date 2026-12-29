@@ -1,8 +1,9 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::FromSample;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const TARGET_RATE: u32 = 16_000;
 /// Ring buffer span: 5 minutes. `Session::new` clamps the watchdog to this, so
@@ -99,7 +100,11 @@ pub fn resample_to_16k(input: &[f32], from: u32) -> Vec<f32> {
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 { a } else { gcd(b, a % b) }
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 /// The real implementation writes into a caller-owned buffer, because the only
@@ -162,7 +167,7 @@ impl Ring {
     fn new(capacity: usize, rate: u32) -> Self {
         Self {
             samples: VecDeque::with_capacity(capacity + rate as usize),
-            mono: Vec::new(),
+            mono: Vec::with_capacity(rate as usize),
             mark: 0,
             level: 0.0,
             capacity,
@@ -203,7 +208,10 @@ impl Ring {
         // still cannot reallocate.
         self.samples.clear();
         self.mark = 0;
-        Recording { samples, rate: self.rate }
+        Recording {
+            samples,
+            rate: self.rate,
+        }
     }
 }
 
@@ -212,43 +220,133 @@ impl Ring {
 /// (`if let Ok`) or panic every later dictation (`unwrap`); neither is a
 /// failure mode worth having for a buffer whose invariants are restored by the
 /// next `mark()`.
-// ponytail: a plain mutex on the realtime audio thread. Deliberate, and bounded:
-// the critical section is an amortised-O(1) `extend` into a pre-reserved buffer,
-// an O(excess) front drain and one float store — no allocation and no syscall.
-// The only other holders are `mark` (one store) and `take_since_mark` (one O(n)
-// copy, once per dictation). The residual risk is priority inversion if the
-// tokio thread is preempted mid-copy, which would stall capture for the length
-// of that copy. Upgrade path if that ever shows up as an xrun: an SPSC ring
-// (`ringbuf`, already in cpal's dev-deps) and no lock at all.
 fn lock(ring: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
     ring.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub struct Capture {
-    ring: Arc<Mutex<Ring>>,
-    // The stream must outlive the struct: dropping it stops capture.
-    _stream: cpal::Stream,
+fn synthetic(name: &str) -> bool {
+    name.eq_ignore_ascii_case("input_default") || name.eq_ignore_ascii_case("sink_default")
 }
 
-// Task 8 shares `Capture` across tokio tasks inside an `Arc<App>`. cpal 0.18
-// made `Stream` `Send + Sync` on every backend; this stops that being a
-// discovery made two tasks later.
+fn pin_properties(selection: &mut Option<String>, existing: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    let name = selection.as_deref()?;
+    if synthetic(name) {
+        eprintln!("parlad: {name} is a default alias, leave input_device unset for the system default");
+        *selection = None;
+        return None;
+    }
+    const ROUTING: &str = "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true";
+    if existing.is_some_and(|value| !value.is_empty()) {
+        eprintln!(
+            "parlad: PIPEWIRE_PROPS is set. To keep the selected microphone from switching after a brief disconnect, \
+             include {ROUTING} in PIPEWIRE_PROPS"
+        );
+        return None;
+    }
+    Some(ROUTING)
+}
+
+// Called on the main thread before Tokio or any audio worker starts. cpal
+// targets the node serial but doesn't expose the stream's routing properties.
+pub fn configure_input(selection: &mut Option<String>) {
+    if let Some(props) = pin_properties(selection, std::env::var_os("PIPEWIRE_PROPS").as_deref()) {
+        std::env::set_var("PIPEWIRE_PROPS", props);
+    }
+}
+
+fn inputs(host: &cpal::Host) -> anyhow::Result<Vec<(String, cpal::Device)>> {
+    Ok(host
+        .input_devices()?
+        .filter_map(|d| Some((d.description().ok()?.name().to_owned(), d)))
+        .filter(|(name, _)| !synthetic(name))
+        .collect())
+}
+
+pub fn list_devices() -> anyhow::Result<()> {
+    for (name, _) in inputs(&cpal::default_host())? {
+        println!("{name}");
+    }
+    Ok(())
+}
+
+fn select(devices: &[(impl AsRef<str>, impl Sized)], text: &str) -> Option<usize> {
+    let text = text.to_lowercase();
+    devices
+        .iter()
+        .position(|(name, _)| name.as_ref().to_lowercase().contains(&text))
+}
+
+// Each stream owns its own ring and health flags. A late callback from a
+// retired device can neither write into nor invalidate its replacement.
+struct Input {
+    data: Mutex<Ring>,
+    opened: Instant,
+    last_ms: AtomicU64,
+    failed: AtomicBool,
+}
+
+impl Input {
+    fn new(capacity: usize, rate: u32) -> Self {
+        Self {
+            data: Mutex::new(Ring::new(capacity, rate)),
+            opened: Instant::now(),
+            last_ms: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    fn received(&self) {
+        self.last_ms
+            .store(self.opened.elapsed().as_millis() as u64 + 1, Relaxed);
+    }
+
+    fn checked(&self, present: Result<bool, cpal::Error>) {
+        if !matches!(present, Ok(true)) {
+            self.failed.store(true, Relaxed);
+        }
+    }
+
+    fn stalled(&self, elapsed: Duration) -> bool {
+        elapsed.as_millis() as u64 >= self.last_ms.load(Relaxed) + 2000
+    }
+}
+
+pub struct Capture {
+    ring: Arc<Input>,
+    selected: Option<cpal::DeviceId>,
+    // The stream must outlive the struct: dropping it stops capture.
+    _stream: Option<cpal::Stream>,
+}
+
+// The socket handlers and watchdog share this through the recorder.
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Capture>();
 };
 
 impl Capture {
-    /// Opens the input device and starts capturing immediately. Called once at
-    /// daemon startup; the stream stays open for the process lifetime so that
-    /// `mark()` has warm audio and the first syllable is never clipped.
-    ///
-    /// `max_recording` is the configured watchdog; the ring holds that much.
-    pub fn start(max_recording: Duration) -> anyhow::Result<Self> {
+    pub fn start(max_recording: Duration, name: Option<&str>) -> anyhow::Result<Self> {
+        // cpal caches even a missing PipeWire socket. Don't probe it before the first open.
         let host = cpal::default_host();
-        let device = host
-            .default_input_device()
-            .ok_or_else(|| anyhow::anyhow!("no input device"))?;
+        let device = if let Some(text) = name {
+            if host.id() != cpal::HostId::PipeWire {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    eprintln!(
+                        "parlad: without native PipeWire, a brief disconnect may let the system switch microphones"
+                    );
+                });
+            }
+            let mut devices = inputs(&host)?;
+            let Some(i) = select(&devices, text) else {
+                let names: Vec<_> = devices.iter().map(|(name, _)| name.as_str()).collect();
+                anyhow::bail!("no input matching {text:?}, available inputs: {names:?}");
+            };
+            devices.swap_remove(i).1
+        } else {
+            host.default_input_device()
+                .ok_or_else(|| anyhow::anyhow!("no input device"))?
+        };
         let supported = device.default_input_config()?;
         // cpal 0.18: `SampleRate` is a plain `u32` alias, and `build_*_stream`
         // takes `StreamConfig` by value.
@@ -258,12 +356,7 @@ impl Capture {
         let config: cpal::StreamConfig = supported.into();
 
         let capacity = capacity_for(rate, max_recording);
-        eprintln!(
-            "parlad: capturing {rate} Hz, {channels} ch, {format:?}; ring {:.0} s, {:.1} MB",
-            capacity as f64 / rate as f64,
-            (capacity * std::mem::size_of::<f32>()) as f64 / 1e6
-        );
-        let ring = Arc::new(Mutex::new(Ring::new(capacity, rate)));
+        let ring = Arc::new(Input::new(capacity, rate));
 
         // cpal 0.18's default-config heuristic ranks F32 > F64 > descending
         // integer widths, so it can hand back I32 or I24 on high-precision
@@ -292,27 +385,70 @@ impl Capture {
         }?;
         // cpal 0.18 no longer auto-starts streams.
         stream.play()?;
-        Ok(Self {
+        // A default device can be a placeholder with no source connected.
+        // Only publish it once the driver has actually supplied samples.
+        let mic = Self {
             ring,
-            _stream: stream,
+            selected: name.map(|_| device.id()).transpose()?,
+            _stream: Some(stream),
+        };
+        while mic.ring.last_ms.load(Relaxed) == 0 {
+            anyhow::ensure!(!mic.lost(), "no input samples");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        anyhow::ensure!(!mic.lost(), "input disconnected while opening");
+        eprintln!(
+            "parlad: capturing {rate} Hz, {channels} ch, {format:?}; ring {:.0} s, {:.1} MB",
+            capacity as f64 / rate as f64,
+            (capacity * std::mem::size_of::<f32>()) as f64 / 1e6
+        );
+        Ok(mic)
+    }
+
+    pub fn lost(&self) -> bool {
+        self.ring.failed.load(Relaxed) || self.ring.stalled(self.ring.opened.elapsed())
+    }
+
+    // Some backends silently reroute a pinned stream. A callback heartbeat
+    // alone cannot tell us whether the selected microphone still exists.
+    pub fn probe(&self) -> Option<impl FnOnce() + 'static> {
+        let id = self.selected.clone()?;
+        let ring = self.ring.clone();
+        Some(move || {
+            let devices = cpal::default_host().input_devices();
+            ring.checked(devices.map(|mut inputs| inputs.any(|d| d.id().ok().as_ref() == Some(&id))));
         })
+    }
+
+    #[cfg(test)]
+    pub fn fake() -> Self {
+        Self {
+            ring: Arc::new(Input::new(32, TARGET_RATE)),
+            selected: None,
+            _stream: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn checked(&self, result: Result<bool, cpal::Error>) {
+        self.ring.checked(result);
     }
 
     /// Stamp the current buffer position as the start of a dictation.
     pub fn mark(&self) {
-        lock(&self.ring).mark();
+        lock(&self.ring.data).mark();
     }
 
     /// Everything captured since the last `mark()`, mono at the device rate.
     pub fn take_since_mark(&self) -> Recording {
-        lock(&self.ring).take_since_mark()
+        lock(&self.ring.data).take_since_mark()
     }
 
     /// Most recent RMS level. Its only consumer is M3's pill meter — Task 8's
     /// pipeline never reads it — so it has no caller in the binary yet.
     #[allow(dead_code)]
     pub fn level(&self) -> f32 {
-        lock(&self.ring).level
+        lock(&self.ring.data).level
     }
 }
 
@@ -322,7 +458,7 @@ impl Capture {
 fn build<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    ring: &Arc<Mutex<Ring>>,
+    ring: &Arc<Input>,
     channels: usize,
     format: cpal::SampleFormat,
 ) -> anyhow::Result<cpal::Stream>
@@ -341,17 +477,28 @@ where
         T::FORMAT
     );
     let sink = ring.clone();
-    // Owned by this closure alone, so it needs no lock. It grows to the device's
-    // callback size within the first few callbacks and is reused thereafter, so
-    // steady-state capture allocates nothing.
-    let mut conv: Vec<f32> = Vec::new();
+    let errors = ring.clone();
+    // Bound even an unusually large callback by the ring's reserved headroom.
+    let chunk = config.sample_rate as usize * channels;
+    let mut conv = Vec::with_capacity(chunk);
     Ok(device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
-            convert_into(data, &mut conv);
-            lock(&sink).push(&conv, channels);
+            if data.is_empty() {
+                return;
+            }
+            sink.received();
+            let mut r = match sink.data.try_lock() {
+                Ok(r) => r,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return,
+            };
+            for part in data.chunks(chunk) {
+                convert_into(part, &mut conv);
+                r.push(&conv, channels);
+            }
         },
-        |e| eprintln!("parlad: audio stream error: {e}"),
+        move |err| errors.checked(Err(err)),
         None,
     )?)
 }
@@ -359,6 +506,54 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selected_input_leaves_existing_pipewire_settings_alone() {
+        for props in [
+            "# user settings\n{ node.latency=256/48000 }",
+            "target.object=parla_mic",
+            " ",
+        ] {
+            let mut selection = Some("Jabra".into());
+            assert_eq!(pin_properties(&mut selection, Some(props.as_ref())), None);
+            assert_eq!(selection.as_deref(), Some("Jabra"));
+        }
+    }
+
+    #[test]
+    fn only_concrete_pins_set_routing_when_pipewire_settings_are_absent_or_empty() {
+        for mut selection in [None, Some("INPUT_default".into()), Some("sink_default".into())] {
+            assert_eq!(pin_properties(&mut selection, None), None);
+            assert_eq!(selection, None);
+        }
+        for existing in [None, Some("".as_ref())] {
+            let mut selection = Some("Jabra".into());
+            assert_eq!(
+                pin_properties(&mut selection, existing),
+                Some("node.dont-reconnect=true node.dont-fallback=true node.dont-move=true")
+            );
+            assert_eq!(selection.as_deref(), Some("Jabra"));
+        }
+    }
+
+    #[test]
+    fn selection_is_the_first_case_insensitive_substring_or_no_device() {
+        let inputs = [("Laptop", 1), ("Jabra Evolve2 65 Mono", 2), ("Jabra Speak", 3)];
+        assert_eq!(select(&inputs, "jabra"), Some(1));
+        assert_eq!(select(&inputs, "EVOLVE2"), Some(1));
+        assert_eq!(select(&inputs, "Yeti"), None);
+    }
+
+    #[test]
+    fn silence_is_live_but_a_stalled_or_failed_stream_is_lost() {
+        let mic = Capture::fake();
+        mic.ring.received();
+        assert!(!mic.lost());
+        assert!(mic.ring.stalled(mic.ring.opened.elapsed() + Duration::from_secs(3)));
+        mic.ring
+            .checked(Err(cpal::Error::new(cpal::ErrorKind::StreamInvalidated)));
+        assert!(mic.lost());
+    }
 
     #[test]
     fn downmix_averages_interleaved_channels() {
@@ -529,10 +724,7 @@ mod tests {
         // allocation, and the headroom must cover the append-then-trim window.
         // Deterministic, unlike anything that would time the drain itself.
         let mut r = ring(64);
-        // One callback to size the scratch buffer. It cannot be reserved up
-        // front — the device's callback length is not known until the stream
-        // exists — so the guarantee is steady-state, from the second callback on.
-        r.push(&[0.5; 48], 2);
+        // The scratch is reserved before the first callback.
         let (samples, mono) = (r.samples.capacity(), r.mono.capacity());
         for i in 0..200 {
             r.push(&[0.5; 48], 2);
@@ -611,7 +803,9 @@ mod tests {
         let y = resample_to_16k(&sine(1_000.0, 44_100, 1.0), 44_100);
         let ideal = sine(1_000.0, TARGET_RATE, 1.0);
         let edge = TARGET_RATE as usize / 50;
-        let worst = (edge..y.len() - edge).map(|i| (y[i] - ideal[i]).abs()).fold(0.0, f32::max);
+        let worst = (edge..y.len() - edge)
+            .map(|i| (y[i] - ideal[i]).abs())
+            .fold(0.0, f32::max);
         assert!(worst < 0.005, "worst error {worst}");
     }
 

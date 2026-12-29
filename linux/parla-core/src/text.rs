@@ -93,7 +93,11 @@ pub fn select_prompt_terms(words: &[String], capacity: usize, count: impl Fn(&st
     let mut used = 0usize;
     let mut selected: Vec<String> = Vec::new();
     for term in candidates {
-        let cost = if selected.is_empty() { count(&term) } else { count(&format!(", {term}")) };
+        let cost = if selected.is_empty() {
+            count(&term)
+        } else {
+            count(&format!(", {term}"))
+        };
         if used.saturating_add(cost) <= capacity {
             used = used.saturating_add(cost);
             selected.push(term);
@@ -117,18 +121,29 @@ mod tests {
         let cases = json["promptBudget"].as_array().expect("promptBudget fixture");
         assert!(!cases.is_empty());
         let strings = |v: &serde_json::Value| -> Vec<String> {
-            v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_string())
+                .collect()
         };
         for c in cases {
             let capacity = c["capacity"].as_u64().unwrap() as usize;
-            assert_eq!(select_prompt_terms(&strings(&c["words"]), capacity, str::len), strings(&c["expected"]), "{c}");
+            assert_eq!(
+                select_prompt_terms(&strings(&c["words"]), capacity, str::len),
+                strings(&c["expected"]),
+                "{c}"
+            );
         }
     }
 
     #[test]
     fn prompt_selection_applies_the_byte_guards() {
         let words = vec!["x".repeat(300), "a\0b".into(), "ok".into()];
-        assert_eq!(select_prompt_terms(&words, usize::MAX, str::len), vec!["ok".to_string()]);
+        assert_eq!(
+            select_prompt_terms(&words, usize::MAX, str::len),
+            vec!["ok".to_string()]
+        );
 
         let many: Vec<String> = (0..400).map(|i| format!("term{i:06}")).collect();
         let selected = select_prompt_terms(&many, usize::MAX, str::len);
@@ -159,10 +174,10 @@ mod tests {
     #[test]
     fn audio_floor_rejects_short_or_silent_buffers() {
         // Whisper hallucinates ("Thank you.") on these — never send them.
-        assert!(!audio_worth_transcribing(1000, 0.2));   // too short
+        assert!(!audio_worth_transcribing(1000, 0.2)); // too short
         assert!(!audio_worth_transcribing(64000, 1e-6)); // near-digital-silence
-        assert!(audio_worth_transcribing(64000, 0.2));   // real speech
-        assert!(audio_worth_transcribing(6400, 1e-4));   // exactly at both floors
+        assert!(audio_worth_transcribing(64000, 0.2)); // real speech
+        assert!(audio_worth_transcribing(6400, 1e-4)); // exactly at both floors
     }
 
     #[test]

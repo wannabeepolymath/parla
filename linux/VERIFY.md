@@ -1,9 +1,8 @@
 # Linux verification checklist — M1
 
-Everything in this milestone was written and tested on macOS. The Wayland
-clipboard, D-Bus notifications, compositor keybindings, and cpal's
-PipeWire/PulseAudio backends have **never run**. That is why M1 is not "done"
-until this list passes on a real wlroots box.
+The Ubuntu VM exercised PipeWire capture, Wayland clipboard delivery and
+D-Bus notification requests. Check physical microphones, desktop shortcuts
+and visible notifications in real sessions.
 
 Checks 1–8 are ordered by how likely each is to be wrong. To execute them, do
 5 (build) and 8 (model) first: every other check needs a built daemon with a
@@ -60,8 +59,8 @@ One table per run. Copy it for a second machine or audio stack.
 returns them on a second and third paste. Nothing on macOS could tell us
 anything about this path.
 
-The selection is served by a background thread inside `parlad` with
-`ServeRequests::Unlimited`, so repeated pastes over time are the thing to try.
+`parlad` serves the native selection. On compositors without data-control,
+the separate `wl-copy` helper serves it.
 
 - [ ] **1. Clipboard receives the dictation and keeps serving it**
 
@@ -80,15 +79,9 @@ Result:
 
 Notes:
 
-## 2. The clipboard does NOT survive the daemon — and that is correct
+## 2. Clipboard lifetime after stopping Parla
 
-`pkill parlad`, then `wl-paste`, comes back empty. The serving thread lives in
-the `parlad` process, so the selection dies with it. This is expected
-behaviour, not a bug.
-
-Only worry if pastes fail *while the daemon is running*.
-
-- [ ] **2. Selection dies with the daemon**
+- [ ] **2. Check the selection after exit**
 
 Command (after a successful dictation from check 1):
 
@@ -97,7 +90,8 @@ pkill parlad
 wl-paste
 ```
 
-Expect: `wl-paste` comes back empty (or reports no selection).
+The native selection disappears unless a clipboard manager keeps it.
+`wl-copy` can keep serving the text after `parlad` exits.
 
 Result:
 
@@ -116,7 +110,7 @@ If you can provoke a clipboard failure — running `parlad` with
 `WAYLAND_DISPLAY` unset is the easiest way — check that **`Parla — clipboard
 failed` does not auto-dismiss**. That toast carries your entire untruncated
 dictation and is set to `Timeout::Never`, but some notifiers override that with
-their own default. If yours does, the text is still in the log.
+their own default. If yours does, check the recovery path shown in the notification.
 
 - [ ] **3a. `Copied: …` notification appears**
 
@@ -128,7 +122,7 @@ mark; parlactl start; sleep 3; parlactl stop; delivered
 ```
 
 Expect: a `Parla` notification with `Copied: <preview>`, and the log line
-`parlad: Parla — Copied: …`.
+`parlad: Parla — Copied — N chars` without the preview.
 
 Result:
 
@@ -165,8 +159,9 @@ parlactl start; sleep 3; parlactl stop
 Afterwards: `pkill parlad; start_parlad` to get a normal daemon back.
 
 Expect: a `Parla — clipboard failed` notification with the whole dictation and
-`(also in the log)`, which does not auto-dismiss; the log shows
-`parlad: clipboard failed: …`. If your notifier dismisses it anyway, note the
+a path to `$XDG_RUNTIME_DIR/parla/last-dictation.txt` (or only the text if no
+runtime directory is available). It should stay up and the log should show
+the failure and character count only. If your notifier dismisses it anyway, note the
 notifier and its timeout setting.
 
 Result:
@@ -205,8 +200,7 @@ Notes:
 
 ## 5. The build itself
 
-cpal's `pipewire` and `pulseaudio` backends have never been compiled. Expect a
-first Linux build to break here rather than in the pipeline. You need cmake, a
+The VM build compiled cpal's PipeWire and PulseAudio backends. You need CMake, a
 C/C++ toolchain, libclang, and your audio stack's development headers.
 
 - [ ] **5. Release build succeeds**
@@ -226,6 +220,8 @@ Result:
 Notes:
 
 ## 6. A real hotkey, through the compositor
+
+On GNOME and KDE, use the `parlactl toggle` shortcut twice. The hold tests below require release bindings.
 
 Not `parlactl` from a shell — an actual keybinding from `parlactl setup`,
 pasted into your config and reloaded. Hold Right Ctrl, speak, release.
@@ -271,12 +267,9 @@ Notes:
 should match how long you held the key.
 
 - Much larger → the ring is not being marked.
-- Never appears → the audio floor is rejecting your input as silence, and the
-  input device is probably wrong.
-
-Note: cpal's Linux `default_host()` ends in `AlsaHost::new().expect(...)`, so on
-a box with no working audio backend `parlad` **panics** rather than reporting a
-clean error. An abort at startup means the audio stack, not the app.
+- Never appears → check for silence or a missing input. If the configured mic
+  is unavailable, `parlad` stays up and refuses to record. It retries about
+  every two seconds in always-on mode or on the next start in on-demand mode.
 
 - [ ] **7. Captured length matches the hold**
 
@@ -284,7 +277,6 @@ Command: start `parlad` in a terminal, hold the hotkey about 5 s while
 speaking, release. Read the `parlad: transcribing N.Ns of audio` line.
 
 Expect: N close to the hold time — not much larger, and the line present.
-If `parlad` aborts at startup, record the panic message and your audio stack.
 
 Result:
 
@@ -329,7 +321,7 @@ lanes 09 and 11 compare their "after" checks against them. `Result:` here means
 
 - [ ] **B1. Device default configuration**
 
-The daemon opens the device's default input configuration and does not log it.
+Before lane 11 the daemon did not log the input format.
 Record the sample rate, channel count and sample format it opened from the
 audio server instead, **while a recording is in progress**:
 
@@ -437,7 +429,7 @@ mark; parlactl start; sleep 2; parlactl stop; parlactl start; sleep 2; parlactl 
 delivered 2; wl-paste
 ```
 
-Expected: the clipboard ends with B; the log shows A's `parlad: Parla — Copied: …`
+Expected: the clipboard ends with B; the log shows A's `parlad: Parla — Copied — N chars`
 line before B's.
 
 Result:
@@ -555,6 +547,52 @@ Notes:
 
 ---
 
+## Automated VM run
+
+2026-12-29, Ubuntu 24.04 arm64 VM, headless sway 1.9, PipeWire 1.0.5,
+WirePlumber and a null sink monitor. Ran from `linux/` as a regular user with
+the debug binaries, whisper.cpp's `ggml-tiny.en.bin` and `samples/jfk.wav`.
+The lock and CPU limit below were for the shared VM.
+
+```sh
+flock "$HOME/vm-quiet.lock" bash -c '
+  d=$HOME/.cache/parla-e2e
+  cat /proc/loadavg
+  time taskset -c 0-5 scripts/e2e.sh "$d/bin/parlad" "$d/bin/parlactl" "$d/ggml-tiny.en.bin" "$d/jfk.wav"
+'
+```
+
+Three runs gave 7/8, 8/8 and 8/8. The first run logged both copies in order
+but missed “ask” in the second transcript. Two initial dictations exceeded
+the manual 60 s wait (the script allows 180 s per transcription).
+
+Covers immediate paste (1), delivery without a notifier (3b), the failure log
+(3c), virtual capture (7), a missing configured model (8a), ordered delivery
+(L9.1) and capture at both rates (L11.1, part of L11.3). Still check clipboard
+lifetime (1–2), visible notifications (3a, 3c), hotkeys (6) and physical mics
+(7, L11.2–3) on a real desktop. Checks 4, 5, 8b and the remaining baseline,
+language, cancellation and endurance checks are separate.
+
+2026-12-29, same VM and sample, release binaries. Set `PARLA_COMPOSITOR=kwin`
+or `mutter` for these runs (both need `wayland-info`). KWin 5.27.11 passed
+8/8. Mutter 46.2 passed 3/8 (status, no-model, no-compositor). Its headless
+seat lacked a keyboard, so four cases failed to set the clipboard marker.
+Both copies failed in second-dictation.
+
+In separate checks, a focused GTK entry read a clipboard marker on both
+desktops after Mutter's RemoteDesktop API supplied its missing keyboard.
+`wtype` failed on both. KWin copied in both modes. On Mutter, Parla left
+the clipboard unchanged, saved each transcript in
+`last-dictation.txt` (0600) and returned to Idle. Check physical shortcuts,
+visible notifications and clipboard history in real Plasma and GNOME sessions.
+
+2026-12-29 follow-up with the `wl-copy` fallback and debug binaries. A focused
+GTK client on Mutter read the full transcript in both output modes. Focus
+briefly left and returned. KWin and sway copied without invoking the helper.
+With `python3-dbus` and `gdbus` supplying the Mutter seat, 6/8 cases passed.
+Dictate and device-rate copied the expected words but failed the privacy
+check because this build of whisper.cpp logged the token “Americans”.
+
 ## Sign-off
 
 | Field | Value |
@@ -575,12 +613,9 @@ Notes:
   essentially digital silence, against a measured quiet-room level of `0.009` —
   which needs eval data from a later milestone. Fixing the symptom now would
   make that measurement harder to read.
-- **niri and river ≥ 0.4** cannot express a key-release binding and need the
-  evdev backend, which is M4.
-- **Five behaviours are review-backed rather than test-backed**, because they
-  live inside functions that need a real audio device or a real compositor to
-  construct: the watchdog holding the session guard across a notification,
+- On desktops without release bindings, use a shortcut for `parlactl toggle`.
+- When refactoring, check for regressions such as the watchdog holding
+  the session guard across a notification,
   whisper running on a tokio worker instead of `spawn_blocking`, `finish`
   losing its notify call, and two clipboard failure modes (stall/panic, and
-  hang against a wedged compositor). Each carries a comment at its site. If you
-  refactor near them, the compiler will not stop you.
+  hang against a wedged compositor).

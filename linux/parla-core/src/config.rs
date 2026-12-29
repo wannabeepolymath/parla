@@ -37,13 +37,13 @@ impl std::fmt::Debug for Cleanup {
 impl Default for Cleanup {
     fn default() -> Self {
         Self {
-            provider: "anthropic".into(),
+            provider: "none".into(),
             base_url: None,
             // Deliberately None: an unset model means "let the provider pick".
             // A concrete default here would be sent verbatim to whatever
             // base_url is configured, breaking every non-Anthropic endpoint.
             model: None,
-            api_key_env: Some("ANTHROPIC_API_KEY".into()),
+            api_key_env: None,
             api_key: None,
         }
     }
@@ -52,6 +52,10 @@ impl Default for Cleanup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub microphone: String,
+    pub input_device: Option<String>,
+    pub recording_notice: bool,
+    pub log_transcripts: bool,
     pub dictionary: Vec<String>,
     pub snippets: BTreeMap<String, String>,
     pub cleanup: Cleanup,
@@ -66,22 +70,33 @@ pub struct Config {
     /// spoken language (one extra encoder pass). A whisper code ("hi") =>
     /// pinned; a code the model lacks falls back to "en" with a stderr line.
     pub language: Option<String>,
+    /// "clipboard" (default) or "type" with clipboard fallback.
+    pub output: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            microphone: "always".into(),
+            input_device: None,
+            recording_notice: true,
+            log_transcripts: false,
             dictionary: Vec::new(),
             snippets: BTreeMap::new(),
             cleanup: Cleanup::default(),
             whisper_model: None,
             watchdog_secs: 30,
             language: None,
+            output: "clipboard".into(),
         }
     }
 }
 
 impl Config {
+    pub fn on_demand(&self) -> bool {
+        self.microphone == "on-demand"
+    }
+
     /// Never fails: a missing or malformed file yields defaults, so a typo in
     /// config.toml degrades to stock behaviour instead of bricking the daemon.
     /// A malformed file is still reported on stderr — degrading is fine, doing
@@ -94,11 +109,11 @@ impl Config {
         match toml::from_str(&text) {
             Ok(c) => c,
             Err(e) => {
-                // `parla-core:`, not `parla:` — every other line in the daemon
-                // and the CLI is prefixed with the binary that emitted it, and a
-                // library cannot know which one is hosting it. Naming itself is
-                // the honest version of that convention, not an exception to it.
-                eprintln!("parla-core: ignoring {}: {e}", path.display());
+                // TOML diagnostics quote the source, including snippets and credentials.
+                let line = e
+                    .span()
+                    .map_or(1, |s| 1 + text.bytes().take(s.start).filter(|b| *b == b'\n').count());
+                eprintln!("parla-core: ignoring {}: invalid config at line {line}", path.display());
                 Self::default()
             }
         }
@@ -108,8 +123,7 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = toml::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let text = toml::to_string_pretty(self).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         std::fs::write(path, text)
     }
 }
@@ -138,6 +152,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cleanup_requires_an_explicit_provider() {
+        for source in ["", "[cleanup]", "[cleanup]\nmodel = 'claude-sonnet-5'"] {
+            let c: Config = toml::from_str(source).unwrap();
+            assert_eq!(c.cleanup.provider, "none");
+            assert_eq!(c.cleanup.api_key_env, None);
+            assert!(!c.log_transcripts);
+        }
+        let c: Config = toml::from_str("log_transcripts = true").unwrap();
+        assert!(c.log_transcripts);
+    }
+
+    #[test]
     fn partial_config_keeps_defaults_for_missing_keys() {
         let toml = r#"
             dictionary = ["Kubernetes", "whisper.cpp"]
@@ -148,9 +174,34 @@ mod tests {
         let c: Config = toml::from_str(toml).unwrap();
         assert_eq!(c.dictionary, vec!["Kubernetes", "whisper.cpp"]);
         assert_eq!(c.cleanup.provider, "openai-compatible");
+        assert_eq!(c.cleanup.api_key_env, None);
         // Untouched keys must keep their defaults, not reset the struct.
         assert_eq!(c.watchdog_secs, 30);
         assert_eq!(c.cleanup.model, None);
+    }
+
+    #[test]
+    fn output_defaults_to_clipboard_and_accepts_typing() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c.output, "clipboard");
+        let c: Config = toml::from_str(r#"output = "type""#).unwrap();
+        assert_eq!(c.output, "type");
+    }
+
+    #[test]
+    fn microphone_is_warm_by_default_and_device_selection_is_optional() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!((c.microphone.as_str(), c.input_device), ("always", None));
+        assert!(c.recording_notice);
+        let quiet: Config = toml::from_str("recording_notice = false").unwrap();
+        assert!(!quiet.recording_notice);
+        let c: Config = toml::from_str("microphone = 'on-demand'\ninput_device = 'Jabra'").unwrap();
+        assert_eq!(c.input_device.as_deref(), Some("Jabra"));
+        assert!(c.on_demand());
+        for mode in ["always", "sometimes"] {
+            let c: Config = toml::from_str(&format!("microphone = '{mode}'")).unwrap();
+            assert!(!c.on_demand());
+        }
     }
 
     #[test]
@@ -225,7 +276,10 @@ mod tests {
         // by Cleanup's impl rather than needing its own.
         let secret = "sk-ant-SECRET-VALUE";
         let c = Config {
-            cleanup: Cleanup { api_key: Some(secret.into()), ..Default::default() },
+            cleanup: Cleanup {
+                api_key: Some(secret.into()),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(!format!("{c:?}").contains(secret));

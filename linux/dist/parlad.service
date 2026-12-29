@@ -1,0 +1,26 @@
+[Unit]
+Description=Parla push-to-talk dictation
+PartOf=graphical-session.target
+After=pipewire.socket
+# Three failed starts, even if each spends 15 seconds waiting for Wayland.
+StartLimitIntervalSec=90
+StartLimitBurst=3
+
+[Service]
+# The compositor can export WAYLAND_DISPLAY before binding its socket.
+# The colon leaves the shell variables for sh to expand.
+ExecStartPre=:/bin/sh -c 'cd "$XDG_RUNTIME_DIR" || exit 1; \
+    if [ -n "$WAYLAND_DISPLAY" ]; then \
+        for i in $(seq 60); do \
+            [ -S "$WAYLAND_DISPLAY" ] && exit 0; \
+            sleep 0.25; \
+        done; \
+    fi; \
+    echo "No Wayland display. Run systemctl --user import-environment WAYLAND_DISPLAY from your compositor config" >&2; \
+    exit 1'
+ExecStart=/usr/bin/parlad
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,64 @@
+name: Linux
+
+on:
+  push:
+    paths:
+      - 'linux/**'
+      - '.github/workflows/linux.yml'
+  pull_request:
+    paths:
+      - 'linux/**'
+      - '.github/workflows/linux.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-package:
+    # 22.04's PipeWire 0.3.48 lacks spa_meta_first, required by libspa 0.10.
+    # Pin 24.04 so a runner update can't silently raise the .deb's glibc floor.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: linux
+    steps:
+      - uses: actions/checkout@v4
+
+      # whisper.cpp needs CMake and bindgen. cpal builds all three audio backends.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang cmake curl libclang-dev pkg-config \
+            libasound2-dev libpipewire-0.3-dev libpulse-dev
+
+      # Cargo's workspace and lockfile live one level below the checkout root.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux
+          # whisper-rs-sys doesn't track changes to GGML_NATIVE for rebuilds.
+          key: ggml-native-off
+
+      # Use the runner's stable Rust. Locked notify-rust 4.18 needs at least 1.89.
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+      # Build both binaries together. parlad owns the metadata for the one .deb.
+      - run: cargo install cargo-deb --locked --version 3.8.0
+      - run: |
+          cargo build --workspace --release --locked
+          shopt -s globstar
+          grep -Fx 'GGML_NATIVE:BOOL=OFF' target/release/build/whisper-rs-sys*/**/out/build/CMakeCache.txt
+        env:
+          # Avoid -march=native. On x86-64 ggml still requires SSE4.2, AVX, AVX2, BMI2, FMA and F16C.
+          GGML_NATIVE: "OFF"
+      - run: cargo deb -p parlad --locked --no-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parla-linux
+          path: linux/target/debian/parla_*.deb
+          if-no-files-found: error
