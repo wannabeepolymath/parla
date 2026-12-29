@@ -525,8 +525,17 @@ async fn close(lost: Option<(audio::Capture, bool)>, released: Option<audio::Cap
     }
 }
 
+fn main() -> anyhow::Result<()> {
+    let mut cfg = Config::default();
+    if std::env::args_os().len() == 1 {
+        cfg = Config::load(&config_path());
+        audio::configure_input(&mut cfg.input_device);
+    }
+    run(cfg)
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run(cfg: Config) -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(command) = args.next() {
         let name = args.next();
@@ -540,7 +549,6 @@ async fn main() -> anyhow::Result<()> {
         let name = name.as_ref().map(|n| n.to_string_lossy());
         return Ok(parla_core::fetch::model(&path, name.as_deref()).await?);
     }
-    let cfg = Config::load(&config_path());
     if !matches!(cfg.microphone.as_str(), "always" | "on-demand") {
         eprintln!("parlad: unknown microphone {:?}, using \"always\"", cfg.microphone);
     }
@@ -576,6 +584,14 @@ async fn main() -> anyhow::Result<()> {
     // "whisper model not found at …", the one startup message that names both a
     // path and a fix.
     let transcriber = whisper::Transcriber::new(&whisper::model_path(&cfg), cfg.language.as_deref())?;
+    if cfg.input_device.is_some()
+        && !matches!(
+            std::panic::catch_unwind(|| cpal::default_host().id()),
+            Ok(cpal::HostId::PipeWire)
+        )
+    {
+        eprintln!("parlad: without native PipeWire, a brief disconnect may let the system switch microphones");
+    }
     let watchdog = Duration::from_secs(cfg.watchdog_secs);
     let sess = Arc::new(Mutex::new(Recorder::new(watchdog, cfg.on_demand())));
     // Preserve press/release order across a cold open, without locking out

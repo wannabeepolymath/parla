@@ -224,10 +224,42 @@ fn lock(ring: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
     ring.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn synthetic(name: &str) -> bool {
+    name.eq_ignore_ascii_case("input_default") || name.eq_ignore_ascii_case("sink_default")
+}
+
+fn pin_properties(selection: &mut Option<String>, existing: &str) -> Option<String> {
+    let name = selection.as_deref()?;
+    if synthetic(name) {
+        eprintln!("parlad: {name} is a default alias, leave input_device unset for the system default");
+        *selection = None;
+        return None;
+    }
+    // PipeWire accepts either a bare property list or a braced object.
+    let props = existing.trim();
+    let props = props
+        .strip_prefix('{')
+        .and_then(|p| p.strip_suffix('}'))
+        .unwrap_or(props);
+    Some(format!(
+        "{{ {props} node.dont-reconnect=true node.dont-fallback=true node.dont-move=true }}"
+    ))
+}
+
+// Called on the main thread before Tokio or any audio worker starts. cpal
+// targets the node serial but doesn't expose the stream's routing properties.
+pub fn configure_input(selection: &mut Option<String>) {
+    let existing = std::env::var("PIPEWIRE_PROPS").unwrap_or_default();
+    if let Some(props) = pin_properties(selection, &existing) {
+        std::env::set_var("PIPEWIRE_PROPS", props);
+    }
+}
+
 fn inputs(host: &cpal::Host) -> anyhow::Result<Vec<(String, cpal::Device)>> {
     Ok(host
         .input_devices()?
         .filter_map(|d| Some((d.description().ok()?.name().to_owned(), d)))
+        .filter(|(name, _)| !synthetic(name))
         .collect())
 }
 
@@ -466,6 +498,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_concrete_pins_disable_rerouting_and_keep_existing_properties() {
+        for mut selection in [None, Some("INPUT_default".into()), Some("sink_default".into())] {
+            assert_eq!(pin_properties(&mut selection, ""), None);
+            assert_eq!(selection, None);
+        }
+        for props in ["node.latency=256/48000", "{ node.latency=256/48000 }"] {
+            let mut selection = Some("Jabra".into());
+            let value = pin_properties(&mut selection, props).unwrap();
+            assert_eq!(selection.as_deref(), Some("Jabra"));
+            assert!(value.contains("node.latency=256/48000"));
+            assert!(value.contains("node.dont-reconnect=true node.dont-fallback=true node.dont-move=true"));
+            assert_eq!(value.matches('}').count(), 1);
+        }
+    }
 
     #[test]
     fn selection_is_the_first_case_insensitive_substring_or_no_device() {

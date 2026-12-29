@@ -329,13 +329,16 @@ headset() {
 }
 headset_ready() { timeout 2 pw-link -o | grep -F 'headset:capture_FL' >/dev/null; }
 pinned_replug() {
-    local player
+    local player links
     marker && expect start recording || return 1
     stop_jobs "$pin_pid"
     timeout 10 pw-play --target speech "$dir/a.wav" & player=$!
-    sleep 1.1
+    sleep .3
+    links=$(timeout 2 pw-link -l) || return 1
+    sleep .8
     headset -C speech --capture-props='stream.capture.sink=true' || return 1
-    wait "$player" && until_ready 10 reopened && expect stop ignored && unchanged &&
+    wait "$player" && [[ $links != *'<- parla_mic:capture_FL'* ]] &&
+        until_ready 10 reopened && expect stop ignored && unchanged &&
         ! grep -q 'parlad: transcribing' "$log" && dictate
 }
 run mic-replug
