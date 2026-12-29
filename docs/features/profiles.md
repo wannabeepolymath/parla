@@ -49,6 +49,11 @@ does not pretend the Hub is the dictation destination.
   bytes, 8,192 cleanup dictionary bytes. Streaming adds at most 800 bytes of
   confirmed context. Selection limits never delete saved words.
 
+Under **Extra dictionary words**, click **Add from a project folder…** and choose
+a folder of code. Parla scans it once on this Mac and adds up to 40 names from
+file names and code declarations without keeping the folder path. Delete any
+lines you don’t want, then click **Save Profile**.
+
 Whisper needs a multilingual model for **Auto-detect** or any language other
 than English. In **General → Whisper model**, choose **Download** or **Use** for
 **Base (Multilingual)** or **Small (Multilingual)**. If the profile selects

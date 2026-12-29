@@ -213,6 +213,8 @@ private struct ProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var profile: DictationProfile
     @State private var profileAtLastObservation: DictationProfile
+    @State private var projectScan: Task<[String], Never>?
+    @State private var projectMessage: String?
     let index: Int?
 
     init(model: HubModel, initial: DictationProfile, index: Int?) {
@@ -318,7 +320,11 @@ private struct ProfileEditor: View {
                             }
                         }
                     }
-                    HubSection("Extra dictionary words", footer: "One per line. Added to your main dictionary in this app.") {
+                    HubSection("Extra dictionary words", footer: projectMessage ?? "Enter one word per line for this profile.",
+                               accessory: {
+                        Button("Add from a project folder…", action: chooseProject)
+                            .buttonStyle(HubButtonStyle()).disabled(projectScan != nil)
+                    }) {
                         TextEditor(text: Binding(get: { profile.dictionary.joined(separator: "\n") }, set: {
                             profile.dictionary = $0.components(separatedBy: "\n")
                         }))
@@ -334,13 +340,37 @@ private struct ProfileEditor: View {
                 if model.saveProfile(profile, replacing: index) { dismiss() }
             }
             .buttonStyle(HubButtonStyle(kind: .primary)).keyboardShortcut(.defaultAction)
+            .disabled(projectScan != nil)
         }
         .onChange(of: profile) { new in
             model.surroundingProfileDraftChanged(from: profileAtLastObservation, to: new)
             profileAtLastObservation = new
             model.onParakeetDraftChanged()
         }
-        .onDisappear { model.refreshPreparationConfiguration() }
+        .onDisappear {
+            projectScan?.cancel()
+            model.refreshPreparationConfiguration()
+        }
+    }
+
+    private func chooseProject() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        projectMessage = "Scanning project…"
+        let scan = Task.detached(priority: .userInitiated) { ProjectWords.scan(folder) }
+        projectScan = scan
+        Task { @MainActor in
+            let names = await scan.value
+            guard !scan.isCancelled else { return }
+            projectScan = nil
+            let additions = VocabularyImportPreview.newWords(names, excluding: profile.dictionary)
+            profile.dictionary += additions
+            projectMessage = names.isEmpty ? "No project names found in that folder."
+                : "Added \(additions.count) \(additions.count == 1 ? "name" : "names"). Delete any you don't want, then save."
+        }
     }
 }
 
