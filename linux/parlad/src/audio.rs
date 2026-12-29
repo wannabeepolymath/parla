@@ -228,50 +228,28 @@ fn synthetic(name: &str) -> bool {
     name.eq_ignore_ascii_case("input_default") || name.eq_ignore_ascii_case("sink_default")
 }
 
-fn pin_properties(selection: &mut Option<String>, existing: &str) -> Option<String> {
+fn pin_properties(selection: &mut Option<String>, existing: Option<&std::ffi::OsStr>) -> Option<&'static str> {
     let name = selection.as_deref()?;
     if synthetic(name) {
         eprintln!("parlad: {name} is a default alias, leave input_device unset for the system default");
         *selection = None;
         return None;
     }
-    // Both a bare list and a braced object can end in a # comment.
-    // Put our keys inside the braces, on a fresh line of their own.
-    let mut props = existing.trim();
-    if let Some(body) = props.strip_prefix('{') {
-        // A trailing comment can itself contain a closing brace.
-        if let Some((end, _)) = body.match_indices('}').find(|(i, _)| {
-            body[i + 1..]
-                .lines()
-                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
-        }) {
-            props = &body[..end];
-        }
+    const ROUTING: &str = "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true";
+    if existing.is_some_and(|value| !value.is_empty()) {
+        eprintln!(
+            "parlad: PIPEWIRE_PROPS is set. To keep the selected microphone from switching after a brief disconnect, \
+             include {ROUTING} in PIPEWIRE_PROPS"
+        );
+        return None;
     }
-    Some(format!(
-        "{{ {props}\nnode.dont-reconnect=true node.dont-fallback=true node.dont-move=true }}"
-    ))
-}
-
-fn sets_target(props: &str) -> bool {
-    props.lines().any(|line| {
-        let code = line.split('#').next().unwrap_or_default();
-        code.match_indices("target.object").any(|(i, key)| {
-            let before = code[..i].trim_end_matches('"');
-            let after = code[i + key.len()..].trim_start_matches('"').trim_start();
-            (before.is_empty() || before.ends_with([' ', '\t', '{', ','])) && after.starts_with(['=', ':'])
-        })
-    })
+    Some(ROUTING)
 }
 
 // Called on the main thread before Tokio or any audio worker starts. cpal
 // targets the node serial but doesn't expose the stream's routing properties.
 pub fn configure_input(selection: &mut Option<String>) {
-    let existing = std::env::var("PIPEWIRE_PROPS").unwrap_or_default();
-    if let Some(props) = pin_properties(selection, &existing) {
-        if sets_target(&existing) {
-            eprintln!("parlad: PIPEWIRE_PROPS sets a target that overrides input_device");
-        }
+    if let Some(props) = pin_properties(selection, std::env::var_os("PIPEWIRE_PROPS").as_deref()) {
         std::env::set_var("PIPEWIRE_PROPS", props);
     }
 }
@@ -530,42 +508,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_concrete_pins_disable_rerouting_and_keep_existing_properties() {
-        for mut selection in [None, Some("INPUT_default".into()), Some("sink_default".into())] {
-            assert_eq!(pin_properties(&mut selection, ""), None);
-            assert_eq!(selection, None);
-        }
+    fn a_selected_input_leaves_existing_pipewire_settings_alone() {
         for props in [
-            "",
-            "node.latency=256/48000",
-            "{ node.latency=256/48000 }",
-            "node.latency=256/48000 # preserve latency",
-            "{\n # audio }\n node.latency=256/48000 # preserve latency\n}",
-            "{ node.latency=256/48000 } # keep the closing }\n\n# end",
+            "# user settings\n{ node.latency=256/48000 }",
+            "target.object=parla_mic",
+            " ",
         ] {
             let mut selection = Some("Jabra".into());
-            let value = pin_properties(&mut selection, props).unwrap();
+            assert_eq!(pin_properties(&mut selection, Some(props.as_ref())), None);
             assert_eq!(selection.as_deref(), Some("Jabra"));
-            assert_eq!(value.contains("node.latency=256/48000"), !props.is_empty());
-            let active: String = value.lines().map(|line| line.split('#').next().unwrap()).collect();
-            assert!(active.contains("node.dont-reconnect=true node.dont-fallback=true node.dont-move=true"));
-            assert_eq!(active.matches('{').count(), 1);
-            assert_eq!(active.matches('}').count(), 1);
         }
     }
 
     #[test]
-    fn only_an_explicit_pipewire_target_overrides_the_selected_input() {
-        let props = "target.object=parla_mic";
-        assert!(sets_target(props));
-        assert!(pin_properties(&mut Some("Jabra".into()), props)
-            .unwrap()
-            .contains(props));
-        assert!(sets_target("{\n target.object = 42\n}"));
-        assert!(sets_target(r#"{"target.object": "headset"}"#));
-        assert!(!sets_target("node.latency=256/48000 # target.object=42"));
-        assert!(!sets_target("my.target.object=42"));
-        assert!(!sets_target("target.objective=42"));
+    fn only_concrete_pins_set_routing_when_pipewire_settings_are_absent_or_empty() {
+        for mut selection in [None, Some("INPUT_default".into()), Some("sink_default".into())] {
+            assert_eq!(pin_properties(&mut selection, None), None);
+            assert_eq!(selection, None);
+        }
+        for existing in [None, Some("".as_ref())] {
+            let mut selection = Some("Jabra".into());
+            assert_eq!(
+                pin_properties(&mut selection, existing),
+                Some("node.dont-reconnect=true node.dont-fallback=true node.dont-move=true")
+            );
+            assert_eq!(selection.as_deref(), Some("Jabra"));
+        }
     }
 
     #[test]

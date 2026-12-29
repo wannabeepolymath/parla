@@ -95,8 +95,10 @@ refuses to record and keeps looking about every two seconds in always-on mode.
 On-demand mode tries again on your next press. A disconnect discards any
 recording in progress and sends a notification.
 
-On native PipeWire, Parla asks the system to keep a selected microphone's
-stream from switching inputs. On other audio backends, a brief disconnect may
+On native PipeWire, Parla protects a selected microphone against switching
+inputs after a brief disconnect. If `PIPEWIRE_PROPS` is nonempty, Parla leaves
+it unchanged. Include `node.dont-reconnect=true node.dont-fallback=true node.dont-move=true`
+in that variable to keep this protection. On other audio backends, a brief disconnect may
 let the system switch microphones before Parla detects it. Leave `input_device`
 unset to follow the system default. The aliases `input_default` and
 `sink_default` also use the default input and print a warning.
