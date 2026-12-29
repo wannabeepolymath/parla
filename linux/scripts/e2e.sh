@@ -111,6 +111,24 @@ until_ready 10 display_ready
 if [[ ${PARLA_COMPOSITOR:-sway} != sway ]]; then
     timeout 10 wayland-info >"$dir/wayland.log"
 fi
+if [[ ${PARLA_COMPOSITOR:-sway} == mutter ]]; then
+    # Headless Mutter starts without a keyboard. wl-copy and wl-paste need
+    # one to get focus. Keep the private session alive (python3-dbus).
+    timeout 10 gdbus wait --session org.gnome.Mutter.RemoteDesktop
+    python3 - >"$dir/keyboard.log" 2>&1 <<'PY' &
+import dbus, signal
+bus = dbus.SessionBus()
+name = 'org.gnome.Mutter.RemoteDesktop'
+desktop = dbus.Interface(bus.get_object(name, '/org/gnome/Mutter/RemoteDesktop'), name)
+session = dbus.Interface(bus.get_object(name, desktop.CreateSession()), name + '.Session')
+session.Start()
+session.NotifyKeyboardKeysym(0xffe1, True)  # Shift creates the keyboard before any clients open.
+session.NotifyKeyboardKeysym(0xffe1, False)
+signal.pause()
+PY
+    keyboard_ready() { timeout 2 wayland-info | grep -E 'capabilities:.*keyboard' >/dev/null; }
+    until_ready 10 keyboard_ready
+fi
 
 sink_ready() { timeout 2 pw-link -o | grep -F 'speech:monitor_FL' >/dev/null; }
 mic_ready() {
@@ -168,7 +186,12 @@ play() {
 paste() { timeout 2 wl-paste --no-newline; }
 has_marker() { [[ $(paste) == unchanged ]]; }
 marker() {
-    wl-copy --foreground unchanged >"$dir/copy.log" 2>&1 &
+    if [[ ${PARLA_COMPOSITOR:-sway} == mutter ]]; then
+        # Both helpers need focus. Let the writer claim the selection before reading.
+        timeout 5 wl-copy unchanged >"$dir/copy.log" 2>&1 || return 1
+    else
+        wl-copy --foreground unchanged >"$dir/copy.log" 2>&1 &
+    fi
     until_ready 5 has_marker
 }
 words() {

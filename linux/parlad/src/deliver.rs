@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use wl_clipboard_rs::copy::{MimeType, Options, Source};
+use wl_clipboard_rs::copy::{Error as CopyError, MimeType, Options, Source};
 
 /// Re-exported so the pipeline can say how long a notification stays up without
 /// taking a direct dependency on the notification crate.
@@ -19,6 +19,15 @@ pub use notify_rust::Timeout;
 /// latency budget: anything under it is invisible, and past it the desktop has
 /// bigger problems than this dictation.
 const HANDOVER_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub struct WlCopyFailed;
+
+impl std::fmt::Display for WlCopyFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("wl-copy failed")
+    }
+}
 
 /// Keep the typing failure even if the clipboard fails too. A paste or a
 /// retry could duplicate the part that reached the focused window.
@@ -127,17 +136,62 @@ async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<
 /// copied since. `prepare_copy` only *queues* `set_selection`; nothing reaches
 /// the compositor until `serve` flushes it, and `handoff` decides first.
 ///
-/// The selection is served by that thread for as long as **this process**
-/// lives — it is not a fork, and it does not outlive the daemon.
+/// The native selection lives in this process. Without data-control, wl-copy
+/// can briefly take focus and fork a separate process to serve the selection.
 pub async fn to_clipboard(text: &str) -> anyhow::Result<()> {
-    let text = text.to_string();
+    let bytes = text.as_bytes().to_vec().into_boxed_slice();
     let prepare = move || {
         let mut opts = Options::new();
         opts.foreground(true);
-        Ok(opts.prepare_copy(Source::Bytes(text.into_bytes().into_boxed_slice()), MimeType::Text)?)
+        Ok(opts.prepare_copy(Source::Bytes(bytes), MimeType::Text)?)
     };
     // Nobody listens for errors once serving; the selection is ours until taken.
-    handoff(HANDOVER_TIMEOUT, prepare, |copy| drop(copy.serve())).await
+    let native = handoff(HANDOVER_TIMEOUT, prepare, |copy| drop(copy.serve())).await;
+    copy_fallback(native, text, Command::new("wl-copy"), HANDOVER_TIMEOUT).await
+}
+
+async fn copy_fallback(
+    native: anyhow::Result<()>,
+    text: &str,
+    mut cmd: Command,
+    limit: Duration,
+) -> anyhow::Result<()> {
+    let Err(error) = native else { return Ok(()) };
+    if !matches!(
+        error.downcast_ref::<CopyError>(),
+        Some(CopyError::MissingProtocol {
+            name: "ext-data-control, or wlr-data-control",
+            version: 1
+        })
+    ) {
+        return Err(error);
+    }
+
+    // Default wl-copy forks. Its serving process must not hold our output pipes.
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| anyhow::Error::msg(WlCopyFailed))?;
+    let run = async {
+        child
+            .stdin
+            .as_mut()
+            .expect("piped stdin")
+            .write_all(text.as_bytes())
+            .await?;
+        child.wait().await
+    };
+    match tokio::time::timeout(limit, run).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(_) => Err(anyhow::Error::msg(WlCopyFailed)),
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(anyhow::Error::msg(WlCopyFailed))
+        }
+    }
 }
 
 /// Runs `prepare` on its own thread, then `publish` — unless the caller gave
@@ -209,6 +263,71 @@ mod tests {
     async fn copied(text: &str) -> anyhow::Result<()> {
         assert_eq!(text, WORDS);
         Ok(())
+    }
+
+    fn missing_control() -> anyhow::Result<()> {
+        Err(CopyError::MissingProtocol {
+            name: "ext-data-control, or wlr-data-control",
+            version: 1,
+        }
+        .into())
+    }
+
+    #[tokio::test]
+    async fn wl_copy_gets_the_exact_text_only_on_stdin() {
+        let cmd = script(
+            r#"[ "$#" = 0 ] && [ "$(cat && printf .)" = 'Café at six?
+
+  See you there. 😊.' ]"#,
+        );
+        copy_fallback(missing_control(), WORDS, cmd, HANDOVER_TIMEOUT)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn wl_copy_skips_native_success_and_unrelated_errors() {
+        copy_fallback(Ok(()), WORDS, script("exit 1"), HANDOVER_TIMEOUT)
+            .await
+            .unwrap();
+        for error in [
+            CopyError::NoSeats,
+            CopyError::MissingProtocol {
+                name: "other",
+                version: 1,
+            },
+        ] {
+            let result = copy_fallback(Err(error.into()), WORDS, script("cat >/dev/null"), HANDOVER_TIMEOUT).await;
+            assert!(result.unwrap_err().is::<CopyError>());
+        }
+    }
+
+    #[tokio::test]
+    async fn wl_copy_missing_or_nonzero_keeps_the_install_hint() {
+        for cmd in [Command::new("/nonexistent/wl-copy"), script("cat >/dev/null; exit 7")] {
+            let error = copy_fallback(missing_control(), WORDS, cmd, HANDOVER_TIMEOUT)
+                .await
+                .unwrap_err();
+            assert!(error.is::<WlCopyFailed>());
+        }
+    }
+
+    #[tokio::test]
+    async fn wl_copy_timeout_kills_the_child_even_during_a_blocked_write() {
+        let dir = std::env::temp_dir().join(format!("parla-copy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut cmd = script("echo $$ > pid; exec sleep 5");
+        cmd.current_dir(&dir);
+        let long = "x".repeat(5_000_000);
+        let run = copy_fallback(missing_control(), &long, cmd, Duration::from_millis(500));
+        let error = tokio::time::timeout(Duration::from_secs(3), run)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.is::<WlCopyFailed>());
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
     }
 
     #[tokio::test]

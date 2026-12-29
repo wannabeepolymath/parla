@@ -173,18 +173,32 @@ exited. Copying avoids these keystroke errors.
 
 If `wtype` is missing, fails or times out, Parla copies the entire dictation
 with its original line breaks and tells you why. Check for any text already
-typed before pasting. GNOME and KDE lack the required typing protocol and
-fall back to the clipboard today.
+typed before pasting. On GNOME and KDE, use clipboard mode. Their Wayland
+compositors lack the virtual keyboard protocol that `wtype` needs.
+
+Parla normally serves the clipboard itself, including on sway and KDE.
+On GNOME and other compositors without Wayland data-control, install
+`wl-clipboard` so Parla can send the text to `wl-copy` over stdin. This can
+briefly move focus away from your editor. The helper can keep serving the
+text after Parla exits. If it fails or takes over five seconds to start
+serving, check the notification for your recovery copy.
 
 ## Hotkey
 
     parlactl setup
 
-This prints a config snippet. **Paste it into your own compositor config**
+This prints instructions without changing your settings. It works even if
+`parlad` is stopped.
+
+**GNOME and KDE Plasma on Wayland:** Run the printed commands in a terminal.
+The shortcut runs `parlactl toggle`. Press Super+Shift+T once to start, speak,
+press it again to stop, then paste. Choose a different combination if that
+one is taken. On KDE, sign out and back in to load the shortcut.
+
+**sway, Hyprland and river-classic:** Paste the printed snippet into your config
 (`~/.config/sway/config`, `~/.config/hypr/hyprland.conf`,
 `~/.config/river/init`) and reload the compositor — `swaymsg reload`,
-`hyprctl reload`, or re-running `~/.config/river/init`. `parlactl setup` does
-not edit anything for you, and it works whether or not `parlad` is running.
+`hyprctl reload`, or re-running `~/.config/river/init`.
 
 The default hotkey is **Right Ctrl, held down**. Hold it for as long as you are
 speaking and release when you are done — a tap does nothing useful, because it
@@ -197,9 +211,8 @@ character.
 This uses your compositor's own keybinding system, so Parla needs **no special
 permissions** — no `input` group, no udev rule, no root.
 
-niri and river ≥0.4 cannot express a key-release binding at all and need the
-evdev backend, which is not in this milestone. `parlactl setup` says so instead
-of printing a snippet that would silently do nothing.
+On desktops without release bindings, including niri and river ≥0.4,
+one ordinary shortcut running `parlactl toggle` is sufficient for toggle mode.
 
 ## Run
 

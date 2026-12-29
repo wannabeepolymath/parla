@@ -595,6 +595,13 @@ the clipboard unchanged, saved each transcript in
 `last-dictation.txt` (0600) and returned to Idle. Check physical shortcuts,
 visible notifications and clipboard history in real Plasma and GNOME sessions.
 
+2026-12-29 follow-up with the `wl-copy` fallback and debug binaries. A focused
+GTK client on Mutter read the full transcript in both output modes. Focus
+briefly left and returned. KWin and sway copied without invoking the helper.
+With `python3-dbus` and `gdbus` supplying the Mutter seat, 6/8 cases passed.
+Dictate and device-rate copied the expected words but failed the privacy
+check because this build of whisper.cpp logged the token “Americans”.
+
 ## Sign-off
 
 | Field | Value |

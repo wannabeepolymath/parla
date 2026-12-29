@@ -300,7 +300,12 @@ fn delivered(
             } else {
                 "shown only here".into()
             };
-            let body = format!("{} ({recovery}){}", out.text, fallback(why));
+            let hint = if e.is::<deliver::WlCopyFailed>() {
+                " (wl-copy failed — install wl-clipboard)"
+            } else {
+                ""
+            };
+            let body = format!("{} ({recovery}){hint}{}", out.text, fallback(why));
             let message = ("Parla — clipboard failed", body, deliver::Timeout::Never);
             let log = delivery_log(&message, "clipboard failed", &out.text, log_transcripts);
             return (message, log);
@@ -1056,6 +1061,24 @@ mod tests {
             assert_eq!(body, format!("{text} (shown only here)"));
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wl_copy_hint_is_fixed_and_keeps_recovery_and_typing_warnings() {
+        let message = |e| {
+            let failed = deliver::Delivery::Failed(e, Some("wtype failed"));
+            delivered(failed, outcome("Private", None), false, None).0
+        };
+        assert_eq!(
+            message(anyhow::anyhow!("sensitive detail")).1,
+            "Private (shown only here) (could not type — wtype failed)"
+        );
+        let (_, body, timeout) = message(anyhow::Error::msg(deliver::WlCopyFailed).context("sensitive detail"));
+        assert_eq!(
+            body,
+            "Private (shown only here) (wl-copy failed — install wl-clipboard) (could not type — wtype failed)"
+        );
+        assert_eq!(timeout, deliver::Timeout::Never);
     }
 
     #[test]
