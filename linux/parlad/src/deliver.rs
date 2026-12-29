@@ -63,9 +63,10 @@ async fn send_with(
     let fallback = if output != "type" {
         None
     } else {
-        // ponytail: typing loses paragraph breaks until we can identify the
-        // focused app or offer per-app settings. Enter could submit a form.
-        match type_text(command, &flatten_newlines(text), limit).await {
+        // wtype maps controls to keys like Return, Tab and BackSpace.
+        // Treat them like line breaks so aligned printable spaces survive.
+        let line = flatten_newlines(&text.replace(char::is_control, "\n"));
+        match type_text(command, &line, limit).await {
             Ok(()) => return Delivery::Typed,
             Err(why) => Some(why),
         }
@@ -79,6 +80,8 @@ async fn send_with(
 async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<(), &'static str> {
     // argv is public in /proc. Keep the transcript on stdin.
     let mut child = command
+        // In the C locale, wtype exits successfully at the first non-ASCII byte.
+        .env("LC_ALL", "C.UTF-8")
         .args(["-s", WTYPE_DELAY_MS, "-"])
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
@@ -213,6 +216,36 @@ mod tests {
         let cmd = script(r#"[ "$0 $*" = '-s 20 -' ] && [ "$(cat)" = 'Café at six? See you there. 😊' ]"#);
         let r = send_with("type", WORDS, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
         assert!(matches!(r, Delivery::Typed));
+    }
+
+    #[tokio::test]
+    async fn typing_uses_utf8_even_in_the_c_locale() {
+        let mut cmd = script(r#"[ "$(locale charmap)" = UTF-8 ] && [ "$(cat)" = 'Meet at Café — 東京 at six.' ]"#);
+        cmd.env("LC_ALL", "C");
+        type_text(cmd, "Meet at Café — 東京 at six.", HANDOVER_TIMEOUT)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn typing_flattens_controls_but_keeps_printable_spacing() {
+        let text = "Café  at six?\rMeet\tme \u{8}\u{1b}\u{7f} by\u{85}the\0door. 😊";
+        let cmd = script(r#"[ "$(cat)" = 'Café  at six? Meet me by the door. 😊' ]"#);
+        let r = send_with("type", text, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
+        assert!(matches!(r, Delivery::Typed));
+    }
+
+    #[tokio::test]
+    async fn clipboard_and_typing_fallback_keep_the_original_controls() {
+        let text = "Monday\tCafé\rTuesday\tOffice\r\n";
+        for mode in ["clipboard", "type"] {
+            let r = send_with(mode, text, script("exit 1"), HANDOVER_TIMEOUT, async |copied| {
+                assert_eq!(copied, text);
+                Ok(())
+            })
+            .await;
+            assert!(matches!(r, Delivery::Copied(_)));
+        }
     }
 
     #[tokio::test]

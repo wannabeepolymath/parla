@@ -29,6 +29,8 @@ anyone has run here, so expect to translate it into your distro's package names.
 
     cd linux && cargo build --release
 
+By default, a source build tunes whisper.cpp for the CPU of the machine that builds it.
+
 Binaries land in `linux/target/release/{parlad,parlactl}`. Put both somewhere on
 your PATH — your compositor spawns `parlactl` by name, and it inherits the PATH
 the compositor itself was started with (a display manager's PATH is often
@@ -155,8 +157,9 @@ headers. Restart `parlad` after making changes.
   yourself. Copying replaces the previous clipboard contents.
 - `output = "type"` uses `wtype` on the daemon's PATH and your
   compositor's Wayland virtual keyboard protocol. Keep the target field
-  focused until typing finishes. Parla replaces line breaks with spaces so
-  Enter won't send a message or submit a form mid-dictation.
+  focused until typing finishes. Parla replaces runs of control characters
+  (including line breaks and tabs) with a space so typing won't submit a
+  form, switch fields or erase text mid-dictation.
   Speed depends on the compositor and tops out around 250 characters per
   second with `wtype` 0.4. A long dictation can take several seconds to appear.
 

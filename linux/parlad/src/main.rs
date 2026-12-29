@@ -503,6 +503,7 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(hook) = private_hook(cfg.log_transcripts) {
         std::panic::set_hook(Box::new(hook));
+        whisper::install_private_logging();
     }
     eprintln!("parlad: {}", cleanup::destination(&cfg.cleanup));
     if !matches!(cfg.output.as_str(), "type" | "clipboard") {

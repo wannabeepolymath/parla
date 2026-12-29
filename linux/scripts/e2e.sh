@@ -181,6 +181,11 @@ ms() { date +%s%3N; }
 changed() {
     clip=$(paste) && [[ -n $clip && $clip != unchanged ]]
 }
+private_log() {
+    # Only check after parlad has logged the outcome. A read error also fails.
+    grep -Eiq 'fellow|americans|country' "$log" && return 1
+    [[ $? == 1 ]]
+}
 dictate() {
     local clip start
     marker && play "$wav" || return 1
@@ -188,7 +193,8 @@ dictate() {
     expect stop processing && until_ready "$transcription_secs" changed || return 1
     echo "stop to clipboard $(( $(ms) - start )) ms: $clip"
     # Default config: the words reach the clipboard and never the log.
-    words "$clip" fellow americans country && ! grep -qi americans "$log"
+    words "$clip" fellow americans country &&
+        until_ready 5 grep -qF 'parlad: Parla — Copied' "$log" && private_log
 }
 cancel_recording() {
     marker && play "$dir/a.wav" && expect cancel cancelled && expect status Idle || return 1
@@ -219,7 +225,7 @@ second_dictation() {
         play "$dir/b.wav" && expect stop processing &&
         until_ready "$((2 * transcription_secs))" two_copies && until_ready 5 second_ready || return 1
     echo "second clipboard: $clip"
-    [[ ! ${clip,,} =~ fellow|american ]]
+    [[ ! ${clip,,} =~ fellow|american ]] && private_log
 }
 no_model() {
     local result=0
@@ -235,7 +241,7 @@ no_compositor() {
         kill -0 "$daemon_pid" && expect status Idle || return 1
     # With no clipboard and no log, the words survive in a private file.
     local kept=$XDG_RUNTIME_DIR/parla/last-dictation.txt
-    [[ $(stat -c %a "$kept") == 600 ]] && words "$(cat "$kept")" fellow americans country
+    [[ $(stat -c %a "$kept") == 600 ]] && words "$(cat "$kept")" fellow americans country && private_log
 }
 report() {
     local verdict=$1
