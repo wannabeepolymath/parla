@@ -86,6 +86,7 @@ fn lock(l: &StdMutex<Ledger>) -> std::sync::MutexGuard<'_, Ledger> {
 
 /// One finished recording. `epoch` is the ledger's when the key was released.
 struct Job {
+    notice: Option<deliver::OutcomeNotice>,
     epoch: u64,
     recording: audio::Recording,
 }
@@ -148,9 +149,10 @@ impl App {
     ///
     /// The whole pipeline's single notification is sent from here, and it is the
     /// only `notify` on this path.
-    async fn finish(self: Arc<Self>, job: Job) {
+    async fn finish(self: Arc<Self>, mut job: Job) {
+        let notice = job.notice.take();
         let log_transcripts = self.cfg.log_transcripts;
-        let ((summary, body, timeout), log) = match self.dictate(job).await {
+        let (message, log) = match self.dictate(job).await {
             Ok((result, out)) => {
                 let runtime = std::env::var_os("XDG_RUNTIME_DIR");
                 delivered(result, out, log_transcripts, runtime.as_deref())
@@ -158,7 +160,7 @@ impl App {
             Err(reason) => (("Parla", reason.into(), TOAST), format!("Parla — {reason}")),
         };
         eprintln!("parlad: {log}");
-        deliver::notify(summary, &body, timeout);
+        deliver::notify(message, notice);
     }
 
     /// Return the full result so `finish` can keep the notification and the
@@ -405,6 +407,7 @@ fn private_hook(log_transcripts: bool) -> Option<fn(&std::panic::PanicHookInfo<'
 
 // A single mutex owns the session and the stream whose mark it authorises.
 struct Recorder {
+    notice: deliver::RecordingNotice,
     session: Session,
     capture: Option<audio::Capture>,
     on_demand: bool,
@@ -414,6 +417,7 @@ struct Recorder {
 impl Recorder {
     fn new(watchdog: Duration, on_demand: bool) -> Self {
         Self {
+            notice: deliver::RecordingNotice::default(),
             session: Session::new(watchdog),
             capture: None,
             on_demand,
@@ -442,6 +446,9 @@ impl Recorder {
             return None;
         }
         let discarded = self.session.handle(Command::Cancel, Instant::now()) == Edge::Cancelled;
+        if discarded {
+            self.notice.end(Some("Microphone disconnected — recording discarded"));
+        }
         Some((self.capture.take()?, discarded))
     }
 
@@ -451,6 +458,7 @@ impl Recorder {
         }
         self.session.handle(Command::Cancel, now);
         self.capture.as_ref().unwrap().take_since_mark();
+        self.notice.end(Some("Recording timed out — discarded"));
         (true, self.release())
     }
 
@@ -513,11 +521,8 @@ async fn open(recorder: &Mutex<Recorder>, cfg: &Config) {
 }
 
 async fn close(lost: Option<(audio::Capture, bool)>, released: Option<audio::Capture>) {
-    if let Some((_, discarded)) = &lost {
+    if lost.is_some() {
         eprintln!("parlad: microphone disconnected");
-        if *discarded {
-            deliver::notify("Parla", "Microphone disconnected — recording discarded", TOAST);
-        }
     }
     if let Some(mic) = released.or_else(|| lost.map(|(mic, _)| mic)) {
         // cpal can join a driver thread in Drop.
@@ -636,7 +641,6 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             }
             if expired {
                 eprintln!("parlad: watchdog fired, discarding recording");
-                deliver::notify("Parla", "Recording timed out — discarded", TOAST);
             }
         }
     });
@@ -693,6 +697,11 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
                 Err(reason) => reason,
                 Ok(Edge::Began) => {
                     capture().mark();
+                    if app.cfg.recording_notice {
+                        r.notice.begin(Duration::from_secs(
+                            app.cfg.watchdog_secs.clamp(1, audio::RING_SECS) + 2,
+                        ));
+                    }
                     "recording"
                 }
                 Ok(Edge::Finished) => {
@@ -703,6 +712,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
                     let job = Job {
                         epoch: lock(&app.ledger).enqueue(),
                         recording: capture().take_since_mark(),
+                        notice: r.notice.processing(),
                     };
                     // The worker task owns the receiver for the daemon's life.
                     jobs.send(job).expect("job worker stopped");
@@ -710,6 +720,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
                 }
                 Ok(Edge::Cancelled) => {
                     capture().take_since_mark(); // discard
+                    r.notice.end(None);
                     "cancelled"
                 }
                 // Pending jobs need a cancel of their own while idle; a cancel
@@ -721,7 +732,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             drop(r);
             close(lost, released).await;
             if edge.is_err() {
-                deliver::notify("Parla", "No microphone available", TOAST);
+                deliver::notify(("Parla", "No microphone available".into(), TOAST), None);
             }
             reply.into()
         }
@@ -780,8 +791,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn on_demand_watchdog_releases_only_an_expired_recording() {
+    #[tokio::test]
+    async fn on_demand_watchdog_releases_only_an_expired_recording() {
         let now = Instant::now();
         let mut r = Recorder::new(Duration::from_secs(2), true);
         r.capture = Some(audio::Capture::fake());
@@ -808,8 +819,8 @@ mod tests {
         assert!(r.capture.is_some());
     }
 
-    #[test]
-    fn a_disconnect_discards_only_an_active_recording_and_only_once() {
+    #[tokio::test]
+    async fn a_disconnect_discards_only_an_active_recording_and_only_once() {
         let unavailable = Err(cpal::Error::new(cpal::ErrorKind::HostUnavailable));
         for (active, result) in [(false, Ok(false)), (true, Ok(false)), (true, unavailable)] {
             let mut r = Recorder::new(Duration::from_secs(30), false);
@@ -955,6 +966,7 @@ mod tests {
 
     fn job(epoch: u64, len: usize) -> Job {
         Job {
+            notice: None,
             epoch,
             recording: audio::Recording {
                 samples: vec![0.0; len],
