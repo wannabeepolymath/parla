@@ -21,6 +21,10 @@ public struct DictationProfile: Codable, Equatable, Identifiable, Sendable {
     public var targetKind: ProfileTargetKind = .app
     public var target: String = ""
     public var cleanup: ProfileCleanup = .inherit
+    /// Omit the key when off to preserve the profile shape used for Nearby text approval.
+    public var originalText: Bool? {
+        didSet { if originalText == false { originalText = nil } }
+    }
     public var style: ProfileStyle? = nil
     public var recognitionEngine: RecognitionEngine? = nil
     public var appleSpeechLocale: String? = nil
@@ -35,7 +39,7 @@ public struct DictationProfile: Codable, Equatable, Identifiable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, enabled, targetKind, target, cleanup, style, recognitionEngine, appleSpeechLocale
+        case id, name, enabled, targetKind, target, cleanup, originalText, style, recognitionEngine, appleSpeechLocale
         case parakeetModelID, parakeetLanguageFilter, whisperModelPath, cleanupModel, dictionary
         case language = "dictationLanguage"
     }
@@ -52,6 +56,7 @@ public struct DictationProfile: Codable, Equatable, Identifiable, Sendable {
         target = try c.decode(String.self, forKey: .target)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         cleanup = try c.decodeIfPresent(ProfileCleanup.self, forKey: .cleanup) ?? .inherit
+        originalText = try c.decodeIfPresent(Bool.self, forKey: .originalText) == true ? true : nil
         style = try c.decodeIfPresent(ProfileStyle.self, forKey: .style)
         recognitionEngine = try c.decodeIfPresent(RecognitionEngine.self, forKey: .recognitionEngine)
         if c.contains(.appleSpeechLocale), !(try c.decodeNil(forKey: .appleSpeechLocale)) {
@@ -149,6 +154,7 @@ public enum ProfileResolver {
             case .off: effective.cleanupEnabled = false
             case .on: effective.cleanupEnabled = true
             }
+            if winner.originalText == true { effective.outputMode = .raw }
             if let style = winner.style { effective.cleanupStyle = style }
             if let model = winner.cleanupModel, !effective.usesAppleIntelligence {
                 if effective.cleanup.provider == "openai-compatible" { effective.cleanup.model = model }

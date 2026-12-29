@@ -76,6 +76,101 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(r.settings.cleanup.baseURL, s.cleanup.baseURL)
     }
 
+    func testOriginalTextOverridesAllOutputModesAndKeepsProfileWordsFirst() async {
+        var s = Settings()
+        var p = profile(.app, "com.example.Chat")
+        p.originalText = true
+        p.dictionary = ["Aarav", "Panaji"]
+        s.dictionary = ["Global"]
+        s.profiles = [p]
+        let preset = TransformPreset(name: "Shorten", instruction: "Make it shorter.")
+        s.transformPresets = [preset]; s.selectedPresetID = preset.id
+        s.snippets = ["sign off": "Thanks, Aarav"]
+        s.replacements = [.init(source: "eta", replacement: "ETA")]
+        for mode in DictationOutputMode.allCases {
+            s.outputMode = mode
+            let result = ProfileResolver.resolve(s, at: .init(bundleID: p.target))
+            XCTAssertEqual(result.settings.outputMode, .raw, "\(mode)")
+            XCTAssertEqual(result.settings.dictionary, ["Aarav", "Panaji", "Global"])
+            let pipeline = Pipeline(outputSettings: result.settings, bundleID: p.target) { _ in
+                XCTFail("Original text must skip the provider")
+                throw CancellationError()
+            }
+            for transcript in ["sign off", "eta kya hai"] {
+                let output = await pipeline.clean(transcript: transcript)
+                XCTAssertEqual(output.text, transcript)
+                XCTAssertNil(output.failure)
+            }
+        }
+    }
+
+    func testOriginalTextWinsEvenWhenProfileCleanupIsOn() {
+        var s = Settings()
+        s.cleanupEnabled = false
+        var p = profile(.app, "com.example.Chat")
+        p.originalText = true; p.cleanup = .on
+        s.profiles = [p]
+        let result = ProfileResolver.resolve(s, at: .init(bundleID: p.target))
+        XCTAssertEqual(result.settings.outputMode, .raw)
+        XCTAssertTrue(result.settings.cleanupEnabled)
+    }
+
+    func testExistingCleanupChoicesPreserveGlobalOutputMode() {
+        var s = Settings()
+        var p = profile(.app, "com.example.Chat")
+        for mode in DictationOutputMode.allCases {
+            s.outputMode = mode
+            for enabled in [false, true] {
+                s.cleanupEnabled = enabled
+                for (choice, expected) in [(ProfileCleanup.inherit, enabled), (.off, false), (.on, true)] {
+                    p.cleanup = choice
+                    s.profiles = [p]
+                    let result = ProfileResolver.resolve(s, at: .init(bundleID: p.target))
+                    XCTAssertEqual(result.settings.outputMode, mode, "\(choice)")
+                    XCTAssertEqual(result.settings.cleanupEnabled, expected, "\(mode) \(enabled) \(choice)")
+                }
+            }
+        }
+    }
+
+    func testUnmatchedDestinationKeepsGlobalOutputMode() {
+        var s = Settings()
+        var p = profile(.app, "com.example.Chat")
+        p.originalText = true
+        s.profiles = [p]
+        for mode in DictationOutputMode.allCases {
+            s.outputMode = mode
+            XCTAssertEqual(ProfileResolver.resolve(s, at: .init(bundleID: "com.example.Mail")).settings.outputMode, mode)
+        }
+    }
+
+    func testOriginalTextRoundTripsAndIgnoresUnknownProfileKeys() throws {
+        var p = profile(.app, "com.example.Chat")
+        p.originalText = true
+        let data = try JSONEncoder().encode(p)
+        XCTAssertEqual(try JSONDecoder().decode(DictationProfile.self, from: data), p)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["originalText"] as? Bool, true)
+        object["futureOption"] = "unknown"
+        let future = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertEqual(try JSONDecoder().decode(DictationProfile.self, from: future), p)
+    }
+
+    func testLegacyAndExplicitlyOffProfilesOmitOriginalText() throws {
+        var object: [String: Any] = ["id": UUID().uuidString, "name": "Chat", "targetKind": "app",
+                                     "target": "com.example.Chat", "cleanup": "off"]
+        for flag in [nil, false] as [Bool?] {
+            object["originalText"] = flag
+            let data = try JSONSerialization.data(withJSONObject: object)
+            var p = try JSONDecoder().decode(DictationProfile.self, from: data)
+            XCTAssertNil(p.originalText)
+            XCTAssertEqual(p.cleanup, .off)
+            p.originalText = false
+            let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as? [String: Any])
+            XCTAssertFalse(encoded.keys.contains("originalText"))
+        }
+    }
+
     func testOldSettingsDefaultEmptyAndProfilesRoundTripStrictly() throws {
         let legacy = try JSONDecoder().decode(Settings.self, from: Data("{\"dictionary\":[\"keep\"]}".utf8))
         XCTAssertTrue(legacy.profiles.isEmpty); XCTAssertTrue(legacy.cleanupEnabled)

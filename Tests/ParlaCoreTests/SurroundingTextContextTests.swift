@@ -57,6 +57,16 @@ func b26CoreResponse(_ request: URLRequest, model: String? = "exact-model", text
 }
 
 final class SurroundingTextContextTests: XCTestCase {
+    func testOnlineNearbyTextApprovalRequiresOriginalTextOff() throws {
+        let d = try B26CoreDocument()
+        var settings = d.store.load()
+        XCTAssertNil(settings.profiles[0].originalText)
+        _ = try d.enable()
+        settings.profiles[0].originalText = true
+        d.bytes = try JSONEncoder().encode(settings)
+        XCTAssertThrowsError(try d.store.reviewSurroundingText(profileID: d.id))
+    }
+
     func testProfileWithDictationLanguageCanStillReviewNearbyText() throws {
         let d = try B26CoreDocument()
         try d.patch { root in

@@ -156,7 +156,8 @@ struct HubProfilesView: View {
         HubRow("Profile") { HubValue(result.name) }
         HubDivider()
         HubRow("Cleanup") {
-            HubValue((result.settings.cleanupEnabled ? "On" : "Off") + " · " + result.settings.cleanupStyle.rawValue.capitalized)
+            HubValue(result.settings.outputMode == .raw ? "Original text" :
+                (result.settings.cleanupEnabled ? "On" : "Off") + " · " + result.settings.cleanupStyle.rawValue.capitalized)
         }
         HubDivider()
         HubRow("Dictation language") { HubValue(DictationLanguage.name(result.settings.language)) }
@@ -180,7 +181,9 @@ struct HubProfilesView: View {
             if let app = installedAppName(profile.target), app.caseInsensitiveCompare(profile.name) != .orderedSame { parts.append(app) }
         }
         if let style = profile.style { parts.append(style.rawValue.capitalized) }
-        if profile.cleanup == .off { parts.append("Cleanup off") } else if profile.cleanup == .on { parts.append("Cleanup on") }
+        if profile.originalText == true { parts.append("Original text") }
+        else if profile.cleanup == .off { parts.append("Cleanup off") }
+        else if profile.cleanup == .on { parts.append("Cleanup on") }
         if let engine = profile.recognitionEngine { parts.append(engine == .appleSpeech ? "Apple Speech" : engine.rawValue.capitalized) }
         if let code = profile.language { parts.append(DictationLanguage.name(code == "auto" ? nil : code)) }
         return parts.isEmpty ? "Uses global settings" : parts.joined(separator: " · ")
@@ -208,7 +211,7 @@ struct HubProfilesView: View {
     }
 }
 
-private struct ProfileEditor: View {
+struct ProfileEditor: View {
     @ObservedObject var model: HubModel
     @Environment(\.dismiss) private var dismiss
     @State private var profile: DictationProfile
@@ -260,6 +263,10 @@ private struct ProfileEditor: View {
                             }
                             .hubControl()
                         }
+                        .disabled(profile.originalText == true)
+                        HubDivider()
+                        HubToggleRow("Original text", detail: "Types exactly what was heard. No cleanup, snippets or replacements.",
+                                     isOn: Binding(get: { profile.originalText == true }, set: { profile.originalText = $0 ? true : nil }))
                         HubDivider()
                         HubRow("Style") {
                             Picker("Style", selection: $profile.style) {
@@ -268,10 +275,12 @@ private struct ProfileEditor: View {
                             }
                             .hubControl()
                         }
+                        .disabled(profile.originalText == true)
                         HubDivider()
                         HubRow("Cleanup model", detail: "Optional") {
                             TextField("Cleanup model", text: optBinding($profile.cleanupModel), prompt: Text("Same as global")).hubField().hubControl()
                         }
+                        .disabled(profile.originalText == true)
                     }
                     HubSection("Speech") {
                         HubRow("Engine") {

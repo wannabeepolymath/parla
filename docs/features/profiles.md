@@ -26,6 +26,9 @@ does not pretend the Hub is the dictation destination.
 
 ## Controls and timing
 
+- Turn on **Original text** to type what speech recognition heard in this app or
+  site, skipping cleanup, presets, snippets and replacements. Speech recognition
+  still uses the profile’s extra dictionary words first.
 - Cleanup: inherit / off / on. On requires the globally configured provider.
   Off skips provider creation, requests and warming, while preserving locked
   snippets, local literal replacements and original history.

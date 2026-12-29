@@ -171,6 +171,32 @@ final class UISnapshotTests: XCTestCase {
 
     // MARK: - Hub
 
+    @MainActor func testProfileEditorOriginalText() throws {
+        let rig = try makeRig("profile-editor") { settings in
+            settings.profiles[0].originalText = true
+            settings.profiles[0].dictionary = ["Aarav", "Panaji", "OpenTelemetry"]
+        }
+        func editorScroll(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, let doc = scroll.documentView,
+               doc.frame.height > scroll.contentView.bounds.height { return scroll }
+            return view.subviews.lazy.compactMap { editorScroll(in: $0) }.first
+        }
+        for (suffix, appearance) in Self.appearances {
+            let sheet = host(ProfileEditor(model: rig.hub, initial: rig.hub.settings.profiles[0], index: 0),
+                             size: NSSize(width: 580, height: 650), appearance: appearance)
+            defer { sheet.window.close() }
+            settle(0.4)
+            try write(sheet.view, "hub-profile-editor-\(suffix)")
+
+            // The sheet has a fixed-height viewport. Capture the dictionary header below the fold too.
+            let scroll = try XCTUnwrap(editorScroll(in: sheet.view))
+            let doc = try XCTUnwrap(scroll.documentView)
+            doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? doc.bounds.height - scroll.contentView.bounds.height : 0))
+            settle(0.2)
+            try write(sheet.view, "hub-profile-editor-words-\(suffix)")
+        }
+    }
+
     @MainActor func testDictionaryAddSeveral() throws {
         let rig = try makeRig("dictionary-add-several")
         try snapshotHub(rig.hub, page: .dictionary, name: "hub-dictionary-add-several", full: true)
