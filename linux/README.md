@@ -4,7 +4,8 @@ Push-to-talk dictation for sway, Hyprland and river. Hold a key, speak, release 
 Parla transcribes your speech on-device with whisper.cpp, optionally cleans it
 up with an LLM, and copies the result for you to paste.
 
-GNOME and KDE support toggle recording and optional paste at the cursor.
+GNOME and KDE support hold-to-talk on recent versions, toggle recording and
+optional paste at the cursor.
 On wlroots desktops you can also type into the focused window with `wtype`.
 
 ## Install
@@ -220,7 +221,19 @@ over five seconds to start serving, check the notification for your recovery cop
 This prints instructions without changing your settings. It works even if
 `parlad` is stopped.
 
-**GNOME and KDE Plasma on Wayland:** Run the printed commands in a terminal.
+**Hold to talk on GNOME 48+ and KDE Plasma 6.1+** requires xdg-desktop-portal
+1.19.4 or newer. If you built from source, also install the desktop entry with
+`install -Dm644 dist/io.github.wannabeepolymath.parla.desktop -t ~/.local/share/applications/`
+from the Linux workspace. The package installs it for you.
+
+With `parlad` running, run `parlactl bind-key` and approve the shortcut if
+prompted. Hold the key it prints (suggested key **F9**) while speaking and
+release to transcribe. Change the key in your desktop’s shortcut settings.
+Parla restores it at startup. If that fails, run `parlactl bind-key` again.
+On Plasma before 6.8, releasing another key during a hold can end the recording
+early. Use toggle mode if this affects you or the shortcut service is unavailable.
+
+**Toggle on GNOME and KDE Plasma on Wayland:** Run the printed commands in a terminal.
 The shortcut runs `parlactl toggle`. Press Super+Shift+T once to start, speak,
 press it again to stop, then paste unless automatic paste is on. Choose a
 different combination if that one is taken. On KDE, sign out and back in to

@@ -2,6 +2,7 @@ mod audio;
 mod deliver;
 mod portal;
 mod session;
+mod shortcut;
 mod socket;
 mod whisper;
 
@@ -417,6 +418,7 @@ struct Recorder {
     capture: Option<audio::Capture>,
     on_demand: bool,
     warned: bool,
+    from_shortcut: bool,
 }
 
 impl Recorder {
@@ -427,6 +429,7 @@ impl Recorder {
             capture: None,
             on_demand,
             warned: false,
+            from_shortcut: false,
         }
     }
 
@@ -439,11 +442,19 @@ impl Recorder {
             }
     }
 
-    fn edge(&mut self, cmd: Command, now: Instant) -> Result<Edge, &'static str> {
+    fn edge(&mut self, cmd: Command, now: Instant, shortcut: bool) -> Result<Edge, &'static str> {
+        // A CLI command might have ended the hold and started a different take.
+        if shortcut && cmd != Command::Start && !self.from_shortcut {
+            return Ok(Edge::Ignored);
+        }
         if self.capture.is_none() && matches!(cmd, Command::Start | Command::Toggle) {
             return Err("error: no microphone available");
         }
-        Ok(self.session.handle(cmd, now))
+        let edge = self.session.handle(cmd, now);
+        if edge == Edge::Began {
+            self.from_shortcut = shortcut;
+        }
+        Ok(edge)
     }
 
     fn disconnect(&mut self) -> Option<(audio::Capture, bool)> {
@@ -659,38 +670,14 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         }
     });
 
-    let path = socket::socket_path();
-    eprintln!("parlad: listening on {}", path.display());
-    socket::serve(&path, move |line| {
+    let control = app.clone();
+    let dispatch = move |cmd: Command, from_shortcut: bool| {
         let sess = sess.clone();
-        let app = app.clone();
+        let app = control.clone();
         let keys = keys.clone();
         let ready = ready.clone();
         let jobs = jobs.clone();
         async move {
-            // The `error:` prefix is the wire contract parlactl keys off to exit
-            // non-zero; keep the two in step.
-            if line.trim() == "allow-paste" {
-                if app.cfg.output != Output::Paste {
-                    return r#"error: set output = "paste" and restart parlad first"#.into();
-                }
-                let Ok(mut slot) = app.keyboard.try_lock() else {
-                    return "error: paste is busy, try again shortly".into();
-                };
-                if portal::Keyboard::active(&mut slot).is_some() {
-                    return "Paste already enabled".into();
-                }
-                return match portal::grant(false).await {
-                    Ok(session) => {
-                        *slot = session;
-                        "Paste enabled".into()
-                    }
-                    Err(e) => format!("error: could not enable paste: {e}"),
-                };
-            }
-            let Ok(cmd) = line.trim().parse::<Command>() else {
-                return format!("error: unknown command {:?}", line.trim());
-            };
             if cmd == Command::Status {
                 return format!("{:?}", sess.lock().await.session.state());
             }
@@ -723,7 +710,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             // Nothing below awaits: `mark` is one store, `take_since_mark` is a
             // memcpy, and an unbounded `send` never waits. The watchdog waits
             // for that copy and nothing more — never for whisper.
-            let edge = r.edge(cmd, Instant::now());
+            let edge = r.edge(cmd, Instant::now(), from_shortcut);
             let capture = || r.capture.as_ref().expect("recording without a microphone");
             let reply = match edge {
                 Err(reason) => reason,
@@ -757,7 +744,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
                 }
                 // Pending jobs need a cancel of their own while idle; a cancel
                 // while recording discards only the recording.
-                Ok(Edge::Ignored) if cmd == Command::Cancel => cancel_idle(&app.ledger),
+                Ok(Edge::Ignored) if cmd == Command::Cancel && !from_shortcut => cancel_idle(&app.ledger),
                 Ok(Edge::Ignored) => "ignored",
             };
             let released = r.release();
@@ -768,6 +755,47 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             }
             reply.into()
         }
+    };
+
+    let key = dispatch.clone();
+    let on_key = move |cmd| key(cmd, true);
+    let binding = shortcut::restore(on_key.clone());
+    let path = socket::socket_path();
+    eprintln!("parlad: listening on {}", path.display());
+    socket::serve(&path, move |line| {
+        let binding = binding.clone();
+        let on_key = on_key.clone();
+        let dispatch = dispatch.clone();
+        let app = app.clone();
+        async move {
+            if line.trim() == "bind-key" {
+                return shortcut::bind(&binding, on_key).await;
+            }
+            // The `error:` prefix is the wire contract parlactl keys off to exit
+            // non-zero; keep the two in step.
+            if line.trim() == "allow-paste" {
+                if app.cfg.output != Output::Paste {
+                    return r#"error: set output = "paste" and restart parlad first"#.into();
+                }
+                let Ok(mut slot) = app.keyboard.try_lock() else {
+                    return "error: paste is busy, try again shortly".into();
+                };
+                if portal::Keyboard::active(&mut slot).is_some() {
+                    return "Paste already enabled".into();
+                }
+                return match portal::grant(false).await {
+                    Ok(session) => {
+                        *slot = session;
+                        "Paste enabled".into()
+                    }
+                    Err(e) => format!("error: could not enable paste: {e}"),
+                };
+            }
+            let Ok(cmd) = line.trim().parse::<Command>() else {
+                return format!("error: unknown command {:?}", line.trim());
+            };
+            dispatch(cmd, false).await
+        }
     })
     .await
 }
@@ -775,6 +803,22 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_release_and_disconnect_leave_a_separate_cli_recording_alone() {
+        for (cmd, expected) in [(Command::Stop, Edge::Finished), (Command::Cancel, Edge::Cancelled)] {
+            let mut r = Recorder::new(Duration::from_secs(30), false);
+            r.capture = Some(audio::Capture::fake());
+            let now = Instant::now();
+            let end = now + Duration::from_secs(1);
+            assert_eq!(r.edge(Command::Start, now, true), Ok(Edge::Began));
+            assert_eq!(r.edge(cmd, end, true), Ok(expected));
+            assert_eq!(r.edge(Command::Start, end, false), Ok(Edge::Began));
+            assert_eq!(r.edge(Command::Start, end, true), Ok(Edge::Ignored));
+            assert_eq!(r.edge(cmd, end, true), Ok(Edge::Ignored));
+            assert_eq!(r.session.state(), session::State::Recording);
+        }
+    }
 
     #[tokio::test]
     async fn first_press_waits_for_the_open_and_a_missing_input_still_refuses() {
@@ -790,9 +834,12 @@ mod tests {
             }
             sess.lock().await.capture = Some(audio::Capture::fake());
             opened.send_replace(true);
-            assert_eq!(press.await.edge(cmd, Instant::now()), Ok(Edge::Began));
+            assert_eq!(press.await.edge(cmd, Instant::now(), false), Ok(Edge::Began));
             let missing = Mutex::new(Recorder::new(Duration::from_secs(30), false));
-            assert!(at_key(&missing, cmd, ready).await.edge(cmd, Instant::now()).is_err());
+            assert!(at_key(&missing, cmd, ready)
+                .await
+                .edge(cmd, Instant::now(), false)
+                .is_err());
         }
     }
 
@@ -804,12 +851,12 @@ mod tests {
                 let sess = Mutex::new(Recorder::new(Duration::from_secs(2), false));
                 let mut r = sess.lock().await;
                 r.capture = Some(audio::Capture::fake());
-                r.edge(Command::Start, now).unwrap();
+                r.edge(Command::Start, now, false).unwrap();
                 let end = now + Duration::from_secs(if expires { 3 } else { 1 });
                 let check = async { assert_eq!(sess.lock().await.expire(end).0, expires) };
                 let edge = after_probe(&sess, r, cmd, check)
                     .await
-                    .and_then(|mut r| r.edge(cmd, end));
+                    .and_then(|mut r| r.edge(cmd, end, false));
                 assert_eq!(
                     edge,
                     if expires {
@@ -828,7 +875,7 @@ mod tests {
         let now = Instant::now();
         let mut r = Recorder::new(Duration::from_secs(2), true);
         r.capture = Some(audio::Capture::fake());
-        r.edge(Command::Start, now).unwrap();
+        r.edge(Command::Start, now, false).unwrap();
         assert!(r.expire(now + Duration::from_secs(1)).1.is_none());
         assert!(r.expire(now + Duration::from_secs(3)).1.is_some());
         assert!(r.capture.is_none());
@@ -839,14 +886,17 @@ mod tests {
         let mut r = Recorder::new(Duration::from_secs(30), false);
         let now = Instant::now();
         for cmd in [Command::Start, Command::Toggle] {
-            assert!(r.edge(cmd, now).unwrap_err().starts_with("error:"));
+            assert!(r.edge(cmd, now, false).unwrap_err().starts_with("error:"));
             assert_eq!(r.session.state(), session::State::Idle);
             assert!(r.should_open(None));
         }
         r.capture = Some(audio::Capture::fake());
         assert!(!r.should_open(None));
-        assert_eq!(r.edge(Command::Start, now), Ok(Edge::Began));
-        assert_eq!(r.edge(Command::Stop, now + Duration::from_secs(1)), Ok(Edge::Finished));
+        assert_eq!(r.edge(Command::Start, now, false), Ok(Edge::Began));
+        assert_eq!(
+            r.edge(Command::Stop, now + Duration::from_secs(1), false),
+            Ok(Edge::Finished)
+        );
         assert!(r.release().is_none());
         assert!(r.capture.is_some());
     }
@@ -858,7 +908,7 @@ mod tests {
             let mut r = Recorder::new(Duration::from_secs(30), false);
             r.capture = Some(audio::Capture::fake());
             if active {
-                r.edge(Command::Start, Instant::now()).unwrap();
+                r.edge(Command::Start, Instant::now(), false).unwrap();
             }
             r.capture.as_ref().unwrap().checked(Ok(true));
             assert!(r.disconnect().is_none());
@@ -867,7 +917,7 @@ mod tests {
             assert!(r.disconnect().is_none());
             assert_eq!(r.session.state(), session::State::Idle);
             assert!(r.should_open(None));
-            assert_eq!(r.edge(Command::Stop, Instant::now()), Ok(Edge::Ignored));
+            assert_eq!(r.edge(Command::Stop, Instant::now(), false), Ok(Edge::Ignored));
         }
     }
 
@@ -881,10 +931,10 @@ mod tests {
             assert!(r.should_open(Some(Command::Toggle)));
             r.capture = Some(audio::Capture::fake());
             let now = Instant::now();
-            assert_eq!(r.edge(Command::Start, now), Ok(Edge::Began));
+            assert_eq!(r.edge(Command::Start, now, false), Ok(Edge::Began));
             assert!(!r.should_open(Some(Command::Start)));
             assert!(r.release().is_none());
-            r.edge(end, now + Duration::from_secs(1)).unwrap();
+            r.edge(end, now + Duration::from_secs(1), false).unwrap();
             assert!(r.release().is_some());
             assert!(!r.should_open(None));
         }
