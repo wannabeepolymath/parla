@@ -423,9 +423,13 @@ if [[ ${PARLA_COMPOSITOR:-sway} == sway ]]; then
     timeout -k 5 90 dbus-run-session -- python3 - "$daemon" "$ctl" 2>"$log" <<'PY' || verdict=FAIL
 import dbus.service, pathlib, subprocess, sys, threading, time, unittest
 from dbus.mainloop.glib import DBusGMainLoop
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 
 daemon, client = sys.argv[1:]
+if daemon == '/usr/bin/parlad':
+    # The real portal must find the installed app even on desktops without GNOME Settings.
+    Gio.DesktopAppInfo.new('io.github.wannabeepolymath.parla.desktop')
+
 root = '/org/freedesktop/portal/desktop'
 interface = 'org.freedesktop.portal.GlobalShortcuts'
 key = 'hold-to-talk'

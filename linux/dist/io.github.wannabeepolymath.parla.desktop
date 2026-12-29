@@ -2,7 +2,8 @@
 Type=Application
 Name=Parla
 Comment=Change the hold-to-talk key
-Exec=gnome-control-center applications io.github.wannabeepolymath.parla.desktop
+# GIO requires the first executable to exist even for registration on KDE.
+Exec=/usr/bin/env gnome-control-center applications io.github.wannabeepolymath.parla.desktop
 Icon=microphone
 Categories=Utility;
 OnlyShowIn=GNOME;
