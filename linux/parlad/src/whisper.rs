@@ -143,12 +143,21 @@ const _: () = {
     assert_send_sync::<Transcriber>();
 };
 
+fn missing_model_hint(model: &Path) -> &'static str {
+    if model == model_path(&Config::default()) {
+        "Run `parlad fetch-model` to download the default model."
+    } else {
+        "Fix or remove the `whisper_model` setting in your config."
+    }
+}
+
 impl Transcriber {
     pub fn new(model: &Path, language: Option<&str>) -> anyhow::Result<Self> {
         if !model.exists() {
             anyhow::bail!(
-                "whisper model not found at {}\nRun `parlad fetch-model` to download the default model.",
-                model.display()
+                "whisper model not found at {}\n{}",
+                model.display(),
+                missing_model_hint(model)
             );
         }
         // `new_with_params` takes `AsRef<Path>`, so the path goes through as
@@ -305,7 +314,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_model_is_an_error_naming_the_path_it_looked_in() {
+    fn missing_model_at_default_path_suggests_fetching_it() {
+        let path = model_path(&Config::default());
+        assert!(missing_model_hint(&path).contains("parlad fetch-model"));
+    }
+
+    #[test]
+    fn missing_model_at_custom_path_points_to_the_setting() {
         // whisper-rs already errors on a missing file, so the guard exists only
         // for the message: "Failed to create WhisperContext" leaves a user with
         // no idea *where* to put the model, and this is a daemon that refuses
@@ -318,7 +333,8 @@ mod tests {
             .expect("a missing model must fail, not load")
             .to_string();
         assert!(err.contains("/nonexistent/model.bin"), "unhelpful error: {err}");
-        assert!(err.lines().nth(1).is_some_and(|s| s.contains("parlad fetch-model")));
+        assert!(err.contains("whisper_model"), "{err}");
+        assert!(!err.contains("parlad fetch-model"));
     }
 
     #[test]

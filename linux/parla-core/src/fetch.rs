@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+// The smallest allowed models (tiny and tiny.en) are about 77.7 MB each.
+// Leave headroom for format changes while rejecting implausibly small responses.
+const MIN_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 const MODELS: &[&str] = &[
     "tiny.en",
     "base.en",
@@ -19,10 +22,17 @@ const MODELS: &[&str] = &[
 
 /// Use the default model's directory even when the user configured a custom path.
 pub async fn model(default_path: &Path, name: Option<&str>) -> io::Result<()> {
-    fetch(default_path, name.unwrap_or("base.en"), SOURCE, Duration::from_secs(30)).await
+    fetch(
+        default_path,
+        name.unwrap_or("base.en"),
+        SOURCE,
+        Duration::from_secs(30),
+        MIN_MODEL_BYTES,
+    )
+    .await
 }
 
-async fn fetch(default_path: &Path, name: &str, base: &str, stall: Duration) -> io::Result<()> {
+async fn fetch(default_path: &Path, name: &str, base: &str, stall: Duration, min_bytes: u64) -> io::Result<()> {
     if !MODELS.contains(&name) {
         return Err(io::Error::other(format!(
             "unknown model; choose one of: {}",
@@ -56,9 +66,16 @@ async fn fetch(default_path: &Path, name: &str, base: &str, stall: Duration) -> 
         let temp = path.with_extension(format!("bin.{}.part", std::process::id()));
         let file = File::create_new(&temp)?;
         let part = PartialFile(temp);
-        download(response, file).await?;
-        fs::rename(&part.0, &path)?;
-        eprintln!("Saved {}", path.display());
+        download(response, file, min_bytes).await?;
+        // A hard link publishes the complete file only if the name is still free.
+        // PartialFile drops the temporary name in every case.
+        match fs::hard_link(&part.0, &path) {
+            Ok(()) => eprintln!("Saved {}", path.display()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                eprintln!("Model already exists at {}", path.display())
+            }
+            Err(e) => return Err(e),
+        }
     }
     if let Some(quoted) = config_path {
         eprintln!("Add this line at the top of your config:");
@@ -83,7 +100,7 @@ fn http_error(err: reqwest::Error) -> io::Error {
     }
 }
 
-async fn download(mut response: reqwest::Response, file: File) -> io::Result<()> {
+async fn download(mut response: reqwest::Response, file: File, min_bytes: u64) -> io::Result<()> {
     // whisper-rs-sys 0.15.0: whisper.cpp:1499 (whisper_model_load) compares a
     // little-endian u32 with GGML_FILE_MAGIC (ggml/include/ggml.h:216).
     const MAGIC: [u8; 4] = 0x67676d6c_u32.to_le_bytes();
@@ -113,7 +130,7 @@ async fn download(mut response: reqwest::Response, file: File) -> io::Result<()>
             _ => {}
         }
     }
-    if received < MAGIC.len() as u64 || total.is_some_and(|size| received != size) {
+    if received < min_bytes || total.is_some_and(|size| received != size) {
         return Err(io::Error::other("incomplete model download"));
     }
     out.flush()?;
@@ -130,6 +147,8 @@ mod tests {
         listener: TcpListener,
         default: PathBuf,
         base: String,
+        copy_during_request: bool,
+        min_bytes: u64,
     }
 
     impl Server {
@@ -142,6 +161,8 @@ mod tests {
                 listener,
                 default: dir.join("ggml-base.en.bin"),
                 base: format!("http://{addr}"),
+                copy_during_request: false,
+                min_bytes: 9, // Size of our synthetic model.
             }
         }
 
@@ -154,6 +175,9 @@ mod tests {
                     "GET /ggml-tiny.en.bin HTTP/1.1"
                 );
                 while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+                if self.copy_during_request {
+                    fs::write(self.default.with_file_name("ggml-tiny.en.bin"), b"lmggother").unwrap();
+                }
                 let response = format!("HTTP/1.1 {headers}\r\nConnection: close\r\n\r\n{body}");
                 socket.write_all(response.as_bytes()).await.unwrap();
                 if stall {
@@ -165,7 +189,7 @@ mod tests {
             } else {
                 Duration::from_secs(5)
             };
-            let get = fetch(&self.default, "tiny.en", &self.base, limit);
+            let get = fetch(&self.default, "tiny.en", &self.base, limit, self.min_bytes);
             tokio::pin!(get);
             tokio::select! {
                 result = &mut get => result,
@@ -176,7 +200,7 @@ mod tests {
         async fn offline(&self, name: &str) -> io::Result<()> {
             tokio::select! {
                 _ = self.listener.accept() => panic!("unexpected connection"),
-                result = fetch(&self.default, name, &self.base, Duration::from_secs(1)) => result,
+                result = fetch(&self.default, name, &self.base, Duration::from_secs(1), MIN_MODEL_BYTES) => result,
             }
         }
 
@@ -220,6 +244,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_undersized_models_even_when_the_transfer_is_complete() {
+        let mut s = Server::new().await;
+        s.min_bytes = MIN_MODEL_BYTES;
+        for (headers, body) in [("200 OK\r\nContent-Length: 9", "lmggmodel"), ("200 OK", "lmgg")] {
+            let err = s.reply(headers, body, false).await.unwrap_err();
+            assert!(err.to_string().contains("incomplete model"));
+            s.empty();
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_a_model_copied_during_the_request() {
+        let mut s = Server::new().await;
+        s.copy_during_request = true;
+        s.reply("200 OK\r\nContent-Length: 9", "lmggmodel", false)
+            .await
+            .unwrap();
+        let path = s.default.with_file_name("ggml-tiny.en.bin");
+        assert_eq!(fs::read(&path).unwrap(), b"lmggother");
+        fs::remove_file(path).unwrap();
+        s.empty();
+    }
+
+    #[tokio::test]
     async fn short_body_leaves_no_files() {
         let s = Server::new().await;
         s.reply("200 OK\r\nContent-Length: 99", "lmggmodel", false)
@@ -231,7 +279,7 @@ mod tests {
     #[tokio::test]
     async fn bad_or_incomplete_magic_leaves_no_files() {
         let s = Server::new().await;
-        for body in ["<html>", "lmg", ""] {
+        for body in ["<html>error</html>", "lmg", ""] {
             s.reply("200 OK", body, false).await.unwrap_err();
             s.empty();
         }
