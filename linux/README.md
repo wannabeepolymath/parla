@@ -53,9 +53,23 @@ stderr rather than refusing to start.
 
     dictionary = ["Kubernetes", "wlroots"]   # names whisper keeps mangling
     watchdog_secs = 30                       # see "If a recording never stops"
+    microphone = "always"                    # or "on-demand"
+    # input_device = "jabra"                 # omit for the system default
     log_transcripts = false                  # keep dictated text out of the journal
     # whisper_model = "/path/to/ggml-medium.en.bin"
     # language = "auto"                     # see "Language"
+
+The default keeps the microphone open so you can speak as soon as you press
+the key. With `microphone = "on-demand"`, Parla opens it on press and releases
+it on stop, cancellation or timeout. The first samples took about 17 ms to
+arrive in our Linux VM (median of seven opens, 14–19 ms). You can lose that
+much of the first word. Physical and Bluetooth microphones may take longer.
+
+Run `parlad list-devices` to see input names. `input_device` selects the first
+name containing the text, ignoring case. If the input is unavailable, Parla
+refuses to record and keeps looking about every two seconds in always-on mode.
+On-demand mode tries again on your next press. A disconnect discards any
+recording in progress and sends a notification.
 
 Cleanup is off by default. To enable Anthropic, add this table and export
 `ANTHROPIC_API_KEY` in the session that starts `parlad`. Only Anthropic uses
@@ -225,7 +239,7 @@ higher is clamped to that (and says so on stderr), because a recording that
 outlives the buffer loses its opening words.
 
 The capture buffer holds `watchdog_secs` plus one second of mono audio at the
-microphone's own rate (logged at startup with its size): about 6 MB at 48 kHz
+microphone's own rate (logged on each open with its size): about 6 MB at 48 kHz
 with the default 30 s, about 58 MB at 300 s. Each recording is resampled to
 16 kHz once, after you release the key.
 
@@ -235,9 +249,8 @@ with the default 30 s, about 58 MB at 300 s. Each recording is resampled to
   hold-to-talk binding, Right Ctrl is already up when typing starts.
 - No password-field protection. Parla cannot tell if the focused field is a
   password prompt and can type into it. Don't dictate secrets.
-- The microphone is opened once, at startup, with its default format. A device
-  that changes rate or is unplugged afterwards is not followed; restart
-  `parlad`.
+- Parla reads the input format each time it opens the microphone. A rate
+  change that leaves the stream running may go unnoticed until it reopens.
 - No pill overlay and no live partial transcript; notifications are the only
   feedback while it works.
 - If you opt into cleanup, the provider receives your dictionary and all
