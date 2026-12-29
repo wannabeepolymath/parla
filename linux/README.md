@@ -82,6 +82,8 @@ the key. With `microphone = "on-demand"`, Parla opens it on press and releases
 it on stop, cancellation or timeout. The first samples took about 17 ms to
 arrive in our Linux VM (median of seven opens, 14–19 ms). You can lose that
 much of the first word. Physical and Bluetooth microphones may take longer.
+If your compositor starts `parlad`, wait for the PipeWire socket first because
+Parla checks for it only once, when it first tries to open the microphone.
 
 Run `parlad list-devices` to see input names. `input_device` selects the first
 name containing the text, ignoring case. If the input is unavailable, Parla

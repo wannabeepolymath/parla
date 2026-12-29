@@ -1,6 +1,7 @@
 [Unit]
 Description=Parla push-to-talk dictation
 PartOf=graphical-session.target
+After=pipewire.socket
 # Three failed starts, even if each spends 15 seconds waiting for Wayland.
 StartLimitIntervalSec=90
 StartLimitBurst=3
