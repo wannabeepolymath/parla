@@ -89,6 +89,12 @@ refuses to record and keeps looking about every two seconds in always-on mode.
 On-demand mode tries again on your next press. A disconnect discards any
 recording in progress and sends a notification.
 
+On native PipeWire, Parla asks the system to keep a selected microphone's
+stream from switching inputs. On other audio backends, a brief disconnect may
+let the system switch microphones before Parla detects it. Leave `input_device`
+unset to follow the system default. The aliases `input_default` and
+`sink_default` also use the default input and print a warning.
+
 Cleanup is off by default. To enable Anthropic, add this table and export
 `ANTHROPIC_API_KEY` in the session that starts `parlad`. Only Anthropic uses
 that variable by default.
