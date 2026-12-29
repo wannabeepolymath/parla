@@ -1,9 +1,8 @@
 # Linux verification checklist — M1
 
-Everything in this milestone was written and tested on macOS. The Wayland
-clipboard, D-Bus notifications, compositor keybindings, and cpal's
-PipeWire/PulseAudio backends have **never run**. That is why M1 is not "done"
-until this list passes on a real wlroots box.
+The Ubuntu VM exercised PipeWire capture, Wayland clipboard delivery and
+D-Bus notification requests. Check physical microphones, desktop shortcuts
+and visible notifications in real sessions.
 
 Checks 1–8 are ordered by how likely each is to be wrong. To execute them, do
 5 (build) and 8 (model) first: every other check needs a built daemon with a
@@ -60,8 +59,8 @@ One table per run. Copy it for a second machine or audio stack.
 returns them on a second and third paste. Nothing on macOS could tell us
 anything about this path.
 
-The selection is served by a background thread inside `parlad` with
-`ServeRequests::Unlimited`, so repeated pastes over time are the thing to try.
+`parlad` serves the native selection. On compositors without data-control,
+the separate `wl-copy` helper serves it.
 
 - [ ] **1. Clipboard receives the dictation and keeps serving it**
 
@@ -80,15 +79,9 @@ Result:
 
 Notes:
 
-## 2. The clipboard does NOT survive the daemon — and that is correct
+## 2. Clipboard lifetime after stopping Parla
 
-`pkill parlad`, then `wl-paste`, comes back empty. The serving thread lives in
-the `parlad` process, so the selection dies with it. This is expected
-behaviour, not a bug.
-
-Only worry if pastes fail *while the daemon is running*.
-
-- [ ] **2. Selection dies with the daemon**
+- [ ] **2. Check the selection after exit**
 
 Command (after a successful dictation from check 1):
 
@@ -97,7 +90,8 @@ pkill parlad
 wl-paste
 ```
 
-Expect: `wl-paste` comes back empty (or reports no selection).
+The native selection disappears unless a clipboard manager keeps it.
+`wl-copy` can keep serving the text after `parlad` exits.
 
 Result:
 
@@ -206,8 +200,7 @@ Notes:
 
 ## 5. The build itself
 
-cpal's `pipewire` and `pulseaudio` backends have never been compiled. Expect a
-first Linux build to break here rather than in the pipeline. You need cmake, a
+The VM build compiled cpal's PipeWire and PulseAudio backends. You need CMake, a
 C/C++ toolchain, libclang, and your audio stack's development headers.
 
 - [ ] **5. Release build succeeds**
@@ -227,6 +220,8 @@ Result:
 Notes:
 
 ## 6. A real hotkey, through the compositor
+
+On GNOME and KDE, use the `parlactl toggle` shortcut twice. The hold tests below require release bindings.
 
 Not `parlactl` from a shell — an actual keybinding from `parlactl setup`,
 pasted into your config and reloaded. Hold Right Ctrl, speak, release.
@@ -272,12 +267,9 @@ Notes:
 should match how long you held the key.
 
 - Much larger → the ring is not being marked.
-- Never appears → the audio floor is rejecting your input as silence, and the
-  input device is probably wrong.
-
-Note: cpal's Linux `default_host()` ends in `AlsaHost::new().expect(...)`, so on
-a box with no working audio backend `parlad` **panics** rather than reporting a
-clean error. An abort at startup means the audio stack, not the app.
+- Never appears → check for silence or a missing input. If the configured mic
+  is unavailable, `parlad` stays up and refuses to record. It retries about
+  every two seconds in always-on mode or on the next start in on-demand mode.
 
 - [ ] **7. Captured length matches the hold**
 
@@ -285,7 +277,6 @@ Command: start `parlad` in a terminal, hold the hotkey about 5 s while
 speaking, release. Read the `parlad: transcribing N.Ns of audio` line.
 
 Expect: N close to the hold time — not much larger, and the line present.
-If `parlad` aborts at startup, record the panic message and your audio stack.
 
 Result:
 
@@ -330,7 +321,7 @@ lanes 09 and 11 compare their "after" checks against them. `Result:` here means
 
 - [ ] **B1. Device default configuration**
 
-The daemon opens the device's default input configuration and does not log it.
+Before lane 11 the daemon did not log the input format.
 Record the sample rate, channel count and sample format it opened from the
 audio server instead, **while a recording is in progress**:
 
@@ -622,12 +613,9 @@ check because this build of whisper.cpp logged the token “Americans”.
   essentially digital silence, against a measured quiet-room level of `0.009` —
   which needs eval data from a later milestone. Fixing the symptom now would
   make that measurement harder to read.
-- **niri and river ≥ 0.4** cannot express a key-release binding and need the
-  evdev backend, which is M4.
-- **Five behaviours are review-backed rather than test-backed**, because they
-  live inside functions that need a real audio device or a real compositor to
-  construct: the watchdog holding the session guard across a notification,
+- On desktops without release bindings, use a shortcut for `parlactl toggle`.
+- When refactoring, check for regressions such as the watchdog holding
+  the session guard across a notification,
   whisper running on a tokio worker instead of `spawn_blocking`, `finish`
   losing its notify call, and two clipboard failure modes (stall/panic, and
-  hang against a wedged compositor). Each carries a comment at its site. If you
-  refactor near them, the compiler will not stop you.
+  hang against a wedged compositor).
