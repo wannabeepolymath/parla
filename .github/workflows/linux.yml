@@ -63,7 +63,8 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends ./target/debian/parla_*.deb \
             dbus kwin-wayland libglib2.0-bin mutter pipewire-bin pipewire-pulse \
-            python3-dbus sway wayland-utils wireplumber wl-clipboard
+            python3-dbus sway wayland-utils wireplumber wl-clipboard \
+            xdg-desktop-portal xdg-desktop-portal-gnome python3-gi gir1.2-gtk-3.0 fonts-dejavu-core
       - uses: actions/cache@v4
         with:
           path: ~/.local/share/parla
