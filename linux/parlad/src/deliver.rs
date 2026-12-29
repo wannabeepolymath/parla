@@ -65,6 +65,17 @@ const TYPE_MS_PER_CHAR: u64 = 50;
 // 100 ms left one sample empty. A successful exit cannot guarantee delivery.
 const WTYPE_DELAY_MS: &str = "20";
 
+// wl-copy can exit before its popup gives keyboard focus back. On headless
+// Mutter 46, 60 copies each in GTK and foot took up to 22.3 ms to refocus.
+// One real dictation took 107 ms. Allow extra time under load, never retry.
+const WL_COPY_REFOCUS: Duration = Duration::from_millis(250);
+
+#[derive(Debug, PartialEq)]
+enum Publisher {
+    Native,
+    WlCopy,
+}
+
 fn single_line(text: &str) -> String {
     // Controls could submit a form or switch fields. Keep printable spacing.
     flatten_newlines(&text.replace(char::is_control, "\n"))
@@ -78,7 +89,7 @@ pub async fn send(cfg: &Config, text: &str, keyboard: &tokio::sync::Mutex<Option
             .as_deref_mut()
             .and_then(Keyboard::active)
             .map(|k| k.paste(cfg.paste_keys));
-        let result = paste_with(text, paste, to_clipboard).await;
+        let result = paste_with(text, paste, publish).await;
         if let (Some(mut slot), Delivery::PasteFallback(_)) = (slot, &result) {
             *slot = None;
         }
@@ -91,7 +102,7 @@ pub async fn send(cfg: &Config, text: &str, keyboard: &tokio::sync::Mutex<Option
 async fn paste_with(
     text: &str,
     paste: Option<impl Future<Output = anyhow::Result<()>>>,
-    copy: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
+    copy: impl AsyncFnOnce(&str) -> anyhow::Result<Publisher>,
 ) -> Delivery {
     let line;
     let contents = if paste.is_some() {
@@ -100,12 +111,16 @@ async fn paste_with(
     } else {
         text
     };
-    if let Err(e) = copy(contents).await {
-        return Delivery::Failed(e, None);
-    }
+    let publisher = match copy(contents).await {
+        Ok(publisher) => publisher,
+        Err(e) => return Delivery::Failed(e, None),
+    };
     let Some(paste) = paste else {
         return Delivery::PasteFallback("run parlactl allow-paste");
     };
+    if publisher == Publisher::WlCopy {
+        tokio::time::sleep(WL_COPY_REFOCUS).await;
+    }
     match paste.await {
         Ok(()) => Delivery::Pasted,
         Err(_) => Delivery::PasteFallback("paste failed, check before pasting"),
@@ -169,6 +184,10 @@ async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<
     }
 }
 
+async fn to_clipboard(text: &str) -> anyhow::Result<()> {
+    publish(text).await.map(drop)
+}
+
 /// Hands the text to the Wayland clipboard.
 ///
 /// Async because the Wayland handshake is not: opening the connection, binding
@@ -186,7 +205,7 @@ async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<
 ///
 /// The native selection lives in this process. Without data-control, wl-copy
 /// can briefly take focus and fork a separate process to serve the selection.
-pub async fn to_clipboard(text: &str) -> anyhow::Result<()> {
+async fn publish(text: &str) -> anyhow::Result<Publisher> {
     let bytes = text.as_bytes().to_vec().into_boxed_slice();
     let prepare = move || {
         let mut opts = Options::new();
@@ -203,8 +222,10 @@ async fn copy_fallback(
     text: &str,
     mut cmd: Command,
     limit: Duration,
-) -> anyhow::Result<()> {
-    let Err(error) = native else { return Ok(()) };
+) -> anyhow::Result<Publisher> {
+    let Err(error) = native else {
+        return Ok(Publisher::Native);
+    };
     if !matches!(
         error.downcast_ref::<CopyError>(),
         Some(CopyError::MissingProtocol {
@@ -235,7 +256,7 @@ async fn copy_fallback(
         child.wait().await
     };
     match tokio::time::timeout(limit, run).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) if status.success() => Ok(Publisher::WlCopy),
         Ok(_) => Err(anyhow::Error::msg(WlCopyFailed)),
         Err(_) => {
             let _ = child.kill().await;
@@ -436,16 +457,18 @@ mod tests {
   See you there. 😊.' ]"#,
         );
         cmd.arg("wl-copy"); // sh -c takes $0 before it starts counting arguments in $#.
-        copy_fallback(missing_control(), WORDS, cmd, HANDOVER_TIMEOUT)
+        let publisher = copy_fallback(missing_control(), WORDS, cmd, HANDOVER_TIMEOUT)
             .await
             .unwrap();
+        assert_eq!(publisher, Publisher::WlCopy);
     }
 
     #[tokio::test]
     async fn wl_copy_skips_native_success_and_unrelated_errors() {
-        copy_fallback(Ok(()), WORDS, script("exit 1"), HANDOVER_TIMEOUT)
+        let publisher = copy_fallback(Ok(()), WORDS, script("exit 1"), HANDOVER_TIMEOUT)
             .await
             .unwrap();
+        assert_eq!(publisher, Publisher::Native);
         for error in [
             CopyError::NoSeats,
             CopyError::MissingProtocol {
@@ -535,7 +558,11 @@ mod tests {
         .await;
         assert!(matches!(r, Delivery::Copied(None)));
         let missing = None::<std::future::Ready<anyhow::Result<()>>>;
-        let r = paste_with(WORDS, missing, copied).await;
+        let r = paste_with(WORDS, missing, async |text| {
+            copied(text).await?;
+            Ok(Publisher::WlCopy)
+        })
+        .await;
         assert!(matches!(r, Delivery::PasteFallback("run parlactl allow-paste")));
     }
 
@@ -556,7 +583,7 @@ mod tests {
                 assert_eq!(text, "Café at six? See you there. 😊");
                 anyhow::ensure!(copy_ok);
                 published.set(true);
-                Ok(())
+                Ok(Publisher::Native)
             })
             .await;
             assert_eq!(attempted.get(), u8::from(copy_ok));

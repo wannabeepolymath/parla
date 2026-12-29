@@ -206,9 +206,10 @@ compositors lack the virtual keyboard protocol that `wtype` needs.
 Parla normally serves the clipboard itself, including on sway and KDE.
 On GNOME and other compositors without Wayland data-control, install
 `wl-clipboard` so Parla can send the text to `wl-copy` over stdin. This can
-briefly move focus away from your editor. The helper can keep serving the
-text after Parla exits. If it fails or takes over five seconds to start
-serving, check the notification for your recovery copy.
+briefly move focus away from your editor. Parla waits 250 ms for focus to
+return before sending the paste shortcut. A slow desktop can still miss it.
+The helper can keep serving the text after Parla exits. If it fails or takes
+over five seconds to start serving, check the notification for your recovery copy.
 
 ## Hotkey
 
