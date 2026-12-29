@@ -12,7 +12,7 @@ name = "parla"
 section = "sound"
 license-file = ["../../LICENSE", "0"]
 depends = "$auto"
-recommends = "wtype"
+recommends = "wtype, wl-clipboard"
 assets = [
     ["target/release/parlad", "usr/bin/parlad", "755"],
     ["target/release/parlactl", "usr/bin/parlactl", "755"],
