@@ -80,6 +80,8 @@ async fn send_with(
 async fn type_text(mut command: Command, text: &str, limit: Duration) -> Result<(), &'static str> {
     // argv is public in /proc. Keep the transcript on stdin.
     let mut child = command
+        // In the C locale, wtype exits successfully at the first non-ASCII byte.
+        .env("LC_ALL", "C.UTF-8")
         .args(["-s", WTYPE_DELAY_MS, "-"])
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
@@ -214,6 +216,15 @@ mod tests {
         let cmd = script(r#"[ "$0 $*" = '-s 20 -' ] && [ "$(cat)" = 'Café at six? See you there. 😊' ]"#);
         let r = send_with("type", WORDS, cmd, HANDOVER_TIMEOUT, async |_| panic!("copied")).await;
         assert!(matches!(r, Delivery::Typed));
+    }
+
+    #[tokio::test]
+    async fn typing_uses_utf8_even_in_the_c_locale() {
+        let mut cmd = script(r#"[ "$(locale charmap)" = UTF-8 ] && [ "$(cat)" = 'Meet at Café — 東京 at six.' ]"#);
+        cmd.env("LC_ALL", "C");
+        type_text(cmd, "Meet at Café — 東京 at six.", HANDOVER_TIMEOUT)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
