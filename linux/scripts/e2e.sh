@@ -355,11 +355,18 @@ run on-demand
 # Only in the isolated Mutter session. Give D-Bus activated desktop services
 # the same display and environment as the test clients.
 paste() {
-    local grant
+    local grant interfaces refusal
     export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland GSK_RENDERER=cairo LANG=C.UTF-8
     dbus-update-activation-environment --all || return 1
-    timeout 15 gdbus introspect --session --dest org.freedesktop.portal.Desktop \
-        --object-path /org/freedesktop/portal/desktop | grep -F 'interface org.freedesktop.portal.RemoteDesktop' || return 1
+    interfaces=$(timeout 15 gdbus introspect --session --dest org.freedesktop.portal.Desktop \
+        --object-path /org/freedesktop/portal/desktop) || return 1
+    grep -F 'interface org.freedesktop.portal.RemoteDesktop' <<<"$interfaces" || return 1
+    # Ubuntu 24.04 has paste support but no global shortcuts on GNOME.
+    if [[ $interfaces != *org.freedesktop.portal.GlobalShortcuts* ]]; then
+        refusal=$(timeout 10 "$ctl" bind-key 2>&1) && return 1
+        echo "$refusal"
+        [[ $refusal == *'parlactl toggle'* && $refusal != *$'\n'* && ! -e $XDG_STATE_HOME/parla/hold-to-talk ]] || return 1
+    fi
     timeout 15 "$ctl" allow-paste & grant=$!
     # GNOME 46 defaults to Remember. Alt+I enables interaction, Alt+S shares.
     python3 - <<'PYTHON' || return 1
