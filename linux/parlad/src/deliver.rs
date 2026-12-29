@@ -169,6 +169,8 @@ async fn copy_fallback(
 
     // Default wl-copy forks. Its serving process must not hold our output pipes.
     let mut child = cmd
+        // MIME detection can mistake a dictation starting with "From " for a mailbox.
+        .args(["--type", "text/plain;charset=utf-8"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -275,11 +277,13 @@ mod tests {
 
     #[tokio::test]
     async fn wl_copy_gets_the_exact_text_only_on_stdin() {
-        let cmd = script(
-            r#"[ "$#" = 0 ] && [ "$(cat && printf .)" = 'Café at six?
+        let mut cmd = script(
+            r#"[ "$#" = 2 ] && [ "$1" = --type ] && [ "$2" = 'text/plain;charset=utf-8' ] || exit 1
+[ "$(cat && printf .)" = 'Café at six?
 
   See you there. 😊.' ]"#,
         );
+        cmd.arg("wl-copy"); // sh -c takes $0 before it starts counting arguments in $#.
         copy_fallback(missing_control(), WORDS, cmd, HANDOVER_TIMEOUT)
             .await
             .unwrap();
