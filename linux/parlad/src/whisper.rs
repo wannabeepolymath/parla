@@ -123,7 +123,10 @@ const _: () = {
 impl Transcriber {
     pub fn new(model: &Path, language: Option<&str>) -> anyhow::Result<Self> {
         if !model.exists() {
-            anyhow::bail!("whisper model not found at {}", model.display());
+            anyhow::bail!(
+                "whisper model not found at {}\nRun `parlad fetch-model` to download the default model.",
+                model.display()
+            );
         }
         // `new_with_params` takes `AsRef<Path>`, so the path goes through as
         // bytes — no `to_string_lossy` to mangle a non-UTF-8 model path.
@@ -282,6 +285,7 @@ mod tests {
             .expect("a missing model must fail, not load")
             .to_string();
         assert!(err.contains("/nonexistent/model.bin"), "unhelpful error: {err}");
+        assert!(err.lines().nth(1).is_some_and(|s| s.contains("parlad fetch-model")));
     }
 
     #[test]

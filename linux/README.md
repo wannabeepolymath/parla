@@ -16,8 +16,8 @@ from the extracted directory.
     sudo apt install ./parla_*.deb
 
 This installs `parlad`, `parlactl` and a systemd user service. The service stays
-off until you enable it. Download the Whisper model by hand as shown under
-**Model**, then follow **Hotkey** to set up push-to-talk.
+off until you enable it. Run `parlad fetch-model` as your regular user, then
+follow **Hotkey** to set up push-to-talk.
 
 ## Build
 
@@ -38,12 +38,28 @@ minimal, so `~/.local/bin` may not be on it):
 
 ## Model
 
-    mkdir -p ~/.local/share/parla/models
-    curl -L -o ~/.local/share/parla/models/ggml-base.en.bin \
-      https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+Download the default English model (`base.en`) before starting the daemon:
 
-That path is the default. Point `whisper_model` at another file to use a
-different one.
+    parlad fetch-model
+
+This saves `ggml-base.en.bin` in `$XDG_DATA_HOME/parla/models` (by default,
+`~/.local/share/parla/models`). Running the command again keeps the existing file.
+
+For a different model, pass its name, for example:
+
+    parlad fetch-model small
+
+Choose `tiny.en`, `base.en`, `small.en` or `medium.en` for English only, or
+`tiny`, `base`, `small`, `medium` or `large-v3-turbo` for multilingual use.
+Copy the printed `whisper_model` line to the top of your config and restart
+`parlad`. See **Language** to select a language other than English.
+
+To download the default model manually with curl instead:
+
+    models="${XDG_DATA_HOME:-$HOME/.local/share}/parla/models"
+    mkdir -p "$models"
+    curl -fL -o "$models/ggml-base.en.bin" \
+      https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
 
 ## Configure
 

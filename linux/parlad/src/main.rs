@@ -400,6 +400,17 @@ fn private_hook(log_transcripts: bool) -> Option<fn(&std::panic::PanicHookInfo<'
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(command) = args.next() {
+        let name = args.next();
+        if command != "fetch-model" || args.next().is_some() {
+            anyhow::bail!("usage: parlad [fetch-model [NAME]]");
+        }
+        let path = whisper::model_path(&Config::default());
+        let name = name.as_ref().map(|n| n.to_string_lossy());
+        return Ok(parla_core::fetch::model(&path, name.as_deref()).await?);
+    }
+
     let cfg = Config::load(&config_path());
     if let Some(hook) = private_hook(cfg.log_transcripts) {
         std::panic::set_hook(Box::new(hook));
