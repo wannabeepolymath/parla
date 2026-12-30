@@ -136,6 +136,79 @@ final class DesktopCoreGlueTests: XCTestCase {
     }
     private let speech = (0..<16_000).map { Float(sin(Double($0) * 0.05)) * 0.2 }
 
+    @MainActor func testMultilingualModelLabelsIdentifyEachDownload() throws {
+        for (id, name) in [("base", "Base"), ("small-q5_1", "Small"), ("large-v3-turbo-q5_0", "Large v3 Turbo")] {
+            let model = try XCTUnwrap(ModelCatalog.all.first { $0.id == id })
+            XCTAssertEqual(ConsumerCopy.modelName(model), "\(name) (Multilingual)")
+        }
+        let english = try XCTUnwrap(ModelCatalog.all.first { $0.id == "small.en-q5_1" })
+        XCTAssertEqual(ConsumerCopy.modelName(english), "Small (English)")
+    }
+
+    @MainActor func testConnectionUsesOnlySampleTextAndHidesProviderErrors() async {
+        struct Probe: HTTPPosting {
+            let status: Int
+            func post(_ request: URLRequest) async throws -> (Data, URLResponse) {
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.absoluteString, "https://fixture.invalid/v1/chat/completions")
+                let body = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
+                XCTAssertTrue(body.contains("hello world"))
+                XCTAssertFalse(body.contains("private-fixture"))
+                let reply = status == 200
+                    ? #"{"choices":[{"finish_reason":"stop","message":{"content":"Hello world."}}]}"#
+                    : #"{"error":{"message":"private-fixture"}}"#
+                return (Data(reply.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+            }
+        }
+        var s = Settings()
+        s.cleanup.provider = "openai-compatible"
+        s.cleanup.baseURL = "https://fixture.invalid/v1"
+        s.cleanup.model = "test-model"
+        s.dictionary = ["private-fixture"]
+        s.snippets = ["shortcut": "private-fixture"]
+        let store = CredentialStore(backend: NoteProcessorTests.Keys())
+        for (status, expected) in [(200, "Connection works"), (401, "rejected the key"), (429, "rate limiting")] {
+            let result = await DictationEngine.testConnection(s, credentials: store, http: Probe(status: status))
+            XCTAssertTrue(result.contains(expected), result)
+            XCTAssertFalse(result.contains("private-fixture"))
+        }
+    }
+
+    @MainActor func testRomanHinglishRequiresExplicitCleanupAndKeepsRawOnFailure() async throws {
+        var s = Settings()
+        let starter = try XCTUnwrap(s.availableTransformStarters.first { $0.name == "Roman Hinglish" })
+        let preset = starter.makeDraft()
+        s.transformPresets = [preset]
+        s.selectedPresetID = preset.id
+        s.outputMode = .selectedPreset
+        s.cleanupEnabled = false
+        XCTAssertFalse(s.availableTransformStarters.contains { $0.name == preset.name })
+        XCTAssertNotEqual(CleanupView.summary(s), preset.name, "A disabled preset must not look active")
+        let input = "कल meeting cancel मत करना"
+        let off = await DictationEngine.finish(raw: input, pipeline: pipeline(s) { _ in
+            XCTFail("Disabled cleanup must not contact a provider")
+            return "unexpected"
+        })
+        XCTAssertEqual(off.final, input)
+        XCTAssertNotNil(off.cleanupFailure)
+
+        s.cleanupEnabled = true
+        XCTAssertEqual(CleanupView.summary(s), preset.name)
+        let rewritten = "Kal meeting cancel mat karna."
+        let on = await DictationEngine.finish(raw: input, pipeline: pipeline(s) { instruction in
+            XCTAssertEqual(instruction, starter.instruction)
+            return rewritten
+        })
+        XCTAssertEqual(on.final, rewritten)
+        XCTAssertNil(on.cleanupFailure)
+        let failed = await DictationEngine.finish(raw: input, pipeline: pipeline(s) { _ in
+            throw CleanupError(description: "fixture", userMessage: "provider unavailable")
+        })
+        XCTAssertEqual(failed.final, input)
+        XCTAssertNil(failed.cleaned)
+        XCTAssertNotNil(failed.cleanupFailure)
+    }
+
     func testRecognitionProjectsTextAndCleanupOutput() async throws {
         let s = settings { $0.dictionary = ["Parla", "SwiftUI"] }
         let raw = try await DictationEngine.recognize(speech) { { _ in .completed(.init(text: "  hello parla  ")) } }
@@ -1329,7 +1402,7 @@ final class NotesHomeTests: XCTestCase {
         var calls: [Int] = []
         var expire: (() -> Void)?, onRecognize: (() -> Void)?, onGenerate: (@MainActor () -> Void)?
     }
-    private final class Keys: CredentialBackend {
+    fileprivate final class Keys: CredentialBackend {
         var reads = 0
         func status(_ scope: CredentialScope) -> CredentialStatus { .missing }
         func read(_ scope: CredentialScope, interactive: Bool) -> CredentialRead { reads += 1; return .missing }

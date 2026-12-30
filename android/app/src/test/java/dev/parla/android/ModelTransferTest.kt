@@ -18,6 +18,17 @@ class ModelTransferTest {
     private val bytes = "synthetic-model!".toByteArray()
     private val model = SpeechModel("synthetic","Synthetic",bytes.size.toLong(),MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
     private fun dir() = Files.createTempDirectory("parla-transfer-test").toFile().canonicalFile
+    @Test fun productionCatalogAcceptsSmallMultilingualAndRejectsExtraOrDuplicateModels() {
+        val root = dir()
+        try {
+            val manager = ModelManager(root)
+            val small = requireNotNull(manager.selected(Settings(localModel = "small-q5_1")))
+            assertEquals("ggml-small-q5_1.bin", manager.file(small).name)
+            assertEquals("ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", small.sha256)
+            assertThrows(IllegalArgumentException::class.java) { ModelManager(root, catalog = ModelCatalog.all + model) }
+            assertThrows(IllegalArgumentException::class.java) { ModelManager(root, catalog = listOf(small, small)) }
+        } finally { root.deleteRecursively() }
+    }
     @Test fun downloadsAndVerifiesThroughParentAlias() = runTest {
         val parent = dir()
         try {

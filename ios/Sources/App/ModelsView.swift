@@ -92,7 +92,7 @@ struct ModelsView: View {
             Section {
                 ForEach(ModelCatalog.all) { model in row(model) }
             } header: { Text("Whisper · on this iPhone") } footer: {
-                Text("Models download securely from Hugging Face and are checked before installation. They stay on this iPhone and are not backed up. English models only transcribe English. Large v3 Turbo supports multiple languages and can be slow on iPhone. You choose which model to use.")
+                Text("For Hindi and English together, choose a multilingual model and set Language to Follow speech. Small uses less storage than Large v3 Turbo. Downloads from Hugging Face are checked before installation and stay on this iPhone without backups.")
             }
             if SpeechTranscriber.isAvailable { appleSpeech }
         }.scrollContentBackground(.hidden).background(Color.paper).navigationTitle("Models")

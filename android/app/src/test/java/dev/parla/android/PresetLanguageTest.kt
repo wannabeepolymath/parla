@@ -23,6 +23,36 @@ class PresetLanguageTest {
     }
     private fun MockWebServer.system() = JSONObject(takeRequest().body.readUtf8()).getJSONArray("messages").getJSONObject(0).getString("content")
 
+    @Test fun romanHinglishUsesExplicitCleanupAndPreservesCustomPresets() = runBlocking {
+        MockWebServer().use { server ->
+            val initial = saved(server.url("/v1").toString())
+            val off = initial.copy(settings = initial.settings.copy(cleanupEnabled = false, outputMode = "raw"))
+                .useRomanHinglish()
+            val pipeline = Pipeline(ApiClient(OkHttpClient()))
+            val raw = "कल meeting cancel मत करना"
+            val disabled = pipeline.clean(raw, off) { error("Unexpected key access") }
+            assertEquals(raw, disabled.text)
+            assertNotNull(disabled.warning)
+            assertEquals(0, server.requestCount)
+            assertEquals(initial.presets, off.presets.dropLast(1))
+            val preset = pipeline.selectedPreset(off)
+            assertEquals("Roman Hinglish", preset.name)
+            assertEquals("rewrite", preset.kind)
+            assertTrue(preset.intent.contains("Do not translate"))
+            val custom = off.copy(presets = listOf(preset.copy(name = " roman HINGLISH ", instruction = "My version")))
+            assertEquals(custom, custom.useRomanHinglish())
+
+            val on = LocalDataCodec.decode(LocalDataCodec.encode(off.copy(settings = off.settings.copy(cleanupEnabled = true))))
+            server.enqueue(reply("Kal meeting cancel mat karna."))
+            val result = pipeline.clean(raw, on) { "fixture" }
+            assertNull(result.warning)
+            assertEquals("Kal meeting cancel mat karna.", result.text)
+            val request = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages").getJSONObject(1).getString("content")
+            assertTrue(request.contains(preset.intent))
+            assertTrue(request.contains(raw))
+        }
+    }
+
     @Test fun keepLanguagePresetStatesTheLineForDictatedAndSelectedText() = runBlocking {
         MockWebServer().use { server ->
             val data = saved(server.url("/v1").toString()) { it.put("localPreserveSourceLanguage", true) }

@@ -28,7 +28,7 @@ import kotlinx.coroutines.*
     var revision by remember { mutableIntStateOf(0) }
     CorePage {
         Text("Speech models",style = MaterialTheme.typography.headlineMedium)
-        Text("Download a model to transcribe on your device. No API key is needed. Base and Small support English; Large v3 Turbo supports multiple languages. Speed and accuracy vary by device, and Android compatibility is still being tested.")
+        Text("Speech stays on your device. For Hindi and English together, choose Small Multilingual or Large v3 Turbo. Small uses less storage. No API key is needed for transcription.")
         Text(state.message)
         if(error.isNotEmpty()) Text(error,color = MaterialTheme.colorScheme.error)
         if(state.active && state.pausable) {
@@ -157,9 +157,21 @@ import kotlinx.coroutines.*
         Text("Clean up speech uses snippets and word replacements, even with AI cleanup off. As spoken skips these changes. Saved presets rewrite or translate without snippets or replacements.")
         Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) { Text("AI cleanup",Modifier.weight(1f)); Switch(data.settings.cleanupEnabled,{ save(data.settings.copy(cleanupEnabled = it)) }) }
         Text("AI cleanup and presets send text to your chosen provider. Set up an API connection to use them.")
+        if (data.settings.outputMode == "selectedPreset" && !data.settings.cleanupEnabled) {
+            Text("Turn on AI cleanup to apply the selected preset.", color = MaterialTheme.colorScheme.error)
+        }
         Text("Writing style",style = MaterialTheme.typography.titleMedium)
         listOf("standard","conversational","formal").forEach { style -> Choice(styleLabel(style),data.settings.style == style) { save(data.settings.copy(style = style)) } }
         HorizontalDivider(); Text("Saved presets",style = MaterialTheme.typography.titleMedium)
+        val hinglish = data.presets.firstOrNull { it.name.trim().equals(ROMAN_HINGLISH, ignoreCase = true) }
+        if (hinglish == null) {
+            Text("Keep the mix of Hindi and English, with Hindi written in Roman letters.")
+            OutlinedButton(onClick = {
+                if (!store.update { it.useRomanHinglish() }) message("Could not save Roman Hinglish.")
+            }) { Text("Use Roman Hinglish") }
+        } else if (data.settings.outputMode == "selectedPreset" && data.settings.selectedPresetID == hinglish.id) {
+            Text("For Hindi and English together, select a multilingual speech model and choose Follow the speaker automatically in Languages.")
+        }
         data.presets.forEach { preset ->
             Choice(preset.name,data.settings.selectedPresetID == preset.id) { save(data.settings.copy(selectedPresetID = preset.id)) }
             Row {

@@ -405,6 +405,7 @@ public enum EvalCleanupSelection {
     }
 }
 
+#if os(macOS)
 /// Drafts only. Opening HistoryStore can migrate or trim history, and RecordingStore
 /// can prune audio, so the exporter reads the files directly.
 public enum EvalCollection {
@@ -584,3 +585,4 @@ public enum EvalCollection {
         return Array((path as NSString).pathComponents.dropFirst()) + missing.reversed()
     }
 }
+#endif

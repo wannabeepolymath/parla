@@ -32,10 +32,14 @@ class LocalSpeechModelTest {
             assertEquals("en",SpeechLanguagePolicy.language(model,"hi"))
             assertEquals("en",SpeechLanguagePolicy.language(model,"auto"))
         }
-        val multi = ModelCatalog.all.last()
-        assertEquals("hi",SpeechLanguagePolicy.language(multi,"hi"))
-        assertEquals("auto",SpeechLanguagePolicy.language(multi,"auto"))
-        assertEquals("auto",SpeechLanguagePolicy.language(multi,"invalid"))
+        for (id in listOf("small-q5_1", "large-v3-turbo-q5_0")) {
+            val multi = ModelCatalog.all.single { it.id == id }
+            assertEquals("hi",SpeechLanguagePolicy.language(multi,"hi"))
+            assertEquals("auto",SpeechLanguagePolicy.language(multi,"auto"))
+            assertEquals("auto",SpeechLanguagePolicy.language(multi,"invalid"))
+            assertTrue(speechModelLabel(id).contains("Multilingual"))
+        }
+        assertEquals("Small · English", speechModelLabel("small.en-q5_1"))
     }
     @Test fun productionModelTransferRejectsPartialMarkupHashAndPreservesInstalledBytes() {
         val dir = Files.createTempDirectory("parla-model-test").toFile()
@@ -54,7 +58,7 @@ class LocalSpeechModelTest {
             part.writeText("<html>bad!")
             assertTrue(runCatching { ModelCatalog.verify(part,model(part.readBytes())) }.isFailure)
             assertTrue(runCatching { ModelCatalog.copyDownload((bytes+1.toByte()).inputStream(),part,m,{ false },{}) }.isFailure)
-            assertEquals(listOf(147964211L,81781811L,190098681L,574041195L),ModelCatalog.all.map { it.bytes })
+            assertEquals(listOf(147964211L,81781811L,190098681L,190085487L,574041195L),ModelCatalog.all.map { it.bytes })
             assertTrue(ModelCatalog.all.all { it.sha256.length == 64 })
         } finally { dir.deleteRecursively() }
     }

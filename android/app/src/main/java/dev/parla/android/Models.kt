@@ -63,6 +63,21 @@ data class TransformPreset(val id: String = UUID.randomUUID().toString(), val na
     }
     val intent get() = if (kind == "translation") "Translate the source text into this explicitly chosen target language: ${targetLanguage.trim()}. Preserve its meaning." else instruction.trim()
 }
+internal const val ROMAN_HINGLISH = "Roman Hinglish"
+
+// Match the Mac and iPhone starter. A saved copy is an ordinary editable rewrite.
+internal fun LocalData.useRomanHinglish(): LocalData {
+    if (presets.any { it.name.trim().equals(ROMAN_HINGLISH, ignoreCase = true) }) return this
+    val preset = TransformPreset(name = ROMAN_HINGLISH, instruction =
+        "Preserve every spoken word and every Hindi-English switch in its original order. " +
+        "Write Hindi words in natural everyday Roman Hindi. " +
+        "Preserve English words, technical terms, names, numbers and negations. " +
+        "Do not translate, summarize, correct grammar or remove words. " +
+        "Add only light punctuation. Return the transcript alone.")
+    return copy(presets = presets + preset,
+        settings = settings.copy(outputMode = "selectedPreset", selectedPresetID = preset.id))
+}
+
 data class AppProfile(val id: String = UUID.randomUUID().toString(), val name: String, val target: String, val enabled: Boolean = true, val cleanup: String = "inherit", val style: String = "", val language: String = "", val localModel: String = "", val cleanupModel: String = "", val vocabulary: List<String> = emptyList()) {
     fun validate() {
         require(name.isNotBlank() && Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+").matches(target)) { "Enter a name and an app package name, such as com.whatsapp." }

@@ -25,20 +25,30 @@ struct LanguageView: View {
     }
 }
 
-/// Edits commit on Return or when the field disappears, not per keystroke.
+/// Commit before a key is saved or a connection is tested against the service.
 struct CommitField: View {
     let title: String
     var example = ""
     let value: String
+    @Binding var pending: Bool
     let commit: (String) -> Void
     @State private var text = ""
+    @FocusState private var focused: Bool
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private func save() {
+        if trimmed != value { commit(trimmed) }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            TextField(example, text: $text).textInputAutocapitalization(.never).autocorrectionDisabled()
+            TextField(example, text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
         }
-            .onAppear { text = value }.onSubmit { commit(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            .onDisappear { if text.trimmingCharacters(in: .whitespacesAndNewlines) != value { commit(text.trimmingCharacters(in: .whitespacesAndNewlines)) } }
+            .onAppear { text = value; pending = false }
+            .onChange(of: value) { _, newValue in text = newValue; pending = false }
+            .onChange(of: text) { _, _ in pending = trimmed != value }
+            .onChange(of: focused) { _, editing in if !editing { save() } }
+            .onSubmit { save() }
+            .onDisappear { save(); pending = false }
     }
 }
 
@@ -46,11 +56,17 @@ struct CleanupView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var key = ""
     @State private var status: String?
+    @State private var editingAddress = false
+    @State private var editingModel = false
+    @State private var testing = false
+    @State private var confirmTest = false
     var s: Settings { settings.current }
     static func summary(_ settings: Settings) -> String {
         switch settings.outputMode {
         case .raw: return "As spoken"
-        case .selectedPreset: return (try? settings.selectedTransformPreset().name) ?? "Preset not chosen"
+        case .selectedPreset:
+            guard settings.cleanupEnabled else { return "AI cleanup off" }
+            return (try? settings.selectedTransformPreset().name) ?? "Preset not chosen"
         case .cleanup: return settings.cleanupEnabled ? ConsumerCopy.provider(settings.cleanup.provider) : "Basic cleanup"
         }
     }
@@ -66,14 +82,30 @@ struct CleanupView: View {
                         ForEach(s.transformPresets) { Text($0.name).tag(Optional($0.id)) }
                     }
                 }
-                if s.outputMode == .cleanup {
+                if s.outputMode != .raw {
                     Toggle("Use AI cleanup", isOn: settings.binding(\.cleanupEnabled))
+                }
+                if s.outputMode == .cleanup {
                     Picker("Style", selection: settings.binding(\.cleanupStyle)) {
                         Text("Standard").tag(ProfileStyle.standard); Text("Conversational").tag(ProfileStyle.conversational); Text("Formal").tag(ProfileStyle.formal)
                     }
                 }
             } footer: {
-                Text("As spoken keeps the words Parla recognized. Cleaned up removes fillers and fixes punctuation. Voice shortcuts and word replacements still work with AI cleanup off. If AI cleanup fails, Parla keeps the original transcript and explains why.")
+                if s.outputMode == .selectedPreset {
+                    if !s.cleanupEnabled {
+                        Text("Turn on AI cleanup to apply the preset. Until then, Parla keeps the original transcript.")
+                    } else if let preset = try? s.selectedTransformPreset() {
+                        if s.usesAppleIntelligence && (preset.kind != .rewrite || preset.localPreserveSourceLanguage != true) {
+                            Text("This preset needs an online provider. Choose one below to use it.")
+                        } else {
+                            Text("Parla applies this preset to each dictation. If it fails, you keep the original transcript.")
+                        }
+                    } else {
+                        Text("Choose a preset above or add one below.")
+                    }
+                } else {
+                    Text("As spoken keeps the words Parla recognized. Cleaned up removes fillers and fixes punctuation. Voice shortcuts and word replacements still work with AI cleanup off.")
+                }
             }
             Section {
                 Picker("Provider", selection: Binding(get: { s.cleanup.provider }, set: { provider in settings.update { $0.cleanup.provider = provider; if provider == "apple-intelligence", $0.cleanup.localSourceLocale == nil { $0.cleanup.localSourceLocale = Locale.current.language.languageCode?.identifier } } })) {
@@ -89,29 +121,75 @@ struct CleanupView: View {
                         ForEach(WhisperTranscriber.languages, id: \.code) { Text($0.name).tag(Optional($0.code)) }
                     }
                 case "openai-compatible":
-                    CommitField(title: "Service address", example: "https://api.example.com/v1", value: s.cleanup.baseURL ?? "") { value in settings.update { $0.cleanup.baseURL = value.isEmpty ? nil : value } }
-                    CommitField(title: "Model ID (optional)", example: "gpt-4.1-mini", value: s.cleanup.model ?? "") { value in settings.update { $0.cleanup.model = value.isEmpty ? nil : value } }
+                    if (s.cleanup.baseURL ?? "").isEmpty && !editingAddress && !editingModel && key.isEmpty {
+                        Button("Use Groq settings") {
+                            settings.update {
+                                $0.cleanup.baseURL = "https://api.groq.com/openai/v1"
+                                $0.cleanup.model = "openai/gpt-oss-120b"
+                            }
+                        }
+                    }
+                    CommitField(title: "Service address", example: "https://api.example.com/v1", value: s.cleanup.baseURL ?? "", pending: $editingAddress) { value in settings.update { $0.cleanup.baseURL = value.isEmpty ? nil : value } }
+                    CommitField(title: "Model ID (optional)", example: "gpt-4.1-mini", value: s.cleanup.model ?? "", pending: $editingModel) { value in settings.update { $0.cleanup.model = value.isEmpty ? nil : value } }
                     keyControls
                 default:
-                    CommitField(title: "Model ID", example: "claude-haiku-4-5", value: s.cleanupModel) { value in settings.update { $0.cleanupModel = value.isEmpty ? Settings().cleanupModel : value } }
+                    CommitField(title: "Model ID", example: "claude-haiku-4-5", value: s.cleanupModel, pending: $editingModel) { value in settings.update { $0.cleanupModel = value.isEmpty ? Settings().cleanupModel : value } }
                     keyControls
                 }
                 if let issue = cleanupConfigurationIssue(settings: s, env: [:], credentials: settings.store.credentials) { Text(ConsumerCopy.message(issue)).font(.footnote).foregroundStyle(.red) }
             } header: { Text("Provider") } footer: {
                 Text("Apple Intelligence runs on this iPhone when available and enabled. Online providers receive your transcript, dictionary and snippets through a secure connection. They use your API key and may charge for use. Their data use and retention policies apply. Keys are stored securely on this iPhone and are never shared with the keyboard, widgets or exports. Audio stays on this iPhone.")
             }
+            .disabled(testing)
+            .onChange(of: s.cleanup.provider) { _, _ in key = "" }
+            .onChange(of: s.cleanup.baseURL) { _, _ in key = "" }
             Section("Saved presets") {
                 ForEach(s.transformPresets) { preset in NavigationLink(preset.name) { PresetEditor(preset: preset) } }
                 NavigationLink("New preset") { PresetEditor(preset: TransformPreset()) }
             }
+            if let starter = s.availableTransformStarters.first(where: { $0.name == "Roman Hinglish" }) {
+                Section {
+                    Text(starter.detail)
+                    Button("Use Roman Hinglish") {
+                        settings.update { state in
+                            let draft = starter.makeDraft()
+                            state.transformPresets.append(draft)
+                            state.selectedPresetID = draft.id
+                            state.outputMode = .selectedPreset
+                        }
+                    }
+                } footer: {
+                    Text("Adds an editable preset and selects it for dictation. Use a multilingual model and choose Follow speech in Language. Online cleanup sends text to your provider.")
+                }
+            }
         }.scrollContentBackground(.hidden).background(Color.paper).navigationTitle("Cleanup")
-            .alert("API key", isPresented: Binding(get: { status != nil }, set: { if !$0 { status = nil } })) { Button("OK") { status = nil } } message: { Text(status ?? "") }
+            .alert("AI cleanup", isPresented: Binding(get: { status != nil }, set: { if !$0 { status = nil } })) { Button("OK") { status = nil } } message: { Text(status ?? "") }
     }
     @ViewBuilder var keyControls: some View {
         Text(ConsumerCopy.message(cleanupCredentialSource(settings: s, env: [:], credentials: settings.store.credentials))).font(.footnote).foregroundStyle(.secondary)
         SecureField(s.cleanup.provider == "openai-compatible" ? "API key (optional)" : "API key", text: $key).textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
-        Button("Save key") { changeKey(key.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        Button("Remove key", role: .destructive) { changeKey(nil) }
+            .disabled(editingAddress)
+        if editingAddress || editingModel { Text("Press Return to save your changes before testing.").font(.footnote) }
+        Button("Save key") { changeKey(key.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(editingAddress || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button("Remove key", role: .destructive) { changeKey(nil) }.disabled(editingAddress)
+        if let scope = try? CredentialScope.selected(s) {
+            Button(testing ? "Testing…" : "Test connection") { confirmTest = true }
+                .disabled(editingAddress || editingModel || !key.isEmpty)
+                .confirmationDialog("Test connection?", isPresented: $confirmTest) {
+                    Button("Send test") {
+                        let snapshot = s
+                        testing = true
+                        Task {
+                            defer { testing = false }
+                            let message = await DictationEngine.testConnection(snapshot, credentials: settings.store.credentials)
+                            if snapshot == s { status = message }
+                        }
+                    }
+                } message: {
+                    Text("Send a sample sentence to \(scope.baseURL) using your saved settings? Your provider may charge for this test. No dictations or dictionary entries are sent.")
+                }
+            if !key.isEmpty { Text("Save the key before testing.").font(.footnote) }
+        }
     }
     func changeKey(_ value: String?) {
         do {
@@ -283,6 +361,8 @@ enum ConsumerCopy {
         switch model.id {
         case "base.en": return "Base (English)"
         case "small.en-q5_1": return "Small (English)"
+        case "base": return "Base (Multilingual)"
+        case "small-q5_1": return "Small (Multilingual)"
         case "large-v3-turbo-q5_0": return "Large v3 Turbo (Multilingual)"
         default: return "Whisper"
         }

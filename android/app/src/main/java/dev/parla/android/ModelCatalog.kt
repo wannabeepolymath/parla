@@ -26,6 +26,7 @@ object ModelCatalog {
         // CPU time with the same text on the Mac proxy's 223 clips. Optional; the default stays f16 until the phone confirms.
         SpeechModel("base.en-q8_0","Base (English, compact)",81781811,"a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e"),
         SpeechModel("small.en-q5_1","Small (English, quantized)",190098681,"bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"),
+        SpeechModel("small-q5_1","Small (Multilingual, quantized)",190085487,"ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"),
         SpeechModel("large-v3-turbo-q5_0","Large v3 Turbo (quantized)",574041195,"394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"))
     fun verify(file: File, model: SpeechModel) {
         if(model.imported) return ImportedModelFile.verify(file,model)

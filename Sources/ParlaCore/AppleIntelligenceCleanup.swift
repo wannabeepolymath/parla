@@ -2,6 +2,17 @@ import Foundation
 import NaturalLanguage
 #if canImport(FoundationModels)
 import FoundationModels
+
+@available(macOS 26.0, iOS 26.0, *)
+extension GenerationOptions {
+    static var parlaGreedy: Self {
+        #if compiler(>=6.4)
+        Self(samplingMode: .greedy)
+        #else
+        Self(sampling: .greedy)
+        #endif
+    }
+}
 #endif
 
 /// Finite public vocabulary. Native errors, contexts and refusal explanations
@@ -334,7 +345,7 @@ public enum LocalCleanupNative {
         do {
             try Task.checkCancellation()
             try attempted()
-            let result = try await session.respond(to: prompt.user, options: GenerationOptions(sampling: .greedy, maximumResponseTokens: nil))
+            let result = try await session.respond(to: prompt.user, options: .parlaGreedy)
             try Task.checkCancellation()
             return result.content
         } catch let error as LanguageModelSession.GenerationError {

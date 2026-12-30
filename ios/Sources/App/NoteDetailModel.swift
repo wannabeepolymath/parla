@@ -355,7 +355,7 @@ import ParlaCore
         guard canPlay(audio) else { return }
         stopPlayback(); playing = key
         let url = NoteRecorder.folder(root, id).appendingPathComponent("audio/\(audio)")
-        Task {
+        Task { [self] in
             do {
                 let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
                 guard playing == key else { return }

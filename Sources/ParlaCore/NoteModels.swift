@@ -21,7 +21,7 @@ public enum NoteModels {
         guard #available(macOS 26.0, *) else { return nil }
         return { system, user in
             let session = LanguageModelSession(model: SystemLanguageModel.default, tools: [], instructions: system)
-            return try await session.respond(to: user, options: GenerationOptions(sampling: .greedy)).content
+            return try await session.respond(to: user, options: .parlaGreedy).content
         }
         #else
         return nil

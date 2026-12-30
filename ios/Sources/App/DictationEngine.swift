@@ -69,6 +69,29 @@ enum DictationEngine {
             try makeCleanupClient(settings: $0, env: [:], credentials: credentials, http: CleanupHTTP())
         }
     }
+
+    /// Use the normal endpoint and Keychain scope, without any personal context or dictation metrics.
+    static func testConnection(_ settings: Settings, credentials: CredentialStore, http: HTTPPosting = CleanupHTTP()) async -> String {
+        guard !settings.usesAppleIntelligence else { return "Apple Intelligence runs on this iPhone." }
+        do {
+            let client = try makeCleanupClient(settings: settings, env: [:], credentials: credentials,
+                                               http: http, usage: { _, _, _ in })
+            let reply = try await client.clean(transcript: "hello world",
+                                               context: CleanupContext(dictionary: [], snippets: [:], appName: nil))
+            guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return "The provider returned an empty response."
+            }
+            return "Connection works. The provider answered the test request."
+        } catch let error as CleanupError where error.stopReason == .authentication {
+            return "The provider rejected the key. Check it and save it again."
+        } catch let error as CleanupError where error.statusCode == 429 {
+            return "The provider is rate limiting requests. Try again later."
+        } catch is CredentialFailure {
+            return "Check the service address and save your API key again."
+        } catch {
+            return "Connection test failed. Check your connection, service address and model ID."
+        }
+    }
     /// Desktop floor first (no model load for silence). The handle derives the vocabulary prompt from its frozen request.
     static func recognize(_ samples: [Float], acquire: () async throws -> Transcribe) async throws -> String {
         if let skip = Pipeline.recognitionSkip(samples: samples) {
