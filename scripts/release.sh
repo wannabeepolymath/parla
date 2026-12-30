@@ -4,7 +4,8 @@
 # release with release-notes/vX.Y.Z.md as its body.
 #
 #   export APPLE_ID=you@example.com APPLE_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx APPLE_TEAM_ID=XXXXXXXXXX
-#   pnpm release [X.Y.Z] [yes|check]
+#   bun run release [X.Y.Z] [yes|check]
+#   bun run release X.Y.Z prepared [yes|check]  # resume a signed archive
 #
 # Version: the argument, else the one release-notes/vX.Y.Z.md newer than the
 # last release, else asked. `yes` publishes; without it the release stays a
@@ -15,13 +16,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { echo "release: $*" >&2; exit 1; }
 
-VERSION="" MODE=draft
+VERSION="" MODE=draft PREPARED=false
 for arg in "$@"; do
   case "$arg" in
-    yes) MODE=publish ;;
-    check) MODE=check ;;
+    prepared) PREPARED=true ;;
+    yes|check)
+      [ "$MODE" = draft ] || die "choose either check or yes"
+      if [ "$arg" = yes ]; then MODE=publish; else MODE=check; fi ;;
     v[0-9]* | [0-9]*) VERSION=${arg#v} ;;
-    *) die "unknown argument '$arg' — usage: pnpm release [X.Y.Z] [yes|check]" ;;
+    *) die "unknown argument '$arg' — usage: bun run release [X.Y.Z] [prepared] [yes|check]" ;;
   esac
 done
 
@@ -38,6 +41,10 @@ newer() { # $1 > $2, both X.Y.Z
 # MARK: - Repo
 
 [ "$(git branch --show-current)" = main ] || die "not on main"
+if [ "$PREPARED" = true ]; then
+  valid "$VERSION" || die "prepared requires an explicit X.Y.Z version"
+  exec bash scripts/release-prepared.sh "$VERSION" "$MODE"
+fi
 [ -z "$(git status --porcelain)" ] || die "uncommitted changes (a new notes file must be committed too)"
 gh auth status >/dev/null 2>&1 || die "gh isn't logged in — gh auth login"
 # No --tags: a stale local tag would make the fetch fail; tags are compared below.
